@@ -5799,9 +5799,16 @@ def refresh_answered_card_queue_score(
 ) -> None:
     """Refresh the answered card's installed RWKV queue score after state changes."""
 
-    deck_id = _current_deck_id(reviewer)
+    # The native queue keeps one score map and can reuse it in a subdeck.
+    deck_id = next(iter(_rwkv_review_queue_score_maps), None)
     card_id = _card_id(card)
     if deck_id is None or card_id is None:
+        return
+    selected_deck_id = _current_deck_id(reviewer)
+    if (
+        selected_deck_id != deck_id
+        and selected_deck_id not in _rwkv_review_deck_scope_key(reviewer, deck_id)
+    ):
         return
 
     existing_scores = _rwkv_review_queue_score_map_for_deck(reviewer, deck_id)

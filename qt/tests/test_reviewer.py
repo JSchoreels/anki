@@ -847,7 +847,9 @@ def test_answer_card_populates_empty_scheduling_states_before_answering(
     assert reviewer._v3.states.current.custom_data == '{"v":"reschedule"}'
 
 
-def test_answer_card_updates_undo_actions_before_after_answering(monkeypatch) -> None:
+def test_answer_card_updates_rwkv_state_and_queue_score_before_advancing(
+    monkeypatch,
+) -> None:
     states = scheduling_states_with_review_current()
     calls: list[str] = []
     captured_answers: list[object] = []
@@ -919,6 +921,11 @@ def test_answer_card_updates_undo_actions_before_after_answering(monkeypatch) ->
         "record_reviewer_answer",
         lambda reviewer, card, ease: calls.append("rwkv"),
     )
+    monkeypatch.setattr(
+        aqt.rwkv_scheduler,
+        "refresh_answered_card_queue_score",
+        lambda reviewer, card: calls.append(f"score:{card.id}"),
+    )
 
     monkeypatch.setattr("aqt.reviewer.answer_card", fake_answer_card)
 
@@ -934,7 +941,7 @@ def test_answer_card_updates_undo_actions_before_after_answering(monkeypatch) ->
 
     reviewer._answerCard(3)
 
-    assert calls == ["rwkv", "undo", "after"]
+    assert calls == ["rwkv", "score:123", "undo", "after"]
     assert captured_answers[0].rwkv_s90 == 10
     assert captured_answers[0].rwkv_retrievability == 0.62
     assert captured_answers[0].desired_retention_override_is_final is True
@@ -1945,11 +1952,6 @@ def test_after_answering_updates_repeat_guards_between_full_refreshes(
         "update_reviewer_queue_intervening_reviews",
         lambda reviewer, card: calls.append("guards"),
     )
-    monkeypatch.setattr(
-        aqt.rwkv_scheduler,
-        "refresh_answered_card_queue_score",
-        lambda reviewer, card: calls.append("score"),
-    )
 
     reviewer = Reviewer.__new__(Reviewer)
     reviewer.card = SimpleNamespace(id=123)
@@ -1959,7 +1961,7 @@ def test_after_answering_updates_repeat_guards_between_full_refreshes(
 
     reviewer._after_answering(3)
 
-    assert calls == ["guards", "score", "next"]
+    assert calls == ["guards", "next"]
 
 
 def test_after_answering_without_rwkv_queue_order_fetches_next_immediately(

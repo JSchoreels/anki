@@ -1153,6 +1153,11 @@ class Reviewer:
             (time.monotonic() - start) * 1000,
         )
 
+        def update_rwkv_after_answer() -> None:
+            aqt.rwkv_scheduler.record_reviewer_answer(self, answered_card, ease)
+            # The next fetch can use the existing queue even if its refresh is skipped.
+            aqt.rwkv_scheduler.refresh_answered_card_queue_score(self, answered_card)
+
         def after_answer(changes: OpChanges) -> None:
             after_answer_start = time.monotonic()
             answered_card_id = self.card.id if self.card else None
@@ -1182,11 +1187,7 @@ class Reviewer:
         answer_card(
             parent=self.mw,
             answer=answer,
-            after_answer=lambda: aqt.rwkv_scheduler.record_reviewer_answer(
-                self,
-                answered_card,
-                ease,
-            ),
+            after_answer=update_rwkv_after_answer,
         ).success(after_answer).run_in_background(initiator=self)
 
     def _after_answering(self, ease: Literal[1, 2, 3, 4]) -> None:
@@ -1257,7 +1258,6 @@ class Reviewer:
                 aqt.rwkv_scheduler.update_reviewer_queue_intervening_reviews(
                     self, self.card
                 )
-            aqt.rwkv_scheduler.refresh_answered_card_queue_score(self, self.card)
             self.nextCard()
         else:
             aqt.rwkv_scheduler.prepare_reviewer_queue_order(self)

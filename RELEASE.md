@@ -60,6 +60,7 @@ Changes since [build 115](https://github.com/JSchoreels/anki/releases/tag/26.09.
 
 #### Fixes
 
+- **Keep precomputed reviews from repeating a card on its old score.** RWKV-Instant updates the answered card before choosing the next one. A delayed background refresh can no longer bring it back using its pre-answer retrievability.
 - **See which daily limit postponed a card.** Session Preview shows how many reviews, learning steps and new-card slots are queued. It identifies the limit that held a card back and keeps three-digit positions on one line.
 - **Keep RWKV due totals consistent when returning to the deck list.** The list waits for the reviewer’s background queue refresh before calculating how many reviews are due before daily limits.
 - **`is:rwkv:due` uses scores for its own search.** Browser searches with `is:rwkv:due`, `is:rwkv-curve:due` or `is:due` now prepare RWKV scores for that search, instead of reusing scores prepared for another search, filtered deck or Stats page. If no scores are ready, `is:due` uses due dates and `is:rwkv:due` matches nothing. Filtered decks and due-card custom study sessions whose search uses `is:due` need the RWKV state, as `is:rwkv:due` decks do.
