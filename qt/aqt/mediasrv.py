@@ -924,6 +924,21 @@ def update_deck_configs_and_close() -> bytes:
     return _update_deck_configs(close_on_success=True)
 
 
+def preview_study_session() -> bytes:
+    preview_request = deck_config_pb2.PreviewStudySessionRequest()
+    preview_request.ParseFromString(request.data)
+    options = preview_request.options
+    instant_order = (
+        preview_request.source == deck_config_pb2.PreviewStudySessionRequest.SOURCE_DECK
+        and bool(options.configs)
+        and options.configs[-1].config.rwkv_review_instant_order_enabled
+    )
+    with aqt.rwkv_scheduler.review_queue_scores_for_session_preview(
+        aqt.mw, options.target_deck_id, instant_order=instant_order
+    ):
+        return aqt.mw.col._backend.preview_study_session_raw(request.data)
+
+
 def get_scheduling_states_with_context() -> bytes:
     return SchedulingStatesWithContext(
         states=aqt.mw.reviewer.get_scheduling_states(),
@@ -1522,6 +1537,7 @@ post_handler_list = [
     get_deck_configs_for_update,
     update_deck_configs,
     update_deck_configs_and_close,
+    preview_study_session,
     get_scheduling_states_with_context,
     set_scheduling_states,
     change_notetype,
@@ -1567,8 +1583,6 @@ post_handler_list = [
 
 
 exposed_backend_list = [
-    # DeckConfigService
-    "preview_study_session",
     # CollectionService
     "latest_progress",
     "get_custom_colours",

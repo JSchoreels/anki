@@ -28251,3 +28251,133 @@ def test_project_rwkv_recall_coalesces_identical_calls(
     assert input_loads == [1]
     assert backend.calls == [[1, 2], [1, 2]]
     assert rwkv_scheduler._rwkv_recall_projection_in_flight == {}
+
+
+class TestReviewQueueScoresForSessionPreview:
+    def _setup(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        current_deck_id: int | None,
+        cached_scores: dict[int, float] | None = None,
+        prepare_error: Exception | None = None,
+    ) -> tuple[list[tuple[str, object]], SimpleNamespace]:
+        events: list[tuple[str, object]] = []
+        mw = SimpleNamespace()
+
+        def fake_prepare(**kwargs: Any) -> bool:
+            events.append(("prepare", kwargs["deck_id"]))
+            if prepare_error is not None:
+                raise prepare_error
+            return True
+
+        def fake_set(
+            reviewer: object,
+            deck_id: int,
+            scores: list[tuple[int, float]],
+            **kwargs: Any,
+        ) -> bool:
+            events.append(("set", (deck_id, scores, kwargs)))
+            return True
+
+        monkeypatch.setattr(
+            rwkv_scheduler, "_current_deck_id", lambda reviewer: current_deck_id
+        )
+        monkeypatch.setattr(
+            rwkv_scheduler,
+            "_deck_config_for_deck_id",
+            lambda reviewer, deck_id: {"id": deck_id},
+        )
+        monkeypatch.setattr(
+            rwkv_scheduler, "_prepare_rwkv_review_scores_for_deck", fake_prepare
+        )
+        monkeypatch.setattr(
+            rwkv_scheduler,
+            "_rwkv_review_queue_score_map_for_deck",
+            lambda reviewer, deck_id: (
+                cached_scores if deck_id == current_deck_id else None
+            ),
+        )
+        monkeypatch.setattr(
+            rwkv_scheduler,
+            "_rwkv_review_queue_target_map_for_deck",
+            lambda reviewer, deck_id: {1: 0.9},
+        )
+        monkeypatch.setattr(rwkv_scheduler, "_set_rwkv_review_queue_scores", fake_set)
+        return events, mw
+
+    def test_skips_preparation_without_instant_order(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        events, mw = self._setup(monkeypatch, current_deck_id=1)
+
+        with rwkv_scheduler.review_queue_scores_for_session_preview(
+            mw, 2, instant_order=False
+        ):
+            pass
+
+        assert events == []
+
+    def test_same_deck_prepares_without_restore(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        events, mw = self._setup(monkeypatch, current_deck_id=2, cached_scores={1: 0.5})
+
+        with rwkv_scheduler.review_queue_scores_for_session_preview(
+            mw, 2, instant_order=True
+        ):
+            assert events == [("prepare", 2)]
+
+        assert events == [("prepare", 2)]
+
+    def test_other_deck_restores_current_deck_scores(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        events, mw = self._setup(
+            monkeypatch, current_deck_id=1, cached_scores={3: 0.7, 1: 0.5}
+        )
+
+        with rwkv_scheduler.review_queue_scores_for_session_preview(
+            mw, 2, instant_order=True
+        ):
+            assert events == [("prepare", 2)]
+
+        assert events[1] == (
+            "set",
+            (
+                1,
+                [(1, 0.5), (3, 0.7)],
+                {
+                    "target_retentions_by_card_id": {1: 0.9},
+                    "fresh_for_backend_state": False,
+                },
+            ),
+        )
+        assert len(events) == 2
+
+    def test_other_deck_without_cached_scores_leaves_slot(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        events, mw = self._setup(monkeypatch, current_deck_id=1, cached_scores=None)
+
+        with rwkv_scheduler.review_queue_scores_for_session_preview(
+            mw, 2, instant_order=True
+        ):
+            pass
+
+        assert events == [("prepare", 2)]
+
+    def test_preparation_error_does_not_propagate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        events, mw = self._setup(
+            monkeypatch, current_deck_id=2, prepare_error=RuntimeError("boom")
+        )
+        ran = False
+
+        with rwkv_scheduler.review_queue_scores_for_session_preview(
+            mw, 2, instant_order=True
+        ):
+            ran = True
+
+        assert ran

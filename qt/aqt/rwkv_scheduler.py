@@ -5979,6 +5979,76 @@ def prepare_current_deck_review_queue_scores(
     )
 
 
+@contextmanager
+def review_queue_scores_for_session_preview(
+    mw: object,
+    deck_id: int,
+    *,
+    instant_order: bool,
+) -> Iterator[None]:
+    """Install RWKV review scores for ``deck_id`` while a Session Preview runs.
+
+    The Rust queue builder reads one in-memory score slot, normally filled by
+    the reviewer or overview. Without this, the preview of a deck that was not
+    opened yet falls back to due-date order. The slot of the current deck is
+    restored afterwards when the preview targeted another deck.
+    """
+
+    if not instant_order:
+        yield
+        return
+
+    reviewer = SimpleNamespace(mw=mw)
+    current_deck_id: int | None = None
+    start = time.monotonic()
+    try:
+        current_deck_id = _current_deck_id(reviewer)
+        deck_config = _deck_config_for_deck_id(reviewer, deck_id)
+        if isinstance(deck_config, dict):
+            settled = _prepare_rwkv_review_scores_for_deck(
+                reviewer=reviewer,
+                deck_id=deck_id,
+                deck_config=deck_config,
+                reason="session preview",
+                allow_historical_rebuild=False,
+            )
+            if not settled:
+                logger.debug(
+                    "RWKV session preview scores unavailable (backend busy): "
+                    "deck_id=%s",
+                    deck_id,
+                )
+        logger.debug(
+            "RWKV session preview scores prepared: deck_id=%s elapsed_ms=%.1f",
+            deck_id,
+            (time.monotonic() - start) * 1000,
+        )
+    except Exception:
+        logger.exception("RWKV session preview score preparation failed")
+    try:
+        yield
+    finally:
+        if current_deck_id is not None and current_deck_id != deck_id:
+            try:
+                scores = _rwkv_review_queue_score_map_for_deck(
+                    reviewer, current_deck_id
+                )
+                if scores is not None:
+                    _set_rwkv_review_queue_scores(
+                        reviewer,
+                        current_deck_id,
+                        sorted(scores.items()),
+                        target_retentions_by_card_id=(
+                            _rwkv_review_queue_target_map_for_deck(
+                                reviewer, current_deck_id
+                            )
+                        ),
+                        fresh_for_backend_state=False,
+                    )
+            except Exception:
+                logger.exception("RWKV session preview score restore failed")
+
+
 def prepare_reviewer_queue_order(reviewer: object) -> None:
     """Prepare transient RWKV review ordering scores for the current deck."""
 
