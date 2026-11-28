@@ -137,8 +137,8 @@ qt-misc-replace-your-collection-with-an-earlier = Replace your collection with a
 
 qt-misc-export-execution-log = Export Execution Log…
 qt-misc-post-logs-on-github-issues = Post Logs on GitHub Issues…
-qt-misc-review-log-attachment =
-    Review or edit the full execution log.
+qt-misc-review-public-log-attachment =
+    GitHub issues are public. Anki has masked recognizable passwords, tokens and email addresses, and the names of your home, Anki and profile folders. Card text, deck names, file names and add-on output are not masked, so review or edit the full execution log and remove anything you don't want to share.
     After you click OK, drag anki-execution.log from the folder Anki opens into the GitHub issue description.
 qt-misc-log-export-failed = Could not export the execution log. { $reason }
 qt-misc-choose-another-log-file = Choose a destination outside the files Anki uses for logging.

@@ -7,7 +7,7 @@ import errno
 import logging
 import os
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from io import StringIO, TextIOWrapper
 from logging.handlers import RotatingFileHandler, TimedRotatingFileHandler
 from pathlib import Path
@@ -30,9 +30,31 @@ _LOG_FORMAT = "%(asctime)s:%(levelname)s:%(name)s: %(message)s"
 FORMATTER = logging.Formatter(_LOG_FORMAT)
 
 
+# A line still being written is kept in memory until it ends. Output that
+# never ends a line, such as a progress bar redrawn with carriage returns, is
+# written in parts of this size instead. Exports redact the joined parts.
+_MAX_UNFINISHED_LINE = 64 * 1024
+
+
 class _RedactingFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         return redact_log_text(super().format(record))
+
+
+def _open_private(handler: logging.FileHandler) -> TextIOWrapper:
+    # Logs can hold personal details, so only the user may read new files.
+    return open(
+        handler.baseFilename,
+        handler.mode,
+        encoding=handler.encoding,
+        errors=handler.errors,
+        opener=lambda path, flags: os.open(path, flags, 0o600),
+    )
+
+
+class _AddonLog(TimedRotatingFileHandler):
+    def _open(self) -> TextIOWrapper:
+        return _open_private(self)
 
 
 class ExecutionLog(RotatingFileHandler):
@@ -67,7 +89,10 @@ class ExecutionLog(RotatingFileHandler):
             if tail:
                 if key not in self._partial_lines:
                     self._partial_lines[key] = StringIO()
-                self._partial_lines[key].write(tail)
+                partial = self._partial_lines[key]
+                partial.write(tail)
+                if partial.tell() >= _MAX_UNFINISHED_LINE:
+                    self._write_record(self._partial_lines.pop(key).getvalue())
 
     def _write_record(self, text: str) -> None:
         self.handle(logging.LogRecord("console", logging.INFO, "", 0, text, (), None))
@@ -80,13 +105,7 @@ class ExecutionLog(RotatingFileHandler):
             super().close()
 
     def _open(self) -> TextIOWrapper:
-        return open(
-            self.baseFilename,
-            "a",
-            encoding=self.encoding,
-            errors=self.errors,
-            opener=lambda path, flags: os.open(path, flags, 0o600),
-        )
+        return _open_private(self)
 
     def handleError(self, record: logging.LogRecord) -> None:
         # The default handler prints to stderr, which also feeds this log.
@@ -98,7 +117,12 @@ class ExecutionLog(RotatingFileHandler):
             for index in range(self.backupCount, 0, -1)
         ] + [Path(self.baseFilename)]
 
-    def snapshot(self) -> bytes:
+    def snapshot(self, redact_paths: Callable[[str], str] | None = None) -> bytes:
+        """Return the retained log, redacted for sharing.
+
+        redact_paths also masks personal folder names; see
+        aqt.log_redaction.personal_path_redactor.
+        """
         with self.lock:
             self.flush()
             chunks = []
@@ -115,8 +139,12 @@ class ExecutionLog(RotatingFileHandler):
                 )
         # Older files may predate redaction. Join rotations first because older
         # versions could rotate between individual writes from the same print().
-        text = b"".join(chunks).decode("utf-8", errors="surrogateescape")
-        return redact_log_text(text).encode("utf-8", errors="surrogateescape")
+        text = redact_log_text(
+            b"".join(chunks).decode("utf-8", errors="surrogateescape")
+        )
+        if redact_paths:
+            text = redact_paths(text)
+        return text.encode("utf-8", errors="surrogateescape")
 
 
 class _LoggedStream:
@@ -185,7 +213,7 @@ class AnkiLoggerManager(logging.Manager):
             path.parent.mkdir(parents=True, exist_ok=True)
 
             # Keep the last 10 days of logs
-            handler = TimedRotatingFileHandler(
+            handler = _AddonLog(
                 filename=path, when="D", interval=1, backupCount=10, encoding="utf-8"
             )
             handler.setFormatter(_RedactingFormatter(_LOG_FORMAT))
