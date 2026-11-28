@@ -64,6 +64,12 @@ def use_tr(monkeypatch, col):
         monkeypatch.setattr(module, "tr", col.tr)
 
 
+def run_immediately(task, done, **kwargs):
+    future = Future()
+    future.set_result(task())
+    done(future)
+
+
 def add_review(col):
     # A synthetic review, so the scheduled upload sees new history.
     newest = col.db.scalar("select max(id) from revlog") or 0
@@ -303,7 +309,7 @@ def test_one_time_upload_from_invitation(tmp_path, monkeypatch, valid_receipt, c
     )
     monkeypatch.setattr(transfer.TransferDialog, "show_progress", record_progress)
 
-    def export(parent, path, choices, collection_id, on_success, on_failure):
+    def export(parent, path, choices, deck_ids, collection_id, on_success, on_failure):
         # One dialog shows the whole transfer, starting with the export.
         dialog = mw.findChild(transfer.TransferDialog)
         assert dialog.isVisible()
@@ -388,9 +394,12 @@ def test_monthly_upload_enrollment_and_due_startup(tmp_path, monkeypatch):
     note = col.new_note(col.models.by_name("Basic"))
     note.fields = ["excluded front", "included back"]
     col.add_note(note, 1)
+    private = col.new_note(col.models.by_name("Basic"))
+    private.fields = ["excluded deck front", "excluded deck back"]
+    col.add_note(private, col.decks.id("Private"))
 
-    def export(parent, path, choices, collection_id, on_success, on_failure):
-        transfer.export_campaign(col, str(path), choices, collection_id)
+    def export(parent, path, choices, deck_ids, collection_id, on_success, on_failure):
+        transfer.export_campaign(col, str(path), choices, deck_ids, collection_id)
         on_success()
 
     monkeypatch.setattr(transfer, "_export", export)
@@ -410,6 +419,7 @@ def test_monthly_upload_enrollment_and_due_startup(tmp_path, monkeypatch):
         )
         copy = Collection(db)
         try:
+            assert copy.find_notes("") == [note.id]
             assert copy.get_note(note.id).fields == ["", "included back"]
             assert not copy.models.by_name("Basic")["tmpls"][0]["qfmt"]
             assert copy.get_config(campaign.COLLECTION_ID) == collection_id
@@ -430,6 +440,10 @@ def test_monthly_upload_enrollment_and_due_startup(tmp_path, monkeypatch):
         def customize():
             editor = app.activeModalWidget()
             assert isinstance(editor, campaign.SharingDialog)
+            (excluded_deck,) = editor.decks.findItems(
+                "Private", Qt.MatchFlag.MatchExactly
+            )
+            excluded_deck.setCheckState(Qt.CheckState.Unchecked)
             (basic,) = editor.types.findItems("Basic", Qt.MatchFlag.MatchExactly)
             editor.types.setCurrentItem(basic)
             editor.fields.item(0).setCheckState(Qt.CheckState.Unchecked)
@@ -500,6 +514,7 @@ def test_sharing_preferences_follow_note_types_and_survive_reopening(
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     mw = QWidget()
+    mw.taskman = SimpleNamespace(run_in_background=run_immediately)
     col = Collection(str(tmp_path / "preferences.anki2"))
     mw.col = col
     mw.pm = SimpleNamespace(profile={}, save=Mock())
@@ -570,6 +585,7 @@ def test_note_types_can_be_excluded_and_bulk_toggled(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     mw = QWidget()
+    mw.taskman = SimpleNamespace(run_in_background=run_immediately)
     col = Collection(str(tmp_path / "types.anki2"))
     mw.col = col
     mw.pm = SimpleNamespace(profile={}, save=Mock())
@@ -694,30 +710,89 @@ def test_saved_note_types_without_include_stay_included():
     }
 
 
-def test_excluded_note_types_share_no_text_or_layout(tmp_path):
+@pytest.mark.parametrize("scope", ["intersection", "no decks", "no types"])
+def test_export_matches_deck_and_type_review_preview(tmp_path, monkeypatch, scope):
     from anki._backend import RustBackend
-    from aqt.donation_sharing import current_choices, export_campaign
+    from aqt.donation_sharing import (
+        SHARED_DECKS,
+        SHARING,
+        SharingDialog,
+        export_campaign,
+    )
+    from aqt.qt import Qt
 
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    mw = QWidget()
+    mw.pm = SimpleNamespace(profile={}, save=Mock())
+    mw.taskman = SimpleNamespace(run_in_background=run_immediately)
     col = Collection(str(tmp_path / "source.anki2"))
+    mw.col = col
+    path = str(tmp_path / "campaign.colpkg")
+
+    review_label = col.tr.qt_misc_campaign_reviews_included
+
+    def uncheck(widget, name):
+        (item,) = widget.findItems(name, Qt.MatchFlag.MatchExactly)
+        item.setCheckState(Qt.CheckState.Unchecked)
+
     try:
-        notes = {}
-        for name, fields in (
-            ("Basic", ["shared front", "shared back"]),
-            ("Basic (and reversed card)", ["private front", "private back"]),
-        ):
-            note = col.new_note(col.models.by_name(name))
-            note.fields = fields
-            col.add_note(note, 1)
-            notes[name] = note
-        excluded = col.models.by_name("Basic (and reversed card)")
-        choices = current_choices(col.models.all(), None)
-        # Remembered selections of an excluded type must not leak.
-        choices[str(excluded["id"])]["include"] = False
-        path = str(tmp_path / "campaign.colpkg")
-        export_campaign(col, path, choices, "test-id")
-        cards = len(col.find_cards(""))
+        child = col.decks.id("Default::Private")
+        second = col.decks.id("Second")
+
+        def reviewed_cards(deck, model, front):
+            note = col.new_note(col.models.by_name(model))
+            note.fields = [front, "back"]
+            col.add_note(note, deck)
+            for card in note.cards():
+                card.start_timer()
+                col.sched.answerCard(card, 3)
+            return note.card_ids()
+
+        (basic,) = reviewed_cards(1, "Basic", "included")
+        forward, reverse = reviewed_cards(
+            second, "Basic (and reversed card)", "split siblings"
+        )
+        col.set_deck([reverse], child)
+        reviewed_cards(child, "Basic", "excluded deck")
+        reviewed_cards(1, "Basic (type in the answer)", "excluded type")
+
+        basic_card = col.get_card(basic)
+        basic_card.start_timer()
+        col.sched.answerCard(basic_card, 3)
+        col.sched.set_due_date([basic], "5")
+
+        editor = SharingDialog(mw, mw)
+        editor.show()
+        app.processEvents()
+        assert editor.reviews.text() == review_label(count=6)
+        uncheck(editor.decks, "Default::Private")
+        assert editor.reviews.text() == review_label(count=4)
+        uncheck(editor.types, "Basic (type in the answer)")
+        assert editor.reviews.text() == review_label(count=3)
+        editor.exclude_fields.click()
+        assert editor.reviews.text() == review_label(count=3)
+        if scope == "no decks":
+            editor.set_all_decks(False)
+        elif scope == "no types":
+            editor.exclude_types.click()
+        expected_cards = {basic, forward} if scope == "intersection" else set()
+        expected_reviews = 3 if expected_cards else 0
+        assert editor.reviews.text() == review_label(count=expected_reviews)
+        editor.accept()
+        export_campaign(
+            col, path, mw.pm.profile[SHARING], mw.pm.profile[SHARED_DECKS], "test-id"
+        )
+        col.decks.id("Added later")
+        reopened = SharingDialog(mw, mw)
+        assert reopened.reviews.text() == review_label(count=expected_reviews)
+        assert not reopened.checked_deck_ids().intersection(
+            [child, col.decks.id("Added later")]
+        )
+        reopened.reject()
     finally:
         col.close()
+        mw.close()
 
     folder = tmp_path / "copy"
     folder.mkdir()
@@ -730,20 +805,14 @@ def test_excluded_note_types_share_no_text_or_layout(tmp_path):
     )
     copy = Collection(db)
     try:
-        assert copy.get_note(notes["Basic"].id).fields == [
-            "shared front",
-            "shared back",
-        ]
-        assert copy.get_note(notes["Basic (and reversed card)"].id).fields == [
-            "",
-            "",
-        ]
-        # Excluded note types are exported under a generic name.
-        model = copy.models.get(excluded["id"])
-        assert not any(t["qfmt"] or t["afmt"] for t in model["tmpls"])
-        assert not model["css"]
-        assert copy.models.by_name("Basic")["tmpls"][0]["qfmt"]
-        assert len(copy.find_cards("")) == cards
+        assert set(copy.find_cards("")) == expected_cards
+        assert set(copy.find_notes("")) == {
+            copy.get_card(cid).nid for cid in expected_cards
+        }
+        expected_history = [basic, basic, basic, forward] if expected_cards else []
+        assert sorted(copy.db.list("select cid from revlog")) == sorted(
+            expected_history
+        )
     finally:
         copy.close()
 
@@ -755,6 +824,7 @@ def test_invitation_shows_the_current_sharing_state(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     mw = QWidget()
+    mw.taskman = SimpleNamespace(run_in_background=run_immediately)
     col = Collection(str(tmp_path / "sharing.anki2"))
     mw.col = col
     mw.pm = SimpleNamespace(profile={}, save=Mock())
@@ -763,6 +833,8 @@ def test_invitation_shows_the_current_sharing_state(tmp_path, monkeypatch):
     monkeypatch.setattr(transfer, "prepare", prepare)
     models = col.models.all()
     shown = []
+
+    deck_summary = col.tr.qt_misc_campaign_deck_count(selected=1, total=1) + " "
 
     def read_state(then):
         def inspect():
@@ -785,10 +857,10 @@ def test_invitation_shows_the_current_sharing_state(tmp_path, monkeypatch):
         return shown[-1]
 
     try:
-        assert invite(None) == col.tr.qt_misc_campaign_sharing_all(
+        assert invite(None) == deck_summary + col.tr.qt_misc_campaign_sharing_all(
             notetype_count=len(models)
         )
-        assert invite({}) == col.tr.qt_misc_campaign_sharing_nothing()
+        assert invite({}) == col.tr.qt_misc_campaign_sharing_empty()
         # Fields of excluded note types do not count.
         choices = current_choices(models, None)
         basic = col.models.by_name("Basic")
@@ -796,7 +868,7 @@ def test_invitation_shows_the_current_sharing_state(tmp_path, monkeypatch):
         cloze = col.models.by_name("Cloze")
         choices[str(cloze["id"])]["include"] = False
         included = [m for m in models if m["id"] != cloze["id"]]
-        assert invite(choices) == col.tr.qt_misc_campaign_sharing_some(
+        assert invite(choices) == deck_summary + col.tr.qt_misc_campaign_sharing_some(
             selected=sum(len(m["flds"]) for m in included) - 1,
             total=sum(len(m["flds"]) for m in included),
             included_count=len(included),
@@ -820,10 +892,12 @@ def test_invitation_shows_the_current_sharing_state(tmp_path, monkeypatch):
             shown.append(dialog.findChild(QLabel, "campaignSharingState").text())
             later(dialog)
 
-        assert invite({}, include_everything) == col.tr.qt_misc_campaign_sharing_all(
+        assert invite(
+            {}, include_everything
+        ) == deck_summary + col.tr.qt_misc_campaign_sharing_all(
             notetype_count=len(models)
         )
-        assert shown[-2] == col.tr.qt_misc_campaign_sharing_nothing()
+        assert shown[-2] == col.tr.qt_misc_campaign_sharing_empty()
         prepare.assert_not_called()
     finally:
         col.close()
@@ -873,7 +947,7 @@ def scheduled(tmp_path, monkeypatch):
     monkeypatch.setattr(transfer, "tooltip", env.tip)
     monkeypatch.setattr(campaign, "tooltip", env.campaign_tip)
 
-    def export(parent, path, choices, collection_id, on_success, on_failure):
+    def export(parent, path, choices, deck_ids, collection_id, on_success, on_failure):
         path.write_bytes(b"synthetic archive")
         env.exports.append((path, on_success))
         if not env.defer_export:

@@ -14,7 +14,7 @@ from requests.exceptions import RequestException
 
 from anki.httpclient import HttpClient
 from anki.utils import int_time
-from aqt.donation_sharing import SHARING, SharingDialog, describe_sharing
+from aqt.donation_sharing import SharingDialog, describe_sharing
 from aqt.qt import (
     QCheckBox,
     QDialog,
@@ -254,7 +254,7 @@ def _invite(mw: AnkiQt, campaign: Campaign) -> None:
     details.addWidget(sharing)
 
     def show_sharing() -> None:
-        sharing.setText(describe_sharing(mw.col, mw.pm.profile.get(SHARING)))
+        sharing.setText(describe_sharing(mw.col, mw.pm.profile))
 
     def edit_sharing() -> None:
         if SharingDialog(mw, dialog).exec() == QDialog.DialogCode.Accepted:

@@ -362,13 +362,22 @@ impl super::SqliteStorage {
         note_ids: &[NoteId],
         func: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
+        self.with_searched_notes_table(|| {
+            let mut stmt = self
+                .db
+                .prepare_cached("insert into search_nids values (?)")?;
+            for nid in note_ids {
+                stmt.execute([nid])?;
+            }
+            func()
+        })
+    }
+
+    pub(crate) fn with_searched_notes_table<T>(
+        &self,
+        func: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         self.setup_searched_notes_table()?;
-        let mut stmt = self
-            .db
-            .prepare_cached("insert into search_nids values (?)")?;
-        for nid in note_ids {
-            stmt.execute([nid])?;
-        }
         let result = func();
         self.clear_searched_notes_table()?;
         result

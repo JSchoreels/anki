@@ -26,7 +26,14 @@ from aqt.donation_campaign import (
     REMINDER,
     CampaignDialog,
 )
-from aqt.donation_sharing import SHARING, Sharing, current_choices, export_campaign
+from aqt.donation_sharing import (
+    SHARED_DECKS,
+    SHARING,
+    Sharing,
+    current_choices,
+    current_deck_ids,
+    export_campaign,
+)
 from aqt.errors import show_exception
 from aqt.operations import QueryOp
 from aqt.qt import (
@@ -106,6 +113,7 @@ def _export(
     mw: AnkiQt,
     path: Path,
     choices: Sharing,
+    deck_ids: list[int],
     collection_id: str,
     on_success: Callable[[], None],
     on_failure: Callable[[Exception], None],
@@ -114,7 +122,9 @@ def _export(
     # uploads stay in the background. The export still holds the collection.
     QueryOp(
         parent=mw,
-        op=lambda col: export_campaign(col, str(path), choices, collection_id),
+        op=lambda col: export_campaign(
+            col, str(path), choices, deck_ids, collection_id
+        ),
         success=lambda _: on_success(),
     ).failure(on_failure).run_in_background()
 
@@ -181,6 +191,13 @@ class Transfer:
         if profile.get(REMINDER, 0) is not None:
             profile[REMINDER] = int_time() + 86_400
         self.choices = current_choices(self.mw.col.models.all(), profile.get(SHARING))
+        self.deck_ids = sorted(
+            current_deck_ids(
+                self.mw.col.decks.all_names_and_ids(include_filtered=False),
+                profile.get(SHARED_DECKS),
+            )
+        )
+        profile[SHARED_DECKS] = self.deck_ids
         profile[SHARING] = self.choices
         self.mw.pm.save()
         self.collection_id = _collection_id(self.mw.col)
@@ -194,6 +211,7 @@ class Transfer:
             self.mw,
             self.path,
             self.choices,
+            self.deck_ids,
             self.collection_id,
             self._exported,
             self._export_failed,
@@ -236,6 +254,7 @@ class Transfer:
         if (
             _active is not self
             or self.mw.pm.profile is not profile
+            or profile.get(SHARED_DECKS) != self.deck_ids
             or profile.get(SHARING) != self.choices
             or (self.scheduled and profile.get(AUTO_UPLOAD) is not True)
         ):

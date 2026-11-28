@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from anki.import_export_pb2 import CampaignNotetypeSelection
@@ -20,13 +21,19 @@ from aqt.qt import (
     QVBoxLayout,
     QWidget,
     qconnect,
+    sip,
 )
 
 if TYPE_CHECKING:
+    from concurrent.futures import Future
+
     from anki.collection import Collection
+    from anki.decks import DeckNameId
+    from anki.import_export_pb2 import CampaignReviewCounts
     from aqt.main import AnkiQt
 
 SHARING = "donationCampaignSharing"
+SHARED_DECKS = "donationCampaignDeckIds"
 
 
 class NotetypeChoice(TypedDict):
@@ -80,30 +87,48 @@ def current_choices(
     return choices
 
 
-def describe_sharing(col: Collection, saved: dict[str, dict[str, Any]] | None) -> str:
-    """Summarize how much note text the saved choices share."""
+def current_deck_ids(decks: Sequence[DeckNameId], saved: list[int] | None) -> set[int]:
+    available = {deck.id for deck in decks}
+    return available if saved is None else available.intersection(saved)
+
+
+def describe_sharing(col: Collection, profile: dict[str, Any]) -> str:
+    decks = col.decks.all_names_and_ids(include_filtered=False)
+    selected_decks = current_deck_ids(decks, profile.get(SHARED_DECKS))
     models = col.models.all()
-    choices = current_choices(models, saved)
+    choices = current_choices(models, profile.get(SHARING))
     included = [m for m in models if choices[str(m["id"])]["include"]]
     selected = sum(len(choices[str(m["id"])]["flds"]) for m in included)
     total = sum(len(m["flds"]) for m in included)
+    if not included or not selected_decks:
+        return col.tr.qt_misc_campaign_sharing_empty()
     if not selected:
-        return col.tr.qt_misc_campaign_sharing_nothing()
-    if selected == total and len(included) == len(models):
-        return col.tr.qt_misc_campaign_sharing_all(notetype_count=len(models))
-    return col.tr.qt_misc_campaign_sharing_some(
-        selected=selected,
-        total=total,
-        included_count=len(included),
-        notetype_count=len(models),
+        fields = col.tr.qt_misc_campaign_sharing_nothing()
+    elif selected == total and len(included) == len(models):
+        fields = col.tr.qt_misc_campaign_sharing_all(notetype_count=len(models))
+    else:
+        fields = col.tr.qt_misc_campaign_sharing_some(
+            selected=selected,
+            total=total,
+            included_count=len(included),
+            notetype_count=len(models),
+        )
+    return (
+        col.tr.qt_misc_campaign_deck_count(
+            selected=len(selected_decks), total=len(decks)
+        )
+        + " "
+        + fields
     )
 
 
 def export_campaign(
-    col: Collection, path: str, choices: Sharing, collection_id: str
+    col: Collection,
+    path: str,
+    choices: Sharing,
+    deck_ids: list[int],
+    collection_id: str,
 ) -> None:
-    # Excluded note types get no selection, so the backend blanks all their
-    # fields and templates.
     selections = [
         CampaignNotetypeSelection(
             notetype_id=int(mid), fields=choice["flds"], templates=choice["tmpls"]
@@ -112,7 +137,10 @@ def export_campaign(
         if choice["include"]
     ]
     col.export_campaign_package(
-        out_path=path, selections=selections, collection_id=collection_id
+        out_path=path,
+        selections=selections,
+        home_deck_ids=deck_ids,
+        collection_id=collection_id,
     )
 
 
@@ -137,6 +165,30 @@ class SharingDialog(QDialog):
         sidebar = QVBoxLayout()
         columns.addLayout(sidebar, 1)
         sidebar.setSpacing(8)
+        decks = mw.col.decks.all_names_and_ids(include_filtered=False)
+        selected_decks = current_deck_ids(decks, self.profile.get(SHARED_DECKS))
+        self.review_groups: Sequence[CampaignReviewCounts.Group] | None = None
+        deck_label = self.trs.actions_decks()
+        sidebar.addWidget(QLabel(deck_label))
+        self.decks = QListWidget()
+        self.decks.setAccessibleName(deck_label)
+        for deck in decks:
+            entry = QListWidgetItem(deck.name)
+            entry.setData(Qt.ItemDataRole.UserRole, deck.id)
+            entry.setCheckState(self._state(deck.id in selected_decks))
+            self.decks.addItem(entry)
+        sidebar.addWidget(self.decks)
+        deck_buttons = QHBoxLayout()
+        sidebar.addLayout(deck_buttons)
+        include_decks = self._button(
+            self.trs.qt_misc_campaign_include_all(), deck_label, deck_buttons
+        )
+        exclude_decks = self._button(
+            self.trs.qt_misc_campaign_exclude_all(), deck_label, deck_buttons
+        )
+        qconnect(include_decks.clicked, lambda: self.set_all_decks(True))
+        qconnect(exclude_decks.clicked, lambda: self.set_all_decks(False))
+        qconnect(self.decks.itemChanged, self.update_review_count)
         sidebar.addWidget(QLabel(self.trs.qt_misc_campaign_note_types()))
         self.types = QListWidget()
         self.types.setAccessibleName(self.trs.qt_misc_campaign_note_types())
@@ -217,6 +269,8 @@ class SharingDialog(QDialog):
         divider = QFrame()
         divider.setFrameShape(QFrame.Shape.HLine)
         layout.addWidget(divider)
+        self.reviews = QLabel(self.trs.qt_misc_campaign_counting_reviews())
+        layout.addWidget(self.reviews)
         footer = QLabel(self.trs.qt_misc_campaign_saved())
         footer.setWordWrap(True)
         layout.addWidget(footer)
@@ -244,6 +298,16 @@ class SharingDialog(QDialog):
         )
         self.types.setCurrentRow(0)
         self.types.setFocus()
+        mw.taskman.run_in_background(
+            mw.col._backend.get_campaign_review_counts, self.on_review_counts
+        )
+
+    def on_review_counts(
+        self, future: Future[Sequence[CampaignReviewCounts.Group]]
+    ) -> None:
+        if not sip.isdeleted(self):
+            self.review_groups = future.result()
+            self.update_review_count()
 
     @staticmethod
     def _state(checked: bool) -> Qt.CheckState:
@@ -301,11 +365,39 @@ class SharingDialog(QDialog):
             item = self.fields.item(index)
             item.setHidden(text.casefold() not in item.text().casefold())
 
+    def update_review_count(self) -> None:
+        if self.review_groups is None:
+            return
+        selected_decks = self.checked_deck_ids()
+        selected_types = {
+            int(mid) for mid, choice in self.choices.items() if choice["include"]
+        }
+        total = sum(
+            group.reviews
+            for group in self.review_groups
+            if group.home_deck_id in selected_decks
+            and group.notetype_id in selected_types
+        )
+        self.reviews.setText(self.trs.qt_misc_campaign_reviews_included(count=total))
+
+    def checked_deck_ids(self) -> set[int]:
+        return {
+            item.data(Qt.ItemDataRole.UserRole)
+            for row in range(self.decks.count())
+            if (item := self.decks.item(row)).checkState() == Qt.CheckState.Checked
+        }
+
+    def set_all_decks(self, checked: bool) -> None:
+        self.decks.blockSignals(True)
+        for row in range(self.decks.count()):
+            self.decks.item(row).setCheckState(self._state(checked))
+        self.decks.blockSignals(False)
+        self.update_review_count()
+
     def set_include(self, row: int, include: bool) -> None:
         model = self.models[row]
         choice = self.choices[str(model["id"])]
-        # Including an excluded type with nothing selected would still share
-        # nothing. Already-included types keep their selection.
+        # Restore the existing include-all default for an unconfigured type.
         if (
             include
             and not choice["include"]
@@ -319,6 +411,7 @@ class SharingDialog(QDialog):
     def toggle_type(self, item: QListWidgetItem) -> None:
         row = self.types.row(item)
         self.set_include(row, item.checkState() == Qt.CheckState.Checked)
+        self.update_review_count()
         if row == self.types.currentRow():
             self.show_type(row)
 
@@ -328,6 +421,7 @@ class SharingDialog(QDialog):
             self.set_include(row, include)
             self.types.item(row).setCheckState(self._state(include))
         self.types.blockSignals(False)
+        self.update_review_count()
         self.show_type(self.types.currentRow())
 
     def set_visible_fields(self, checked: bool) -> None:
@@ -358,6 +452,7 @@ class SharingDialog(QDialog):
 
     def accept(self) -> None:
         if self.mw.pm.profile is self.profile:
+            self.profile[SHARED_DECKS] = sorted(self.checked_deck_ids())
             self.profile[SHARING] = self.choices
             self.mw.pm.save()
         super().accept()

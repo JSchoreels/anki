@@ -3,6 +3,9 @@
 
 use std::collections::HashMap;
 
+use anki_proto::import_export::campaign_review_counts::Group;
+use anki_proto::import_export::CampaignNotetypeSelection;
+use anki_proto::import_export::CampaignReviewCounts;
 use anki_proto::import_export::ExportCampaignPackageRequest;
 use serde_json::Map;
 use serde_json::Value;
@@ -10,8 +13,6 @@ use serde_json::Value;
 use super::gather::ExchangeData;
 use crate::notes::field_checksum;
 use crate::prelude::*;
-use crate::search::SearchNode;
-use crate::search::SortMode;
 
 fn sharing_key(id: Option<i64>, name: &str) -> String {
     match id {
@@ -93,7 +94,35 @@ fn preset_scheduling_other(other: &[u8]) -> Vec<u8> {
     }
 }
 
+// Filtered study does not change a card's home deck.
+const CAMPAIGN_CARDS: &str = "select c.id as cid, c.nid, n.mid,
+    case when c.odid != 0 then c.odid else c.did end as home_deck_id
+    from cards c join notes n on n.id = c.nid";
+
 impl Collection {
+    pub(super) fn campaign_review_counts(&self) -> Result<CampaignReviewCounts> {
+        // The campaign counts graded answers. Scheduling-only entries travel
+        // with the matching card's history but do not count as reviews.
+        let groups = self
+            .storage
+            .db
+            .prepare(&format!(
+                "select home_deck_id, mid, count(*) from ({CAMPAIGN_CARDS}) c
+             join revlog r on r.cid = c.cid
+             where r.ease between 1 and 4 and r.type in (0,1,2,3)
+             group by home_deck_id, mid"
+            ))?
+            .query_map([], |row| {
+                Ok(Group {
+                    home_deck_id: row.get(0)?,
+                    notetype_id: row.get(1)?,
+                    reviews: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(CampaignReviewCounts { groups })
+    }
+
     /// Build a fresh database so excluded text cannot survive in sort caches,
     /// unused SQLite pages, or unrelated profile/add-on configuration.
     pub(super) fn write_campaign_package(
@@ -118,40 +147,60 @@ impl Collection {
             .into_iter()
             .map(|s| (NotetypeId(s.notetype_id), s))
             .collect();
+        self.storage.with_searched_cards_table(false, || {
+            self.storage.db.execute(
+                &format!("insert into search_cids select cid from ({CAMPAIGN_CARDS})
+                    where home_deck_id in (select value from json_each(?1))
+                    and mid in (select value from json_each(?2))"),
+                [
+                    serde_json::to_string(&request.home_deck_ids)?,
+                    serde_json::to_string(&choices.keys().map(|id| id.0).collect::<Vec<_>>())?,
+                ],
+            )?;
+            self.storage.with_searched_notes_table(|| {
+                self.storage.db.execute(
+                    "insert into search_nids select distinct nid from cards where id in search_cids",
+                    [],
+                )?;
+                self.copy_campaign_selection(&mut snapshot, &choices)
+            })
+        })?;
+        snapshot.set_creation_stamp(self.storage.creation_stamp()?)?;
+        snapshot.set_creation_utc_offset(self.get_creation_utc_offset())?;
+        snapshot.set_config("donationCampaignCollectionId", &request.collection_id)?;
+        snapshot.export_colpkg(request.out_path, false, false)
+    }
+
+    fn copy_campaign_selection(
+        &self,
+        snapshot: &mut Collection,
+        choices: &HashMap<NotetypeId, CampaignNotetypeSelection>,
+    ) -> Result<()> {
         let mut fields_by_type = HashMap::new();
-        let mut notetypes = Vec::new();
-        for original in self.get_all_notetypes()? {
-            let mut nt = (*original).clone();
-            let choice = choices.get(&nt.id);
+        let mut notetypes = self.storage.get_notetypes_for_search_notes()?;
+        for nt in &mut notetypes {
+            let choice = choices.get(&nt.id).or_not_found(nt.id)?;
             let fields: Vec<bool> = nt
                 .fields
                 .iter()
-                .map(|f| {
-                    choice.is_some_and(|s| s.fields.contains(&sharing_key(f.config.id, &f.name)))
-                })
+                .map(|f| choice.fields.contains(&sharing_key(f.config.id, &f.name)))
                 .collect();
-            for (index, (field, shared)) in nt.fields.iter_mut().zip(&fields).enumerate() {
+            for (field, shared) in nt.fields.iter_mut().zip(&fields) {
                 field.config.description.clear();
                 if !shared {
                     field.config.other.clear();
                 }
-                if choice.is_none() {
-                    field.name = format!("Field {}", index + 1);
-                }
             }
-            fields_by_type.insert(nt.id, (original, fields));
+            fields_by_type.insert(nt.id, (nt.config.sort_field_idx as usize, fields));
             let mut has_template = false;
-            for (index, template) in nt.templates.iter_mut().enumerate() {
-                if choice.is_some_and(|s| {
-                    s.templates
-                        .contains(&sharing_key(template.config.id, &template.name))
-                }) {
+            for template in &mut nt.templates {
+                if choice
+                    .templates
+                    .contains(&sharing_key(template.config.id, &template.name))
+                {
                     has_template = true;
                 } else {
                     template.config = Default::default();
-                }
-                if choice.is_none() {
-                    template.name = format!("Card {}", index + 1);
                 }
             }
             if !has_template {
@@ -160,14 +209,10 @@ impl Collection {
                 nt.config.latex_post.clear();
             }
             nt.config.other.clear();
-            if choice.is_none() {
-                nt.name = format!("Note type {}", nt.id.0);
-            }
-            notetypes.push(nt);
         }
-        let mut decks = self.storage.get_all_decks()?;
+        let mut decks = self.gather_decks(true, false)?;
         anonymize_decks(&mut decks)?;
-        let mut deck_configs = self.storage.all_deck_config()?;
+        let mut deck_configs = self.gather_deck_configs(&decks, true)?;
         for config in &mut deck_configs {
             config.name = format!("Preset {}", config.id.0);
             // Optimizer searches usually name decks or tags.
@@ -178,22 +223,22 @@ impl Collection {
             notetypes,
             decks,
             deck_configs,
-            revlog: self.storage.get_all_revlog_entries_in_card_order()?,
+            revlog: self
+                .storage
+                .get_revlog_entries_for_searched_cards_in_card_order()?,
             ..Default::default()
         };
         snapshot.insert_data(&data)?;
         drop(data);
         snapshot.transact_no_undo(|copy| {
-            let guard = self.search_notes_into_table(SearchNode::WholeCollection)?;
-            guard.col.storage.for_each_note_in_search(|mut note| {
-                let (nt, selected) = fields_by_type
+            self.storage.for_each_note_in_search(|mut note| {
+                let (sort_idx, selected) = fields_by_type
                     .get(&note.notetype_id)
                     .or_not_found(note.notetype_id)?;
                 // Stored values were validated when written, so skip the costly
                 // prepare_for_update(). fields_mut() resets the cached sort
                 // field and checksum: keep them, and replace only the cleared
                 // ones with those of an empty field.
-                let sort_idx = nt.config.sort_field_idx as usize;
                 let mut sort_field = note.sort_field.take();
                 let mut checksum = note.checksum;
                 for (index, value) in note.fields_mut().iter_mut().enumerate() {
@@ -202,7 +247,7 @@ impl Collection {
                         if index == 0 {
                             checksum = Some(field_checksum(""));
                         }
-                        if index == sort_idx {
+                        if index == *sort_idx {
                             sort_field = Some(String::new());
                         }
                     }
@@ -212,19 +257,12 @@ impl Collection {
                 note.tags.clear();
                 copy.storage.add_or_update_note(&note)
             })?;
-            drop(guard);
-            let guard =
-                self.search_cards_into_table(SearchNode::WholeCollection, SortMode::NoOrder)?;
-            guard.col.storage.for_each_card_in_search(|mut card| {
-                guard.col.storage.populate_rwkv_history_reset(&mut card)?;
+            self.storage.for_each_card_in_search(|mut card| {
+                self.storage.populate_rwkv_history_reset(&mut card)?;
                 card.custom_data.clear();
                 copy.storage.add_or_update_card(&card)
             })
-        })?;
-        snapshot.set_creation_stamp(self.storage.creation_stamp()?)?;
-        snapshot.set_creation_utc_offset(self.get_creation_utc_offset())?;
-        snapshot.set_config("donationCampaignCollectionId", &request.collection_id)?;
-        snapshot.export_colpkg(request.out_path, false, false)
+        })
     }
 }
 
@@ -266,6 +304,7 @@ mod tests {
         source.write_campaign_package(ExportCampaignPackageRequest {
             out_path: package.to_str().unwrap().into(),
             collection_id: "test-donor".into(),
+            home_deck_ids: vec![card.original_or_current_deck_id().0],
             selections: vec![CampaignNotetypeSelection {
                 notetype_id: nt.id.0,
                 fields: vec![sharing_key(field.config.id, &field.name)],
@@ -351,6 +390,8 @@ mod tests {
         note.tags = vec!["private-tag-8672".into()];
         source.update_note(&mut note)?;
         let mut card = source.storage.all_cards_of_note(note.id)?.remove(0);
+        card.original_deck_id = child.id;
+        card.deck_id = filtered.id;
         card.custom_data = r#"{"x":"private-custom-8672"}"#.into();
         source.storage.update_card(&card)?;
 
@@ -359,6 +400,7 @@ mod tests {
         source.write_campaign_package(ExportCampaignPackageRequest {
             out_path: package.to_str().unwrap().into(),
             collection_id: "test-donor".into(),
+            home_deck_ids: vec![card.original_or_current_deck_id().0],
             selections: vec![CampaignNotetypeSelection {
                 notetype_id: nt.id.0,
                 fields: nt
@@ -403,10 +445,6 @@ mod tests {
         );
         assert_eq!(copied_child.config_id(), Some(preset.id));
         assert!(copied_child.rwkv_respect_subdeck_minimums());
-        assert_eq!(
-            copy.storage.get_deck(DeckId(1))?.unwrap().human_name(),
-            "Deck 1"
-        );
         let copied_filtered = copy.storage.get_deck(filtered.id)?.unwrap();
         let terms = &copied_filtered.filtered()?.search_terms;
         assert_eq!(terms.len(), 2);
@@ -432,10 +470,7 @@ mod tests {
             }
         );
 
-        let copied_excluded = copy.get_notetype(excluded.id)?.unwrap();
-        assert_eq!(copied_excluded.name, format!("Note type {}", excluded.id.0));
-        assert_eq!(copied_excluded.fields[0].name, "Field 1");
-        assert_eq!(copied_excluded.templates[0].name, "Card 1");
+        assert!(copy.get_notetype(excluded.id)?.is_none());
         let copied_nt = copy.get_notetype(nt.id)?.unwrap();
         assert_eq!(copied_nt.name, nt.name);
         assert_eq!(copied_nt.fields[1].name, nt.fields[1].name);

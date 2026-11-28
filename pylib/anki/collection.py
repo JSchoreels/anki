@@ -531,9 +531,17 @@ class Collection(DeprecatedNamesMixin):
         out_path: str,
         selections: Sequence[import_export_pb2.CampaignNotetypeSelection],
         collection_id: str,
+        home_deck_ids: Sequence[int] | None = None,
     ) -> None:
+        if home_deck_ids is None:
+            home_deck_ids = [
+                d.id for d in self.decks.all_names_and_ids(include_filtered=False)
+            ]
         self._backend.export_campaign_package(
-            out_path=out_path, selections=selections, collection_id=collection_id
+            out_path=out_path,
+            selections=selections,
+            collection_id=collection_id,
+            home_deck_ids=home_deck_ids,
         )
 
     def import_anki_package(

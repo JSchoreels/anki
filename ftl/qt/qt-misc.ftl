@@ -6,8 +6,12 @@ qt-misc-campaign-invitation = The Anki-RWKV campaign uses shared collections to 
 qt-misc-campaign-status = { $donors-formatted } donors · { $reviews-formatted } unique reviews
 qt-misc-campaign-details = Campaign details and progress
 qt-misc-campaign-sharing = What you’ll share
-qt-misc-campaign-summary = This upload includes your deck structure, cards, review history, and the note fields and card layouts you choose. Tags, deck and preset names, and media files are left out.
-qt-misc-campaign-sharing-nothing = No note text is shared, only review history and card structure.
+qt-misc-campaign-summary = This upload includes cards and review history that match both your deck and note type selections, along with the fields and layouts you choose. Tags, deck and preset names, and media files are left out.
+qt-misc-campaign-sharing-nothing = No note text is shared.
+qt-misc-campaign-sharing-empty = No cards or review history are included.
+qt-misc-campaign-deck-count = Decks selected: { $selected } of { $total }.
+qt-misc-campaign-counting-reviews = Counting reviews…
+qt-misc-campaign-reviews-included = Reviews included: { $count }
 qt-misc-campaign-sharing-all =
     { $notetype-count ->
         [one] Sharing all fields of { $notetype-count } note type.
@@ -29,7 +33,7 @@ qt-misc-campaign-selected = { $selected } of { $total } selected
 qt-misc-campaign-find = Find a field
 qt-misc-campaign-include-all = Include all
 qt-misc-campaign-exclude-all = Exclude all
-qt-misc-campaign-saved = Future manual and automatic uploads from this profile use your saved choices.
+qt-misc-campaign-saved = Choose each home deck and subdeck separately. A card and its review history are included when both its deck and note type are checked. Future manual and automatic uploads from this profile use your saved choices.
 qt-misc-campaign-transfer = How uploads work
 qt-misc-campaign-consent = A random ID syncs with your collection so the campaign can group donations from your devices. Dropbox delivers the file to the campaign. For files over 150 MB, Anki sends the collection in chunks through the campaign’s Cloudflare service to Dropbox.
 qt-misc-campaign-monthly-help = Send a fresh copy when you next open this profile after a month. You can turn this off in Preferences.

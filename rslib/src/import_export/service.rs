@@ -41,6 +41,12 @@ impl crate::services::ImportExportService for Collection {
         .map(Into::into)
     }
 
+    fn get_campaign_review_counts(
+        &mut self,
+    ) -> Result<anki_proto::import_export::CampaignReviewCounts> {
+        self.campaign_review_counts()
+    }
+
     fn export_campaign_package(
         &mut self,
         input: anki_proto::import_export::ExportCampaignPackageRequest,

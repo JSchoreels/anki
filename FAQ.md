@@ -137,7 +137,11 @@ If you’d like to contribute, you can upload a collection or a single deck
 through the [Dropbox file request](https://www.dropbox.com/request/hfrfyf6vnsapkxnfpobe).
 
 For an in-app contribution, open **Support → Sharing preferences**. Choose
-which field values and card template layouts to include for each note type.
+the home decks and note types to include. A card and its history must match
+both selections. Each subdeck has its own checkbox, and cards in filtered
+decks use their home deck. **Reviews included** shows how many graded reviews
+match as you change either selection. Choose which field values and card
+template layouts to include for each selected note type.
 All fields start selected, and the invitation shows what is currently
 selected. **Exclude all note fields** lets you contribute review history
 without note text. Tags, deck and preset names, deck descriptions, and media
