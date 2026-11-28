@@ -57,6 +57,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         withFsrs7SameDaySettings,
     } from "./fsrs-same-day-settings";
     import {
+        DEFAULT_FSRS7_SCHEDULING_PENALTIES,
         readFsrs7SchedulingPenaltySettings,
         withFsrs7SchedulingPenaltySettings,
     } from "./fsrs-scheduling-penalty-settings";
@@ -200,7 +201,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     let loadingCustomDecayTable = false;
     let evaluationSearchFilter = "";
     let includeSameDayReviewsInFsrs7 = true;
-    let enableSchedulingPenaltiesInFsrs7 = false;
+    let enableSchedulingPenaltiesInFsrs7 = DEFAULT_FSRS7_SCHEDULING_PENALTIES;
     let checkingSameDayDecision = false;
     $: evaluationSearchFilter = readFsrsSearchSettings($auxData).evaluationSearch;
     $: {
@@ -1570,7 +1571,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     </SwitchRow>
                     <SwitchRow
                         bind:value={enableSchedulingPenaltiesInFsrs7}
-                        defaultValue={false}
+                        defaultValue={DEFAULT_FSRS7_SCHEDULING_PENALTIES}
                     >
                         <SettingTitle>
                             Use scheduling penalties in FSRS-7 optimization

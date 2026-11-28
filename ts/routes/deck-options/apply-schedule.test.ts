@@ -94,24 +94,24 @@ test("copied model parameter arrays can be edited independently", () => {
 test("copying auxiliary model settings preserves add-on data and resets absent options to their defaults", () => {
     const target = {
         fsrs7IncludeSameDayEvaluate: false,
-        fsrs7EnableSchedulingPenalties: true,
+        fsrs7EnableSchedulingPenalties: false,
         fsrsEvaluationSearch: "deck:Old",
         addon: { enabled: true },
     };
     expect(withCopiedScheduleAuxData(target, {})).toEqual({
         fsrs7IncludeSameDayOptimize: true,
-        fsrs7EnableSchedulingPenalties: false,
+        fsrs7EnableSchedulingPenalties: true,
         fsrsEvaluationSearch: "",
         addon: { enabled: true },
     });
     expect(withCopiedScheduleAuxData({}, {
         fsrs7IncludeSameDayOptimize: false,
-        fsrs7EnableSchedulingPenalties: true,
+        fsrs7EnableSchedulingPenalties: false,
         fsrsEvaluationSearch: "tag:study",
         addon: { enabled: false },
     })).toEqual({
         fsrs7IncludeSameDayOptimize: false,
-        fsrs7EnableSchedulingPenalties: true,
+        fsrs7EnableSchedulingPenalties: false,
         fsrsEvaluationSearch: "tag:study",
     });
 });

@@ -571,7 +571,7 @@ impl Collection {
                 current_params: &current_params,
                 num_of_relearning_steps,
                 include_same_day_reviews: fsrs7_optimize_include_same_day_reviews(config),
-                enable_scheduling_penalties: fsrs7_enable_scheduling_penalties(config),
+                enable_scheduling_penalties: Some(fsrs7_enable_scheduling_penalties(config)),
                 model_version_override: Some(
                     match FsrsVersion::try_from(config.inner.fsrs_version)
                         .unwrap_or(FsrsVersion::Seven)
@@ -703,7 +703,7 @@ pub(crate) fn fsrs7_enable_scheduling_penalties(config: &DeckConfig) -> bool {
                 .get("fsrs7EnableSchedulingPenalties")
                 .and_then(serde_json::Value::as_bool)
         })
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 fn normal_deck_to_limits(deck: &NormalDeck, today: u32) -> Limits {
@@ -850,11 +850,11 @@ mod test {
     }
 
     #[test]
-    fn fsrs7_enable_scheduling_penalties_defaults_when_missing() {
+    fn fsrs7_enable_scheduling_penalties_defaults_to_enabled() {
         let mut config = DeckConfig::default();
         config.inner.fsrs_version = FsrsVersion::Seven as i32;
 
-        assert!(!fsrs7_enable_scheduling_penalties(&config));
+        assert!(fsrs7_enable_scheduling_penalties(&config));
     }
 
     #[test]

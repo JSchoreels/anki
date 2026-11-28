@@ -260,9 +260,9 @@ Add-ons that manage FSRS presets can optimize multiple draft presets with
 `ComputeFsrsParamsBatch`. The request reads review logs through each item's
 search, current parameter array, selected FSRS version, relearning step count,
 ignore-before timestamp, same-day review training flag, and scheduling-penalty
-flag. The scheduling-penalty flag defaults to disabled. It does not write deck
-configs, cards, review logs, or `fsrsPresetOverlay`; callers receive the
-optimized params and decide where to store them.
+flag. Scheduling penalties default to enabled for FSRS-7 and disabled for earlier
+versions. The batch optimizer returns the optimized parameters for callers to
+store. It leaves deck configs, cards, review logs, and `fsrsPresetOverlay` intact.
 
 The batch optimizer reuses the same prepared FSRS training data path as
 single-preset optimization. After preparation, jobs are balanced by training
