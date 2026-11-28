@@ -796,6 +796,9 @@ def _run(argv: list[str] | None = None, exec: bool = True) -> AnkiApp | None:
     )
 
     logging.getLogger(__name__).info("Anki %s (%s) started", _version, buildhash)
+    from aqt.execution_logs import remove_stale_attachments
+
+    remove_stale_attachments()
 
     # disable icons on mac; this must be done before window created
     if is_mac:
