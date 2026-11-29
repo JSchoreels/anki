@@ -65,7 +65,7 @@ Changes since [build 115](https://github.com/JSchoreels/anki/releases/tag/26.09.
 
 **Data campaign and support**
 
-- **Contribute to the Anki-RWKV data campaign.** A startup invitation lets you upload a media-free copy of your collection once, or every month. In **Sharing preferences** (Support menu) you choose which decks, note types, fields and card layouts to share; tags, deck and preset names and add-on data are never sent. A progress dialog with a Cancel button follows each upload. Turn monthly uploads off in Support or Preferences → Syncing.
+- **Contribute to the Anki-RWKV data campaign.** Choose which decks, note types, fields and card layouts to include in **Support → Sharing preferences**. Tags, deck and preset names, add-on data, and media are always excluded. Manual uploads show a progress dialog with a Cancel button, and a monthly reminder lets you review your choices before sharing again. Automatic monthly uploads use your saved choices without asking for confirmation. Turn them off in Support or Preferences → Syncing.
 - **Export logs from the Help menu.** **Export Execution Log…** saves recent Anki output; **Post Logs on GitHub Issues…** lets you review the log, then opens a GitHub issue draft with the file ready to attach. Passwords, tokens, email addresses and your folder names are masked. Card text, deck names, file names and add-on output are not, and GitHub issues are public.
 
 #### Fixes
