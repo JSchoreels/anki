@@ -185,11 +185,10 @@ impl Collection {
                 .iter()
                 .map(|f| choice.fields.contains(&sharing_key(f.config.id, &f.name)))
                 .collect();
-            for (field, shared) in nt.fields.iter_mut().zip(&fields) {
+            for field in &mut nt.fields {
                 field.config.description.clear();
-                if !shared {
-                    field.config.other.clear();
-                }
+                // Add-ons keep their own data here, such as local paths.
+                field.config.other.clear();
             }
             fields_by_type.insert(nt.id, (nt.config.sort_field_idx as usize, fields));
             let mut has_template = false;
@@ -199,6 +198,7 @@ impl Collection {
                     .contains(&sharing_key(template.config.id, &template.name))
                 {
                     has_template = true;
+                    template.config.other.clear();
                 } else {
                     template.config = Default::default();
                 }
@@ -237,23 +237,27 @@ impl Collection {
                     .or_not_found(note.notetype_id)?;
                 // Stored values were validated when written, so skip the costly
                 // prepare_for_update(). fields_mut() resets the cached sort
-                // field and checksum: keep them, and replace only the cleared
-                // ones with those of an empty field.
-                let mut sort_field = note.sort_field.take();
-                let mut checksum = note.checksum;
+                // field and checksum: keep them for shared fields, and replace
+                // them whenever their field is excluded, since a stale cache
+                // can hold text the field no longer has.
+                let is_shared = |index: usize| selected.get(index) == Some(&true);
+                let sort_field = note.sort_field.take();
+                let checksum = note.checksum;
                 for (index, value) in note.fields_mut().iter_mut().enumerate() {
-                    if selected.get(index) != Some(&true) && !value.is_empty() {
+                    if !is_shared(index) {
                         value.clear();
-                        if index == 0 {
-                            checksum = Some(field_checksum(""));
-                        }
-                        if index == *sort_idx {
-                            sort_field = Some(String::new());
-                        }
                     }
                 }
-                note.sort_field = sort_field;
-                note.checksum = checksum;
+                note.sort_field = if is_shared(*sort_idx) {
+                    sort_field
+                } else {
+                    Some(String::new())
+                };
+                note.checksum = if is_shared(0) {
+                    checksum
+                } else {
+                    Some(field_checksum(""))
+                };
                 note.tags.clear();
                 copy.storage.add_or_update_note(&note)
             })?;
@@ -483,6 +487,183 @@ mod tests {
         card.custom_data.clear();
         assert_eq!(copy.storage.all_cards_of_note(note.id)?, [card]);
         assert_eq!(source.storage.get_note(note.id)?.unwrap(), note);
+        Ok(())
+    }
+
+    /// Export `selections` from `deck`, returning the raw database bytes and a
+    /// collection opened on a copy of them.
+    fn export_selection(
+        source: &mut Collection,
+        deck: DeckId,
+        selections: Vec<CampaignNotetypeSelection>,
+    ) -> Result<(tempfile::TempDir, Vec<u8>, Collection)> {
+        let dir = tempfile::tempdir()?;
+        let package = dir.path().join("campaign.colpkg");
+        source.write_campaign_package(ExportCampaignPackageRequest {
+            out_path: package.to_str().unwrap().into(),
+            collection_id: "test-donor".into(),
+            home_deck_ids: vec![deck.0],
+            selections,
+        })?;
+        let mut archive = ZipArchive::new(File::open(package)?)?;
+        let bytes = zstd::decode_all(archive.by_name("collection.anki21b")?)?;
+        let db = dir.path().join("copy.anki2");
+        std::fs::write(&db, &bytes)?;
+        let copy = CollectionBuilder::new(db).build()?;
+        Ok((dir, bytes, copy))
+    }
+
+    fn assert_no_markers(bytes: &[u8], markers: &[&str]) {
+        for marker in markers {
+            assert!(
+                !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
+                "{marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn campaign_clears_stale_sort_field_and_checksum_of_excluded_empty_fields() -> Result<()> {
+        let mut source = Collection::new();
+        let nt = source.basic_notetype();
+        assert_eq!(nt.config.sort_field_idx, 0);
+        let note = NoteAdder::new(&nt)
+            .fields(&["front", "shared back"])
+            .add(&mut source);
+        // The excluded sort field is already empty, but the cached sort field
+        // and checksum still hold older text.
+        source.storage.db.execute(
+            "update notes set flds = ?, sfld = ?, csum = ? where id = ?",
+            rusqlite::params!["\x1fshared back", "private-stale-sort-8672", 12345, note.id],
+        )?;
+        let card = source.storage.all_cards_of_note(note.id)?.remove(0);
+        let back = &nt.fields[1];
+
+        let (_dir, bytes, copy) = export_selection(
+            &mut source,
+            card.original_or_current_deck_id(),
+            vec![CampaignNotetypeSelection {
+                notetype_id: nt.id.0,
+                fields: vec![sharing_key(back.config.id, &back.name)],
+                templates: vec![],
+            }],
+        )?;
+
+        assert_no_markers(&bytes, &["private-stale-sort-8672"]);
+        let copied_note = copy.storage.get_note(note.id)?.unwrap();
+        assert_eq!(copied_note.fields(), &["", "shared back"]);
+        assert_eq!(copied_note.sort_field.as_deref(), Some(""));
+        assert_eq!(copied_note.checksum, Some(field_checksum("")));
+        Ok(())
+    }
+
+    #[test]
+    fn campaign_clears_addon_data_of_shared_fields_and_templates() -> Result<()> {
+        let mut source = Collection::new();
+        let mut nt = source.basic_notetype();
+        nt.fields[1].config.other = br#"{"addon":"private-fieldother-8672"}"#.to_vec();
+        nt.templates[0].config.other = br#"{"addon":"private-tmplother-8672"}"#.to_vec();
+        source.update_notetype(&mut nt, false)?;
+        let stored = source.get_notetype(nt.id)?.unwrap();
+        assert_eq!(stored.fields[1].config.other, nt.fields[1].config.other);
+        assert_eq!(
+            stored.templates[0].config.other,
+            nt.templates[0].config.other
+        );
+        let note = NoteAdder::new(&nt)
+            .fields(&["front", "back"])
+            .add(&mut source);
+        let card = source.storage.all_cards_of_note(note.id)?.remove(0);
+
+        let (_dir, bytes, mut copy) = export_selection(
+            &mut source,
+            card.original_or_current_deck_id(),
+            vec![CampaignNotetypeSelection {
+                notetype_id: nt.id.0,
+                fields: nt
+                    .fields
+                    .iter()
+                    .map(|f| sharing_key(f.config.id, &f.name))
+                    .collect(),
+                templates: nt
+                    .templates
+                    .iter()
+                    .map(|t| sharing_key(t.config.id, &t.name))
+                    .collect(),
+            }],
+        )?;
+
+        assert_no_markers(
+            &bytes,
+            &["private-fieldother-8672", "private-tmplother-8672"],
+        );
+        let copied_nt = copy.get_notetype(nt.id)?.unwrap();
+        assert_eq!(
+            copied_nt.templates[0].config.q_format,
+            nt.templates[0].config.q_format
+        );
+        assert_eq!(
+            copy.storage.get_note(note.id)?.unwrap().fields(),
+            note.fields()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn campaign_drops_card_data_of_unknown_keys_and_wrong_types() -> Result<()> {
+        let mut source = Collection::new();
+        let nt = source.basic_notetype();
+        let note = NoteAdder::new(&nt)
+            .fields(&["front", "back"])
+            .add(&mut source);
+        let card = source.storage.all_cards_of_note(note.id)?.remove(0);
+        source.storage.db.execute(
+            "update cards set data = ? where id = ?",
+            rusqlite::params![
+                r#"{"pos":"private-pos-8672","lrt":"private-lrt-8672","s":2.5,"d":5,"dr":true,"decay":"private-decay-8672","x":"private-key-8672"}"#,
+                card.id
+            ],
+        )?;
+
+        let (_dir, bytes, copy) = export_selection(
+            &mut source,
+            card.original_or_current_deck_id(),
+            vec![CampaignNotetypeSelection {
+                notetype_id: nt.id.0,
+                fields: vec![],
+                templates: vec![],
+            }],
+        )?;
+
+        assert_no_markers(
+            &bytes,
+            &[
+                "private-pos-8672",
+                "private-lrt-8672",
+                "private-decay-8672",
+                "private-key-8672",
+            ],
+        );
+        let copied = copy.storage.get_card(card.id)?.unwrap();
+        assert_eq!(copied.original_position, None);
+        assert_eq!(copied.last_review_time, None);
+        assert_eq!(copied.desired_retention, None);
+        assert_eq!(copied.decay, None);
+        let memory = copied.memory_state.unwrap();
+        assert_eq!((memory.stability, memory.difficulty), (2.5, 5.0));
+        let data: String =
+            copy.storage
+                .db
+                .query_row("select data from cards where id = ?", [card.id], |row| {
+                    row.get(0)
+                })?;
+        let data: Value = serde_json::from_str(&data)?;
+        let keys: Vec<&String> = data.as_object().unwrap().keys().collect();
+        assert!(
+            keys.iter()
+                .all(|k| ["s", "s_int", "d"].contains(&k.as_str())),
+            "{data}"
+        );
         Ok(())
     }
 }

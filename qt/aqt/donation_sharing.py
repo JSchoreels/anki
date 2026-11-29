@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
 SHARING = "donationCampaignSharing"
 SHARED_DECKS = "donationCampaignDeckIds"
+LAST_REVIEW = "donationCampaignLastReview"
 
 
 class NotetypeChoice(TypedDict):
@@ -85,6 +86,51 @@ def current_choices(
             "tmpls": tmpls,
         }
     return choices
+
+
+def unconfigured_notetypes(
+    models: list[dict[str, Any]], saved: dict[str, dict[str, Any]] | None
+) -> set[str]:
+    """Note types missing from a saved selection, which start excluded."""
+    if saved is None:
+        return set()
+    return {str(model["id"]) for model in models if str(model["id"]) not in saved}
+
+
+def set_included(
+    model: dict[str, Any],
+    choice: NotetypeChoice,
+    include: bool,
+    unconfigured: set[str],
+) -> None:
+    """Include or exclude a note type and keep its field and template choices,
+    even an empty one (history only). An unconfigured type gets all its fields
+    and templates the first time it is included."""
+    mid = str(model["id"])
+    if include and mid in unconfigured:
+        unconfigured.discard(mid)
+        choice["flds"] = _all_keys(model, "flds")
+        choice["tmpls"] = _all_keys(model, "tmpls")
+    choice["include"] = include
+
+
+def save_sharing(
+    profile: dict[str, Any],
+    models: list[dict[str, Any]],
+    decks: Sequence[DeckNameId],
+    choices: Sharing,
+    deck_ids: set[int],
+) -> None:
+    """Store the choices. A changed selection resets the upload checkpoint:
+    newly shared history can be older than the last uploaded review."""
+    previous = (
+        current_choices(models, profile.get(SHARING)),
+        current_deck_ids(decks, profile.get(SHARED_DECKS)),
+    )
+    if (choices, deck_ids) != previous:
+        profile.pop(LAST_REVIEW, None)
+    profile[SHARED_DECKS] = sorted(deck_ids)
+    profile[SHARING] = choices
 
 
 def current_deck_ids(decks: Sequence[DeckNameId], saved: list[int] | None) -> set[int]:
@@ -152,7 +198,9 @@ class SharingDialog(QDialog):
         self.profile = mw.pm.profile
         self.trs = mw.col.tr
         self.models = sorted(mw.col.models.all(), key=lambda m: m["name"].casefold())
-        self.choices = current_choices(self.models, self.profile.get(SHARING))
+        saved = self.profile.get(SHARING)
+        self.choices = current_choices(self.models, saved)
+        self.unconfigured = unconfigured_notetypes(self.models, saved)
         self.setWindowTitle(self.trs.qt_misc_campaign_preferences())
         self.resize(760, 540)
 
@@ -165,7 +213,7 @@ class SharingDialog(QDialog):
         sidebar = QVBoxLayout()
         columns.addLayout(sidebar, 1)
         sidebar.setSpacing(8)
-        decks = mw.col.decks.all_names_and_ids(include_filtered=False)
+        decks = self.deck_list = mw.col.decks.all_names_and_ids(include_filtered=False)
         selected_decks = current_deck_ids(decks, self.profile.get(SHARED_DECKS))
         self.review_groups: Sequence[CampaignReviewCounts.Group] | None = None
         deck_label = self.trs.actions_decks()
@@ -396,17 +444,7 @@ class SharingDialog(QDialog):
 
     def set_include(self, row: int, include: bool) -> None:
         model = self.models[row]
-        choice = self.choices[str(model["id"])]
-        # Restore the existing include-all default for an unconfigured type.
-        if (
-            include
-            and not choice["include"]
-            and not choice["flds"]
-            and not choice["tmpls"]
-        ):
-            choice["flds"] = _all_keys(model, "flds")
-            choice["tmpls"] = _all_keys(model, "tmpls")
-        choice["include"] = include
+        set_included(model, self.choices[str(model["id"])], include, self.unconfigured)
 
     def toggle_type(self, item: QListWidgetItem) -> None:
         row = self.types.row(item)
@@ -452,7 +490,12 @@ class SharingDialog(QDialog):
 
     def accept(self) -> None:
         if self.mw.pm.profile is self.profile:
-            self.profile[SHARED_DECKS] = sorted(self.checked_deck_ids())
-            self.profile[SHARING] = self.choices
+            save_sharing(
+                self.profile,
+                self.models,
+                self.deck_list,
+                self.choices,
+                self.checked_deck_ids(),
+            )
             self.mw.pm.save()
         super().accept()
