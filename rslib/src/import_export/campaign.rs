@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::gather::ExchangeData;
 use crate::notes::field_checksum;
 use crate::prelude::*;
+use crate::text::strip_html_preserving_media_filenames;
 
 fn sharing_key(id: Option<i64>, name: &str) -> String {
     match id {
@@ -235,25 +236,29 @@ impl Collection {
                 let (sort_idx, selected) = fields_by_type
                     .get(&note.notetype_id)
                     .or_not_found(note.notetype_id)?;
-                // Stored values were validated when written, so skip the costly
-                // prepare_for_update(). fields_mut() resets the cached sort
-                // field and checksum: keep them, and replace only the cleared
-                // ones with those of an empty field.
-                let mut sort_field = note.sort_field.take();
-                let mut checksum = note.checksum;
+                // A GUID can be any text a CSV import supplied. The note ID is
+                // already exported, unique, and stable across donations.
+                note.guid = note.id.0.to_string();
                 for (index, value) in note.fields_mut().iter_mut().enumerate() {
-                    if selected.get(index) != Some(&true) && !value.is_empty() {
+                    if selected.get(index) != Some(&true) {
                         value.clear();
-                        if index == 0 {
-                            checksum = Some(field_checksum(""));
-                        }
-                        if index == *sort_idx {
-                            sort_field = Some(String::new());
-                        }
                     }
                 }
-                note.sort_field = sort_field;
-                note.checksum = checksum;
+                // Stored values were validated when written, so skip the costly
+                // prepare_for_update(), but recompute the sort field and
+                // checksum as it does: a stale stored cache could still hold
+                // the text of a field that is not shared.
+                let first = strip_html_preserving_media_filenames(&note.fields()[0]);
+                note.checksum = Some(field_checksum(&first));
+                note.sort_field = Some(
+                    strip_html_preserving_media_filenames(
+                        note.fields()
+                            .get(*sort_idx)
+                            .map(AsRef::as_ref)
+                            .unwrap_or(""),
+                    )
+                    .into(),
+                );
                 note.tags.clear();
                 copy.storage.add_or_update_note(&note)
             })?;
@@ -483,6 +488,59 @@ mod tests {
         card.custom_data.clear();
         assert_eq!(copy.storage.all_cards_of_note(note.id)?, [card]);
         assert_eq!(source.storage.get_note(note.id)?.unwrap(), note);
+        Ok(())
+    }
+
+    #[test]
+    fn campaign_replaces_guid_and_recomputes_stale_sort_field_and_checksum() -> Result<()> {
+        let mut source = Collection::new();
+        let mut nt = source.basic_notetype();
+        nt.config.sort_field_idx = 1;
+        source.update_notetype(&mut nt, false)?;
+        let note = NoteAdder::new(&nt)
+            .fields(&["<b>front</b>", "back"])
+            .add(&mut source);
+        // A CSV import can supply any GUID, and an add-on writing the table
+        // directly can leave a stale sort field, even for shared fields.
+        let mut stored = source.storage.get_note(note.id)?.unwrap();
+        stored.guid = "private-guid-8672".into();
+        stored.sort_field = Some("private-stale-sort-8672".into());
+        stored.checksum = Some(8672);
+        source.storage.update_note(&stored)?;
+        let card = source.storage.all_cards_of_note(note.id)?.remove(0);
+
+        let dir = tempfile::tempdir()?;
+        let package = dir.path().join("campaign.colpkg");
+        source.write_campaign_package(ExportCampaignPackageRequest {
+            out_path: package.to_str().unwrap().into(),
+            collection_id: "test-donor".into(),
+            home_deck_ids: vec![card.original_or_current_deck_id().0],
+            selections: vec![CampaignNotetypeSelection {
+                notetype_id: nt.id.0,
+                fields: nt
+                    .fields
+                    .iter()
+                    .map(|f| sharing_key(f.config.id, &f.name))
+                    .collect(),
+                templates: vec![],
+            }],
+        })?;
+        let mut archive = ZipArchive::new(File::open(package)?)?;
+        let bytes = zstd::decode_all(archive.by_name("collection.anki21b")?)?;
+        for marker in ["private-guid-8672", "private-stale-sort-8672"] {
+            assert!(
+                !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
+                "{marker}"
+            );
+        }
+        let db = dir.path().join("copy.anki2");
+        std::fs::write(&db, bytes)?;
+        let copy = CollectionBuilder::new(db).build()?;
+        let copied_note = copy.storage.get_note(note.id)?.unwrap();
+        assert_eq!(copied_note.guid, note.id.0.to_string());
+        assert_eq!(copied_note.fields(), note.fields());
+        assert_eq!(copied_note.sort_field.as_deref(), Some("back"));
+        assert_eq!(copied_note.checksum, Some(field_checksum("front")));
         Ok(())
     }
 }
