@@ -2588,7 +2588,7 @@ mod test {
             col.set_deck_rwkv_instant_order(&mut deck, order);
 
             let timing = col.timing_today()?;
-            let unscored_due = add_memory_state_card(
+            let _unscored_due = add_memory_state_card(
                 &mut col,
                 deck.id,
                 CardQueue::Review,
@@ -2637,12 +2637,12 @@ mod test {
                 ]),
             )?;
 
-            let mut actual = col.queue_as_ids(deck.id);
-            actual.sort();
-            let mut expected = vec![unscored_due, scored_future_below_target];
-            expected.sort();
-            assert_eq!(actual, expected, "review order {order:?}");
-            assert_eq!(col.counts(), [0, 0, 2], "review order {order:?}");
+            assert_eq!(
+                col.queue_as_ids(deck.id),
+                vec![scored_future_below_target],
+                "review order {order:?}"
+            );
+            assert_eq!(col.counts(), [0, 0, 1], "review order {order:?}");
         }
         Ok(())
     }
@@ -2804,13 +2804,13 @@ mod test {
     }
 
     #[test]
-    fn rwkv_instant_preserves_due_day_review_order() -> Result<()> {
+    fn rwkv_instant_due_day_order_requires_scores() -> Result<()> {
         let mut col = Collection::new();
         let mut deck = col.get_or_create_normal_deck("Default")?;
         col.set_deck_rwkv_instant_order(&mut deck, ReviewCardOrder::Day);
 
         let timing = col.timing_today()?;
-        let unscored_due = add_memory_state_card(
+        let _unscored_due = add_memory_state_card(
             &mut col,
             deck.id,
             CardQueue::Review,
@@ -2840,7 +2840,7 @@ mod test {
             )]),
         )?;
 
-        assert_eq!(col.queue_as_ids(deck.id), vec![unscored_due, scored_future]);
+        assert_eq!(col.queue_as_ids(deck.id), vec![scored_future]);
         Ok(())
     }
 
@@ -2863,14 +2863,17 @@ mod test {
         let answered_card = CardId(9_999_999_999);
         col.set_rwkv_review_queue_score_entries(
             deck.id,
-            HashMap::from([(
-                answered_card,
-                RwkvReviewQueueScoreEntry {
-                    retrievability: 0.20,
-                    intervening_reviews: None,
-                    target_retention: Some(0.75),
-                },
-            )]),
+            HashMap::from([
+                (queued_card, RwkvReviewQueueScoreEntry::new(0.50)),
+                (
+                    answered_card,
+                    RwkvReviewQueueScoreEntry {
+                        retrievability: 0.20,
+                        intervening_reviews: None,
+                        target_retention: Some(0.75),
+                    },
+                ),
+            ]),
         )?;
         col.get_queued_cards(1, false, true)?;
         let build_time = col.state.card_queues.as_ref().unwrap().build_time;
@@ -3074,13 +3077,48 @@ mod test {
     }
 
     #[test]
-    fn rwkv_retrievability_order_keeps_due_reviews_without_scores() -> Result<()> {
+    fn instant_distinguishes_custom_steps_from_legacy_generated_timers() -> Result<()> {
+        let mut col = Collection::new();
+        let mut deck = col.get_or_create_normal_deck("Default")?;
+        col.set_deck_rwkv_review_order_with_desired_retention(
+            &mut deck,
+            ReviewCardOrder::RetrievabilityAscending,
+            0.70,
+        );
+        let timing = col.timing_today()?;
+        for queue in [CardQueue::Learn, CardQueue::DayLearn, CardQueue::Review] {
+            let mut card = Card::new(NoteId(1), 0, deck.id, 0);
+            card.ctype = CardType::Relearn;
+            card.queue = queue;
+            card.last_review_time = Some(timing.now);
+            card.review_step_secs = (queue == CardQueue::Review).then_some(3241);
+            card.due = if queue == CardQueue::Learn {
+                timing.now.adding_secs(3241).0 as i32
+            } else {
+                timing.days_elapsed as i32 + 1
+            };
+            card.remaining_steps = 1000;
+            col.add_card(&mut card)?;
+            col.set_rwkv_review_queue_scores(deck.id, HashMap::from([(card.id, 0.41)]))?;
+            assert_eq!(col.queue_as_ids(deck.id), vec![card.id]);
+            col.set_rwkv_review_queue_scores(deck.id, HashMap::from([(card.id, 0.83)]))?;
+            assert!(col.queue_as_ids(deck.id).is_empty());
+            card.remaining_steps = 1001;
+            col.storage.update_card(&card)?;
+            col.set_rwkv_review_queue_scores(deck.id, HashMap::from([(card.id, 0.41)]))?;
+            assert!(col.queue_as_ids(deck.id).is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rwkv_retrievability_order_skips_due_reviews_without_scores() -> Result<()> {
         let mut col = Collection::new();
         let mut deck = col.get_or_create_normal_deck("Default")?;
         col.set_deck_rwkv_instant_order(&mut deck, ReviewCardOrder::RetrievabilityAscending);
 
         let timing = col.timing_today()?;
-        let due_review_without_score = add_memory_state_card(
+        let _due_review_without_score = add_memory_state_card(
             &mut col,
             deck.id,
             CardQueue::Review,
@@ -3100,11 +3138,8 @@ mod test {
         )?;
         col.set_rwkv_review_queue_scores(deck.id, HashMap::from([(future_review, 0.10)]))?;
 
-        assert_eq!(
-            col.queue_as_ids(deck.id),
-            vec![future_review, due_review_without_score]
-        );
-        assert_eq!(col.counts(), [0, 0, 2]);
+        assert_eq!(col.queue_as_ids(deck.id), vec![future_review]);
+        assert_eq!(col.counts(), [0, 0, 1]);
         Ok(())
     }
 
@@ -3861,13 +3896,15 @@ mod test {
     }
 
     #[test]
-    fn rwkv_minimum_does_not_bypass_same_day_guard() -> Result<()> {
+    fn rwkv_minimum_does_not_bypass_minimum_elapsed_seconds() -> Result<()> {
         let mut col = Collection::new();
         let mut deck = col.get_or_create_normal_deck("Default")?;
-        col.set_deck_rwkv_review_order_with_desired_retention(
+        col.set_deck_rwkv_review_order_with_repeat_guards(
             &mut deck,
             ReviewCardOrder::RetrievabilityAscending,
             0.75,
+            0,
+            90,
         );
         col.set_deck_rwkv_minimum_reviews(deck.id, 1);
 
@@ -4065,7 +4102,7 @@ mod test {
     }
 
     #[test]
-    fn rwkv_retrievability_order_excludes_same_day_reviews_when_disabled() -> Result<()> {
+    fn rwkv_retrievability_order_ignores_fsrs_same_day_toggle() -> Result<()> {
         let mut col = Collection::new();
         let mut deck = col.get_or_create_normal_deck("Default")?;
         col.set_deck_rwkv_review_order_with_desired_retention(
@@ -4089,8 +4126,8 @@ mod test {
         col.storage.update_card(&card)?;
         col.set_rwkv_review_queue_scores(deck.id, HashMap::from([(card_id, 0.20)]))?;
 
-        assert!(col.queue_as_ids(deck.id).is_empty());
-        assert_eq!(col.counts(), [0, 0, 0]);
+        assert_eq!(col.queue_as_ids(deck.id), vec![card_id]);
+        assert_eq!(col.counts(), [0, 0, 1]);
         Ok(())
     }
 
@@ -4126,7 +4163,7 @@ mod test {
     }
 
     #[test]
-    fn rwkv_instant_uses_only_global_same_day_setting() -> Result<()> {
+    fn rwkv_instant_is_independent_of_fsrs_same_day_settings() -> Result<()> {
         for order in [
             ReviewCardOrder::Day,
             ReviewCardOrder::RetrievabilityAscending,
@@ -4190,15 +4227,11 @@ mod test {
                             true,
                         )?;
 
-                        let expected = if allow_same_day {
-                            vec![card_id]
-                        } else {
-                            vec![]
-                        };
+                        let expected = vec![card_id];
                         assert_eq!(col.queue_as_ids(deck.id), expected);
-                        assert_eq!(col.counts(), [0, 0, usize::from(allow_same_day)]);
+                        assert_eq!(col.counts(), [0, 0, 1]);
                         let tree = col.deck_tree(Some(timing.now))?;
-                        assert_eq!(tree.children[0].review_count, u32::from(allow_same_day));
+                        assert_eq!(tree.children[0].review_count, 1);
                         assert_eq!(
                             col.search_cards("is:rwkv:due", SortMode::NoOrder)?,
                             expected
@@ -4410,10 +4443,7 @@ mod test {
         let later_retrievability =
             col.fsrs_current_retrievability_for_card(later_due_low_r, 0.1, 1.0)?;
         assert!(older_retrievability > later_retrievability);
-        assert_eq!(
-            col.queue_as_ids(deck.id),
-            vec![future_scored, older_due_high_r, later_due_low_r]
-        );
+        assert_eq!(col.queue_as_ids(deck.id), vec![future_scored]);
         Ok(())
     }
 
@@ -4450,10 +4480,7 @@ mod test {
         let later_retrievability =
             col.fsrs_current_retrievability_for_card(later_due_low_r, 0.1, 1.0)?;
         assert!(older_retrievability > later_retrievability);
-        assert_eq!(
-            col.queue_as_ids(deck.id),
-            vec![older_due_high_r, later_due_low_r]
-        );
+        assert!(col.queue_as_ids(deck.id).is_empty());
         Ok(())
     }
 
@@ -4636,15 +4663,20 @@ mod test {
         for _ in 0..2 {
             CardAdder::new().add(&mut col);
         }
+        let mut scores = HashMap::new();
         for _ in 0..6 {
-            CardAdder::new().due_dates(["0"]).add(&mut col);
+            let id = CardAdder::new().due_dates(["0"]).add(&mut col)[0].id;
+            scores.insert(id, 0.5);
         }
+        col.set_rwkv_review_queue_scores(deck.id, scores.clone())?;
         let expected = col.queued_card_ids(20)?;
 
         for answered in 1..=expected.len() {
             col.answer_easy();
             col.undo()?;
             col.redo()?;
+            scores.remove(&expected[answered - 1]);
+            col.set_rwkv_review_queue_scores(deck.id, scores.clone())?;
             col.invalidate_rwkv_review_queue();
 
             assert_eq!(col.queued_card_ids(20)?, expected[answered..]);
@@ -4663,10 +4695,16 @@ mod test {
             for _ in 0..2 {
                 CardAdder::new().add(&mut col);
             }
+            let mut scores = HashMap::new();
             for _ in 0..6 {
-                CardAdder::new().due_dates(["0"]).add(&mut col);
+                let id = CardAdder::new().due_dates(["0"]).add(&mut col)[0].id;
+                scores.insert(id, 0.5);
             }
+            col.set_rwkv_review_queue_scores(deck.id, scores.clone())?;
+            let answered = col.get_next_card()?.unwrap().card.id;
             col.answer_easy();
+            scores.remove(&answered);
+            col.set_rwkv_review_queue_scores(deck.id, scores)?;
             col.invalidate_rwkv_review_queue();
             if switch_deck {
                 col.set_current_deck(other.id)?;
@@ -4693,7 +4731,7 @@ mod test {
     }
 
     #[test]
-    fn rwkv_score_clear_rebuilds_review_queue_from_normal_due_dates() -> Result<()> {
+    fn rwkv_score_clear_removes_scored_reviews() -> Result<()> {
         for clear_from_other_deck in [false, true] {
             let mut col = Collection::new();
             let mut deck = col.get_or_create_normal_deck("Default")?;
@@ -4714,8 +4752,8 @@ mod test {
                 HashMap::new(),
             )?;
 
-            assert_eq!(col.queued_card_ids(10)?, vec![due]);
-            assert_eq!(col.counts(), [0, 0, 1]);
+            assert!(col.queued_card_ids(10)?.is_empty());
+            assert_eq!(col.counts(), [0, 0, 0]);
         }
         Ok(())
     }

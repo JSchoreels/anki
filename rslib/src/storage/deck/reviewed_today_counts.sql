@@ -11,7 +11,10 @@ WITH reviewed_today AS (
 )
 SELECT cards.did,
   cards.queue,
-  COUNT(*)
+  COUNT(*),
+  COUNT(*) FILTER (
+    WHERE MODEL_LEARNING_STEP
+  )
 FROM reviewed_today
   JOIN cards ON cards.id = reviewed_today.cid
 WHERE cards.queue IN (2, 3)

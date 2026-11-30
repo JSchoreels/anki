@@ -25,6 +25,10 @@ pub(crate) struct DueCounts {
     /// interday+intraday
     pub learning: u32,
 
+    // Model-generated steps stored in separate learning queues by older clients.
+    pub model_intraday_learning: u32,
+    pub model_interday_learning: u32,
+    pub model_interday_learning_limit_exempt: u32,
     pub intraday_learning: u32,
     pub interday_learning: u32,
     pub interday_learning_limit_exempt: u32,
@@ -166,6 +170,16 @@ impl Collection {
             return Ok(counts);
         };
 
+        for (deck_id, count) in &mut counts {
+            if !context.decks.get(deck_id).is_some_and(Deck::is_filtered) {
+                count.intraday_learning -= count.model_intraday_learning;
+                count.interday_learning -= count.model_interday_learning;
+                count.learning = count.intraday_learning + count.interday_learning;
+                count.interday_learning_limit_exempt -= count.model_interday_learning_limit_exempt;
+                count.review = 0;
+                count.review_limit_exempt = 0;
+            }
+        }
         let mut pull_candidates = Vec::new();
         for (card_id, score) in scores {
             let Some(metadata) = metadata.get(card_id) else {
@@ -201,17 +215,10 @@ impl Collection {
                 .and_then(|config_id| context.configs.get(&config_id))
                 .is_some_and(|config| config.inner.same_day_reviews_ignore_review_limit)
                 && metadata.reviewed_today;
-            if rwkv_due != metadata.fsrs_due_today {
-                if rwkv_due {
-                    counts.review = counts.review.saturating_add(1);
-                    if same_day_ignore_review_limit {
-                        counts.review_limit_exempt = counts.review_limit_exempt.saturating_add(1);
-                    }
-                } else {
-                    counts.review = counts.review.saturating_sub(1);
-                    if same_day_ignore_review_limit {
-                        counts.review_limit_exempt = counts.review_limit_exempt.saturating_sub(1);
-                    }
+            if rwkv_due {
+                counts.review += 1;
+                if same_day_ignore_review_limit {
+                    counts.review_limit_exempt += 1;
                 }
             }
 

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+
 import aqt
 import aqt.deckconf
 import aqt.main
@@ -34,6 +36,8 @@ class DeckOptionsDialog(QDialog):
         self._close_event_has_cleaned_up = False
         self._ready = False
         self._setup_ui()
+        self.mw.rwkv_preview_state_finished.connect(self._on_preview_state_finished)
+        self.mw.rwkv_state_progress.connect(self._on_rwkv_progress)
 
     def _setup_ui(self) -> None:
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
@@ -54,6 +58,19 @@ class DeckOptionsDialog(QDialog):
         self.setWindowTitle(
             without_unicode_isolation(tr.actions_options_for(val=self._deck["name"]))
         )
+
+    def _on_preview_state_finished(self) -> None:
+        if self.web and self.isVisible():
+            self.web.eval(
+                'window.dispatchEvent(new Event("rwkv-preview-state-finished"));'
+            )
+
+    def _on_rwkv_progress(self, label: str, value: int, maximum: int) -> None:
+        if self._ready and self.web and self.isVisible():
+            detail = json.dumps({"label": label, "value": value, "maximum": maximum})
+            self.web.eval(
+                f'window.dispatchEvent(new CustomEvent("rwkv-state-progress", {{detail: {detail}}}));'
+            )
 
     def set_ready(self):
         self._ready = True

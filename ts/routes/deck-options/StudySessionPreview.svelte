@@ -46,8 +46,22 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     let mounted = false;
     let pending = false;
     let working = false;
+    let scoring: { label: string; value: number; maximum: number } | undefined;
+    function updateProgress(event: Event) {
+        scoring = (event as CustomEvent<NonNullable<typeof scoring>>).detail;
+    }
     let previous: PreviewStudySessionRequest | undefined;
     let displayedSameDayMix = -1;
+
+    function retryPendingPreview() {
+        if (
+            !preview &&
+            source === Source.DECK &&
+            $config.rwkvReviewInstantOrderEnabled
+        ) {
+            schedule();
+        }
+    }
 
     function schedule() {
         ++generation;
@@ -68,11 +82,17 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 source,
                 options: state.dataForSaving(UpdateDeckConfigsMode.NORMAL),
             }).clone();
-            if (!previous?.equals(request)) {
+            if (!preview || !previous?.equals(request)) {
+                preview = undefined;
+                error = "";
+                scoring = undefined;
                 const result = await previewStudySession(request, {
                     alertOnError: false,
                 });
                 if (mounted && version === generation) {
+                    if (result.rwkvStatePending) {
+                        return;
+                    }
                     preview = result;
                     previous = request;
                     displayedSameDayMix = usesSameDayOrder($config, $fsrs)
@@ -98,6 +118,8 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     }
     onMount(() => {
         mounted = true;
+        window.addEventListener("rwkv-preview-state-finished", retryPendingPreview);
+        window.addEventListener("rwkv-state-progress", updateProgress);
         const settings: Readable<unknown>[] = [
             config,
             aux,
@@ -118,6 +140,11 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         observer.observe(panel);
         return () => {
             mounted = false;
+            window.removeEventListener(
+                "rwkv-preview-state-finished",
+                retryPendingPreview,
+            );
+            window.removeEventListener("rwkv-state-progress", updateProgress);
             clearTimeout(timer);
             observer.disconnect();
             subscriptions.forEach((s) => s());
@@ -147,7 +174,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         {#if error}
             <p role="status" title={error}>{tr.deckConfigStudyPreviewFailed()}</p>
         {:else if !preview}
-            <p role="status">{tr.deckConfigStudyPreviewLoading()}</p>
+            <p role="status">{scoring?.label || tr.deckConfigStudyPreviewLoading()}</p>
+            <progress
+                aria-label={tr.deckConfigStudyPreviewLoading()}
+                max={scoring?.maximum || 1}
+                value={scoring?.maximum ? scoring.value : undefined}
+            ></progress>
         {:else}
             <p class="caption" aria-live="polite">
                 {tr.deckConfigStudyPreviewCount({ count: preview.total })}
@@ -226,7 +258,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             {/if}
             <p class="caption">
                 {tr.deckConfigStudyPreviewUnsaved()}
-                {#if displayedConfig.rwkvReviewInstantOrderEnabled && !preview.hasRwkvScores}{tr.deckConfigStudyPreviewScoreFallback()}{/if}
+                {#if previous?.source !== Source.DECK && displayedConfig.rwkvReviewInstantOrderEnabled && !preview.hasRwkvScores}{tr.deckConfigStudyPreviewScoreFallback()}{/if}
                 {#if previous?.source !== Source.DECK && preview.hasRwkvScores}{tr.deckConfigStudyExampleScores()}{/if}
             </p>
         {/if}

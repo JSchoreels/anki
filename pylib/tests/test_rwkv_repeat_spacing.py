@@ -15,6 +15,7 @@ from anki.consts import (
     CARD_TYPE_RELEARNING,
     QUEUE_TYPE_DAY_LEARN_RELEARN,
     QUEUE_TYPE_LRN,
+    QUEUE_TYPE_REV,
     CardQueue,
     CardType,
 )
@@ -322,6 +323,7 @@ def test_counts_keeps_displayed_card_answerable_when_intraday_learning_sorts_fir
 
     other = add_card(col)
     other.queue = QUEUE_TYPE_LRN
+    other.left = 1
     other.type = CARD_TYPE_LRN
     other.due = int_time() - 60
     other.last_review_time = int_time() - 3600
@@ -368,7 +370,7 @@ def test_rwkv_learning_guards_follow_undo_and_redo_of_other_answers(
     assert scheduler(col).get_queued_cards_without_states().learning_count == 1
 
 
-def test_rwkv_curve_generated_learning_interval_keeps_repeat_spacing(
+def test_instant_generated_learning_interval_waits_for_a_score(
     col: Collection,
 ) -> None:
     configure_repeat_guards(col, minimum_reviews=0)
@@ -405,11 +407,10 @@ def test_rwkv_curve_generated_learning_interval_keeps_repeat_spacing(
         )
     )
     card.load()
-    assert card.queue == QUEUE_TYPE_LRN
-    due = card.due
+    assert card.queue == QUEUE_TYPE_REV
+    assert card.review_step_secs == 4200
     assert offered_ids(col) == []
 
     card.last_review_time = int_time() - 3600
     col.update_card(card)
-    assert offered_ids(col) == [card.id]
-    assert col.get_card(card.id).due == due
+    assert offered_ids(col) == []

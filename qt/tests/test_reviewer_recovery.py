@@ -19,6 +19,9 @@ def cold_reviewer(monkeypatch: pytest.MonkeyPatch) -> tuple[Reviewer, SimpleName
             state.builds.append((task, on_done, kwargs))
 
         def run_in_background(self, task, on_done, **kwargs) -> None:
+            if on_done.__name__ == "advanced":
+                state.builds.append((task, on_done, kwargs))
+                return
             future = Future()
             future.set_result(task())
             on_done(future)
@@ -60,6 +63,12 @@ def cold_reviewer(monkeypatch: pytest.MonkeyPatch) -> tuple[Reviewer, SimpleName
     monkeypatch.setattr(
         rwkv_scheduler, "warm_up_rwkv_state", lambda *args, **kwargs: state.ready
     )
+
+    def warmup_steps(*args, **kwargs):
+        yield from ()
+        return state.ready
+
+    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend_warmup_steps", warmup_steps)
     monkeypatch.setattr(
         rwkv_scheduler,
         "prepare_reviewer_queue_order_async_work",
@@ -91,7 +100,7 @@ def test_next_card_recovers_cold_rwkv_state_before_ending(cold_reviewer) -> None
     assert state.shown == []
     assert reviewer._review_actions_are_blocked()
     task, on_done, options = state.builds.pop()
-    assert options["label"] == "Recovering RWKV state..."
+    assert "label" not in options
     state.ready = True
     future = Future()
     future.set_result(task())
@@ -125,7 +134,7 @@ def test_next_card_waits_for_existing_rwkv_recovery(cold_reviewer) -> None:
     assert state.exits == []
 
 
-def test_next_card_is_released_when_existing_rwkv_cache_load_fails(
+def test_next_card_waits_for_rebuild_after_existing_cache_misses(
     cold_reviewer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     reviewer, state = cold_reviewer
@@ -149,9 +158,15 @@ def test_next_card_is_released_when_existing_rwkv_cache_load_fails(
     future.set_result(task())
     on_done(future)
 
-    assert state.exits == ["overview"]
+    assert state.exits == []
+    task, on_done, _options = state.builds.pop()
+    state.ready = True
+    future = Future()
+    future.set_result(task())
+    on_done(future)
+    assert state.shown == [456]
     assert not reviewer._review_actions_are_blocked()
-    assert prompts == [True]
+    assert prompts == []
 
 
 @pytest.mark.parametrize("failure", [False, RuntimeError("recovery failed")])
@@ -252,7 +267,8 @@ def test_next_card_recovers_through_qt_background_tasks(
         waiting_states.append(
             (reviewer.mw.state, reviewer.card, reviewer._review_actions_are_blocked())
         )
-        release.set()
+        # A normal collection operation can finish while replay is still waiting.
+        taskman.run_in_background(lambda: True, lambda future: release.set())
 
     def recover(*args, **kwargs) -> bool:
         worker_threads.append(current_thread() is not main_thread())
@@ -262,7 +278,11 @@ def test_next_card_recovers_through_qt_background_tasks(
         state.ready = True
         return True
 
-    monkeypatch.setattr(rwkv_scheduler, "warm_up_rwkv_state", recover)
+    def warmup_steps(*args, **kwargs):
+        yield recover
+        return state.ready
+
+    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend_warmup_steps", warmup_steps)
     show_question = reviewer._showQuestion
 
     def show_and_finish() -> None:
@@ -279,7 +299,7 @@ def test_next_card_recovers_through_qt_background_tasks(
         loop.exec()
         assert waiting_states == [("review", None, True)]
         assert worker_threads == [True]
-        assert progress_events == ["Recovering RWKV state...", "finished"]
+        assert progress_events == []
         assert state.shown == [456]
         assert state.exits == []
         assert not reviewer._review_actions_are_blocked()

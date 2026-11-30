@@ -595,7 +595,7 @@ mod tests {
             rwkv_review_instant_order_enabled: true,
             rwkv_review_dynamic_preset_replay: true,
             rwkv_review_candidate_refresh_enabled: true,
-            rwkv_review_precompute_next_card: false,
+            rwkv_review_precompute_next_card: true,
             rwkv_review_first_review_elapsed_from_card_creation: false,
             rwkv_review_enforce_grade_order: false,
             rwkv_review_minimum_reviews_per_day: 42,
@@ -684,7 +684,7 @@ mod tests {
                 "rwkv_review_instant_order_enabled": true,
                 "rwkv_review_dynamic_preset_replay": true,
                 "rwkv_review_candidate_refresh_enabled": true,
-                "rwkv_review_precompute_next_card": false,
+                "rwkv_review_precompute_next_card": true,
                 "rwkv_review_first_review_elapsed_from_card_creation": false,
                 "rwkv_review_enforce_grade_order": false,
                 "rwkv_review_minimum_reviews_per_day": 42,
@@ -800,7 +800,7 @@ mod tests {
     }
 
     #[test]
-    fn precompute_defaults_on_and_can_be_disabled_in_storage() {
+    fn precompute_defaults_off_and_can_be_enabled_in_storage() {
         for enabled in [true, false] {
             let config = DeckConfigInner {
                 rwkv_review_precompute_next_card: enabled,
@@ -813,7 +813,7 @@ mod tests {
         }
         let mut old_config = DeckConfigInner::default();
         restore_fork_fields_from_other(&mut old_config);
-        assert!(old_config.rwkv_review_precompute_next_card);
+        assert!(!old_config.rwkv_review_precompute_next_card);
     }
 
     #[test]

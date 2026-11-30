@@ -382,12 +382,17 @@ impl super::SqliteStorage {
     pub(crate) fn for_each_intraday_card_in_active_decks<F>(
         &self,
         learn_cutoff: TimestampSecs,
+        instant: bool,
         mut func: F,
     ) -> Result<()>
     where
         F: FnMut(DueCard),
     {
-        let mut stmt = self.db.prepare_cached(include_str!("intraday_due.sql"))?;
+        let mut sql = include_str!("intraday_due.sql").to_owned();
+        if instant {
+            sql.push_str(&format!(" and not {MODEL_LEARNING_STEP}"));
+        }
+        let mut stmt = self.db.prepare_cached(&sql)?;
         let mut rows = stmt.query(params![learn_cutoff])?;
         while let Some(row) = rows.next()? {
             func(DueCard {
@@ -413,6 +418,7 @@ impl super::SqliteStorage {
         order: ReviewCardOrder,
         kind: DueCardKind,
         fsrs: bool,
+        instant: bool,
         mut func: F,
     ) -> Result<()>
     where
@@ -425,6 +431,11 @@ impl super::SqliteStorage {
                 due_day_or_review_step_sql("", "?2", "?3"),
             ),
             DueCardKind::Learning => (CardQueue::DayLearn, "due <= ?2".into()),
+        };
+        let predicate = if instant && matches!(kind, DueCardKind::Learning) {
+            format!("{predicate} and not {MODEL_LEARNING_STEP}")
+        } else {
+            predicate
         };
         let mut stmt = self.db.prepare_cached(&format!(
             "{} order by {}",
@@ -550,8 +561,9 @@ impl super::SqliteStorage {
 
         let mut ids = String::new();
         ids_to_string(&mut ids, card_ids);
-        let sql =
-            include_str!("review_cards_in_active_decks_with_ids.sql").replace("CARD_IDS", &ids);
+        let sql = include_str!("review_cards_in_active_decks_with_ids.sql")
+            .replace("CARD_IDS", &ids)
+            .replace("MODEL_LEARNING_STEP", MODEL_LEARNING_STEP);
         let mut stmt = self.db.prepare(&sql)?;
         let mut rows = stmt.query(params![CardQueue::Review as i8])?;
         while let Some(row) = rows.next()? {
@@ -573,25 +585,18 @@ impl super::SqliteStorage {
         mut func: F,
     ) -> Result<()>
     where
-        F: FnMut(DueCard, bool) -> Result<bool>,
+        F: FnMut(DueCard) -> Result<bool>,
     {
         let order_clause = review_order_sql(order, timing, fsrs);
         let mut stmt = self.db.prepare_cached(&format!(
             "{} order by {}",
             include_str!("review_cards_in_active_decks.sql")
-                .replace("DUE_PREDICATE", &due_day_or_review_step_sql("", "?2", "?3")),
+                .replace("MODEL_LEARNING_STEP", MODEL_LEARNING_STEP),
             order_clause
         ))?;
-        let mut rows = stmt.query(params![
-            CardQueue::Review as i8,
-            timing.days_elapsed,
-            timing.now
-        ])?;
+        let mut rows = stmt.query(params![CardQueue::Review as i8])?;
         while let Some(row) = rows.next()? {
-            if !func(
-                due_card_from_review_row(row, DueCardKind::Review)?,
-                row.get(8)?,
-            )? {
+            if !func(due_card_from_review_row(row, DueCardKind::Review)?)? {
                 break;
             }
         }
@@ -930,7 +935,7 @@ impl super::SqliteStorage {
         let searched_cards = self
             .db
             .prepare(&format!(
-                "select count() from cards where did in {deck_ids_sql} and (queue in ({}){suspended_clause})",
+                "select count() from cards where did in {deck_ids_sql} and (queue in ({}) or {MODEL_LEARNING_STEP}{suspended_clause})",
                 if include_new_cards { "0, 2" } else { "2" }
             ))?
             .query_row([], |row| row.get(0))?;
@@ -947,7 +952,7 @@ impl super::SqliteStorage {
 
         let mut sql = format!(
             "{} where did in {deck_ids_sql}
-             and ((queue = 2 and type in (1, 2, 3)){new_cards}{suspended_clause})",
+             and ((queue = 2 and type in (1, 2, 3)) or {MODEL_LEARNING_STEP}{new_cards}{suspended_clause})",
             include_str!("get_card.sql"),
         );
 
@@ -1312,6 +1317,11 @@ WHERE ease IS NOT NULL;",
             .unwrap()
     }
 }
+
+// Older clients can leave a model-generated step in a learning queue.
+// Remaining preset steps distinguish these from explicitly configured steps.
+pub(crate) const MODEL_LEARNING_STEP: &str =
+    "(queue in (1, 3) and type in (1, 3) and odid = 0 and left % 1000 = 0)";
 
 pub(crate) fn due_day_or_review_step_sql(prefix: &str, day: &str, now: &str) -> String {
     let step_due = review_step_due_at_sql(prefix);

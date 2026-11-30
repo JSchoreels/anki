@@ -70,6 +70,7 @@ Changes since [build 115](https://github.com/JSchoreels/anki/releases/tag/26.09.
 
 #### Fixes
 
+- **RWKV-Instant waits for fresh scores by default.** The reviewer and Session Preview show progress while scores load in the background. Only custom learning or relearning steps and Instant’s repeat controls can delay a repeat.
 - **RWKV state is more robust.** It no longer breaks on cards with thousands of reviews or crashes on negative answer times (for example after a past clock change). It also refreshes after an AnkiConnect sync ([#30](https://github.com/JSchoreels/anki/issues/30)).
 - **Anki stays usable during add-on forecasts.** The "Recovering RWKV state..." dialog no longer blocks Anki while an add-on such as Search Stats Extended runs a forecast, and an interrupted forecast shows a readable message.
 - **RWKV counts you can trust.** When RWKV-Instant counts cannot be computed, the deck list shows `?` (the tooltip gives the due-date count) instead of a wrong number, and `…` while it is still working. Counts stay consistent when you return from the reviewer, and `is:rwkv:due` searches use scores computed for that search.

@@ -934,8 +934,17 @@ def preview_study_session() -> bytes:
         and options.configs[-1].config.rwkv_review_instant_order_enabled
     )
     with aqt.rwkv_scheduler.review_queue_scores_for_session_preview(
-        aqt.mw, options.target_deck_id, instant_order=instant_order
-    ):
+        aqt.mw,
+        options.target_deck_id,
+        instant_order=instant_order,
+        new_gather_priority=options.configs[-1].config.new_card_gather_priority
+        if instant_order
+        else None,
+    ) as scores_ready:
+        if not scores_ready:
+            return deck_config_pb2.StudySessionPreview(
+                rwkv_state_pending=True
+            ).SerializeToString()
         return aqt.mw.col._backend.preview_study_session_raw(request.data)
 
 

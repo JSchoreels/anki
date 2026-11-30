@@ -26,7 +26,7 @@ import traceback
 import zlib
 from array import array
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -5985,68 +5985,104 @@ def review_queue_scores_for_session_preview(
     deck_id: int,
     *,
     instant_order: bool,
-) -> Iterator[None]:
+    new_gather_priority: int | None = None,
+) -> Iterator[bool]:
     """Install RWKV review scores for ``deck_id`` while a Session Preview runs.
 
     The Rust queue builder reads one in-memory score slot, normally filled by
-    the reviewer or overview. Without this, the preview of a deck that was not
-    opened yet falls back to due-date order. The slot of the current deck is
-    restored afterwards when the preview targeted another deck.
+    the reviewer or overview. Wait for resident state before scoring the deck
+    and hold prediction access until the preview has consumed the scores.
     """
 
     if not instant_order:
-        yield
+        yield True
         return
 
     reviewer = SimpleNamespace(mw=mw)
-    current_deck_id: int | None = None
-    start = time.monotonic()
-    try:
-        current_deck_id = _current_deck_id(reviewer)
-        deck_config = _deck_config_for_deck_id(reviewer, deck_id)
-        if isinstance(deck_config, dict):
-            settled = _prepare_rwkv_review_scores_for_deck(
-                reviewer=reviewer,
-                deck_id=deck_id,
-                deck_config=deck_config,
+    collection = _collection(reviewer)
+    deck_config = _deck_config_for_deck_id(reviewer, deck_id)
+    if not isinstance(deck_config, dict) or collection is None:
+        raise RuntimeError("RWKV preview deck is unavailable")
+
+    if new_gather_priority is not None:
+        deck_config = {**deck_config, "newCardGatherPriority": new_gather_priority}
+
+    if not _rwkv_resident_state_ready(mw):
+        if rwkv_state_declined(mw) or getattr(
+            mw, "_rwkv_state_cache_recovery_failed", False
+        ):
+            raise RuntimeError("RWKV state is unavailable")
+
+        def notify(ready: bool) -> None:
+            if _collection(reviewer) is collection:
+                setattr(mw, "_rwkv_preview_waiting_for_collection", None)
+                getattr(mw, "rwkv_preview_state_finished").emit()
+
+        def prepare() -> None:
+            if _collection(reviewer) is not collection:
+                return
+            if _rwkv_resident_state_ready(mw) or rwkv_state_declined(mw):
+                notify(True)
+            elif (
+                getattr(mw, "_rwkv_preview_waiting_for_collection", None)
+                is not collection
+            ):
+                setattr(mw, "_rwkv_preview_waiting_for_collection", collection)
+                build_rwkv_state_cache_with_progress(
+                    mw, recovery_reason="session preview", on_done=notify
+                )
+
+        # Return the HTTP worker immediately. Open previews subscribe on mount,
+        # so completing a shared build can wake every dialog without polling.
+        getattr(mw, "taskman").run_on_main(prepare)
+        yield False
+        return
+
+    with _try_reviewer_backend_prediction_access(wait_for_access=True) as backend:
+        if backend is None or _collection(reviewer) is not collection:
+            raise RuntimeError("RWKV preview state is unavailable")
+        try:
+            work = _prepare_rwkv_queue_order_work_for_deck(
+                reviewer,
+                deck_id,
+                deck_config,
                 reason="session preview",
-                allow_historical_rebuild=False,
+                exact_order=True,
+                wait_for_backend=True,
             )
-            if not settled:
-                logger.debug(
-                    "RWKV session preview scores unavailable (backend busy): "
-                    "deck_id=%s",
-                    deck_id,
-                )
-        logger.debug(
-            "RWKV session preview scores prepared: deck_id=%s elapsed_ms=%.1f",
-            deck_id,
-            (time.monotonic() - start) * 1000,
-        )
-    except Exception:
-        logger.exception("RWKV session preview score preparation failed")
-    try:
-        yield
-    finally:
-        if current_deck_id is not None and current_deck_id != deck_id:
-            try:
-                scores = _rwkv_review_queue_score_map_for_deck(
-                    reviewer, current_deck_id
-                )
-                if scores is not None:
-                    _set_rwkv_review_queue_scores(
-                        reviewer,
-                        current_deck_id,
-                        sorted(scores.items()),
-                        target_retentions_by_card_id=(
-                            _rwkv_review_queue_target_map_for_deck(
-                                reviewer, current_deck_id
-                            )
-                        ),
-                        fresh_for_backend_state=False,
+            if work is None:
+                raise RuntimeError("RWKV preview inputs are unavailable")
+            result = score_reviewer_queue_order_async_work(work, wait_for_backend=True)
+            if not install_reviewer_queue_order_async_result(
+                reviewer, result, wait_for_backend=True
+            ):
+                raise RuntimeError("RWKV preview scores are no longer current")
+            yield True
+        finally:
+            current_deck_id = _current_deck_id(reviewer)
+            if (
+                _collection(reviewer) is collection
+                and current_deck_id is not None
+                and current_deck_id != deck_id
+            ):
+                try:
+                    scores = _rwkv_review_queue_score_map_for_deck(
+                        reviewer, current_deck_id
                     )
-            except Exception:
-                logger.exception("RWKV session preview score restore failed")
+                    if scores is not None:
+                        _set_rwkv_review_queue_scores(
+                            reviewer,
+                            current_deck_id,
+                            sorted(scores.items()),
+                            target_retentions_by_card_id=(
+                                _rwkv_review_queue_target_map_for_deck(
+                                    reviewer, current_deck_id
+                                )
+                            ),
+                            fresh_for_backend_state=False,
+                        )
+                except Exception:
+                    logger.exception("RWKV session preview score restore failed")
 
 
 def prepare_reviewer_queue_order(reviewer: object) -> None:
@@ -6073,7 +6109,6 @@ def prepare_reviewer_queue_order_async_work(
     still validate the backend state generation before replacing queue scores.
     """
 
-    start = time.monotonic()
     deck_id = _current_deck_id(reviewer)
     if deck_id is None:
         _clear_rwkv_review_queue_scores(reviewer)
@@ -6087,6 +6122,26 @@ def prepare_reviewer_queue_order_async_work(
         _clear_rwkv_review_queue_scores(reviewer, deck_id)
         return None
 
+    return _prepare_rwkv_queue_order_work_for_deck(
+        reviewer,
+        deck_id,
+        deck_config,
+        reason=reason,
+        exact_order=not _rwkv_review_precompute_next_card(deck_config),
+        wait_for_backend=wait_for_backend,
+    )
+
+
+def _prepare_rwkv_queue_order_work_for_deck(
+    reviewer: object,
+    deck_id: int,
+    deck_config: dict[str, object],
+    *,
+    reason: str,
+    exact_order: bool,
+    wait_for_backend: bool,
+) -> RwkvReviewQueueOrderAsyncWork | None:
+    start = time.monotonic()
     if _reviewer_backend is None:
         configure_start = time.monotonic()
         configure_reviewer_backend_from_environment()
@@ -6146,7 +6201,6 @@ def prepare_reviewer_queue_order_async_work(
                 deck_id,
             )
             return None
-        exact_order = not _rwkv_review_precompute_next_card(deck_config)
         if not exact_order:
             candidate_work = _candidate_refreshed_rwkv_review_queue_async_work(
                 reviewer=reviewer,
@@ -6360,6 +6414,15 @@ def _score_reviewer_queue_order_async_work_with_backend(
         work.inputs_by_card_id,
         predictions,
     )
+    if work.fresh_for_backend_state and len(scores) != len(work.inputs_by_card_id):
+        logger.warning(
+            "RWKV %s scores incomplete: deck_id=%s scored=%s expected=%s",
+            work.reason,
+            work.deck_id,
+            len(scores),
+            len(work.inputs_by_card_id),
+        )
+        return _aborted_reviewer_queue_order_async_result(work)
     target_retentions_by_card_id = (
         _rwkv_review_input_build_target_retentions_by_card_id(work.input_build)
     )
@@ -11260,6 +11323,35 @@ def _warm_up_reviewer_backend(  # noqa: PLR0911
     discard_resident_state: bool = False,
     revalidate_only: bool = False,
 ) -> bool:
+    steps = _reviewer_backend_warmup_steps(
+        reviewer,
+        force_rebuild=force_rebuild,
+        require_retrievability_cache=require_retrievability_cache,
+        record_retrievability_cache=record_retrievability_cache,
+        progress=progress,
+        on_cache_persistence_error=on_cache_persistence_error,
+        discard_resident_state=discard_resident_state,
+        revalidate_only=revalidate_only,
+    )
+    try:
+        next(steps)
+    except StopIteration as finished:
+        return bool(finished.value)
+    raise AssertionError("synchronous warm-up unexpectedly yielded")
+
+
+def _reviewer_backend_warmup_steps(  # noqa: PLR0911
+    reviewer: object,
+    *,
+    force_rebuild: bool = False,
+    require_retrievability_cache: bool = False,
+    record_retrievability_cache: bool = False,
+    progress: RwkvStateCacheProgressCallback | None = None,
+    on_cache_persistence_error: Callable[[Exception], None] | None = None,
+    discard_resident_state: bool = False,
+    revalidate_only: bool = False,
+    background_replay: bool = False,
+) -> Generator[Callable[[], None], None, bool]:
     if revalidate_only and (force_rebuild or discard_resident_state):
         return False
     context = _reviewer_backend_warmup_context(reviewer)
@@ -11425,7 +11517,9 @@ def _warm_up_reviewer_backend(  # noqa: PLR0911
         )
         warm_up_start = time.monotonic()
         _require_reviewer_backend_warmup_current(is_current)
-        with _rwkv_exclusive_replay():
+
+        def replay() -> None:
+            _require_reviewer_backend_warmup_current(is_current)
             _warm_up_rwkv_reviews(
                 reviewer,
                 backend,
@@ -11439,6 +11533,26 @@ def _warm_up_reviewer_backend(  # noqa: PLR0911
                 snapshot_recorder=checkpoint_writer,
                 is_current=is_current,
             )
+
+        with _rwkv_exclusive_replay():
+            if (
+                background_replay
+                and supports_delta_state_store
+                and not record_retrievability_cache
+            ):
+                # The replay only needs the captured history and local checkpoint writer.
+                # Release the collection worker until it is time to publish the result.
+                def replay_snapshot() -> None:
+                    with _reviewer_backend_execution_lock:
+                        replay()
+
+                _reviewer_backend_execution_lock.release()
+                try:
+                    yield replay_snapshot
+                finally:
+                    _reviewer_backend_execution_lock.acquire()
+            else:
+                replay()
             warm_up_elapsed_ms = (time.monotonic() - warm_up_start) * 1000
             _require_reviewer_backend_warmup_current(is_current)
             _report_rwkv_state_cache_progress(
@@ -13317,6 +13431,7 @@ def finish_rwkv_state_cache_startup(mw: object) -> None:
     config_state = _rwkv_collection_config_state(SimpleNamespace(mw=mw))
     if not config_state.review_enabled:
         _set_rwkv_state_cache_loading(mw, False)
+        _notify_rwkv_state_cache_completion(mw, False)
         return
 
     load_rwkv_state_cache_with_progress(
@@ -13658,10 +13773,17 @@ def load_rwkv_state_cache_with_progress(
 ) -> None:
     """Restore the local RWKV state cache with a lightweight progress dialog."""
 
+    background = (
+        prompt_if_unavailable
+        and _rwkv_collection_config_state(SimpleNamespace(mw=mw)).instant_enabled
+    )
+
     def finish(loaded: bool) -> None:
         if prompt_if_unavailable and not loaded:
             _set_rwkv_state_cache_loading(mw, False)
-            _notify_rwkv_state_cache_completion(mw, False)
+            if background or getattr(mw, "_rwkv_state_cache_completion_callbacks", []):
+                build_rwkv_state_cache_with_progress(mw, recovery_reason="startup")
+                return
             _show_rwkv_state_cache_prompt(mw)
             return
         _finish_rwkv_state_cache_operation(
@@ -13727,6 +13849,11 @@ def load_rwkv_state_cache_with_progress(
             finish(loaded)
 
         try:
+            if background and callable(
+                run := getattr(taskman, "run_in_background", None)
+            ):
+                run(lambda: load_rwkv_state_cache(mw), done)
+                return
             with_progress(
                 load,
                 done,
@@ -13968,6 +14095,72 @@ def recover_reviewer_queue_state(
     return True
 
 
+def _run_background_rwkv_recovery(
+    mw: object,
+    run: Callable[..., Any],
+    done: Callable[[Future[_RwkvStateCacheBuildResult]], None],
+    progress: RwkvStateCacheProgressCallback,
+) -> None:
+    """Read and publish on Anki's collection worker, replay the snapshot separately."""
+    persistence_error: Exception | None = None
+    collection = _collection(SimpleNamespace(mw=mw))
+
+    def remember_error(error: Exception) -> None:
+        nonlocal persistence_error
+        persistence_error = error
+
+    def stages() -> Generator[Callable[[], None], None, bool]:
+        if (
+            _collection(SimpleNamespace(mw=mw)) is not collection
+            or not configure_reviewer_backend_from_environment()
+        ):
+            return False
+        return (
+            yield from _reviewer_backend_warmup_steps(
+                SimpleNamespace(mw=mw),
+                record_retrievability_cache=False,
+                progress=progress,
+                on_cache_persistence_error=remember_error,
+                background_replay=True,
+            )
+        )
+
+    steps = stages()
+
+    def advance(
+        error: Exception | None = None,
+    ) -> Callable[[], None] | _RwkvStateCacheBuildResult:
+        try:
+            return steps.throw(error) if error else next(steps)
+        except StopIteration as finished:
+            return _RwkvStateCacheBuildResult(bool(finished.value), persistence_error)
+
+    def advanced(future: Future) -> None:
+        try:
+            result = future.result()
+        except Exception:
+            done(future)
+            return
+        if isinstance(result, _RwkvStateCacheBuildResult):
+            done(future)
+            return
+
+        def replayed(replay_future: Future) -> None:
+            try:
+                replay_future.result()
+            except Exception as exc:
+                run(partial(advance, exc), advanced)
+            else:
+                run(advance, advanced)
+
+        try:
+            run(result, replayed, uses_collection=False)
+        except Exception as exc:
+            run(partial(advance, exc), advanced)
+
+    run(advance, advanced)
+
+
 def build_rwkv_state_cache_with_progress(
     mw: object,
     *,
@@ -14125,6 +14318,24 @@ def build_rwkv_state_cache_with_progress(
 
             _run_on_main(mw, update)
 
+        def background_progress(
+            label: str, value: int | None, maximum: int | None
+        ) -> None:
+            # Only a waiting review screen owns this bar. Other screens stay interactive.
+            def update() -> None:
+                if signal := getattr(mw, "rwkv_state_progress", None):
+                    signal.emit(label, value or 0, maximum or 0)
+                bar = getattr(
+                    getattr(mw, "reviewer", None), "_rwkv_queue_progress", None
+                )
+                if bar is not None and bar.isVisible():
+                    bar.setRange(0, maximum or 0)
+                    if value is not None:
+                        bar.setValue(value)
+                    bar.setToolTip(label)
+
+            _run_on_main(mw, update)
+
         def build_with_progress() -> _RwkvStateCacheBuildResult:
             return build(progress)
 
@@ -14158,6 +14369,11 @@ def build_rwkv_state_cache_with_progress(
             )
 
         try:
+            if recovery_reason is not None and callable(
+                run := getattr(taskman, "run_in_background", None)
+            ):
+                _run_background_rwkv_recovery(mw, run, done, background_progress)
+                return
             with_progress(
                 build_with_progress,
                 done,
@@ -23829,7 +24045,7 @@ def _rwkv_review_precompute_next_card(deck_config: dict[str, object]) -> bool:
         "rwkvReviewPrecomputeNextCard",
         "rwkv_review_precompute_next_card",
     )
-    return value if isinstance(value, bool) else True
+    return value if isinstance(value, bool) else False
 
 
 def _rwkv_config_direct_value(
@@ -28170,6 +28386,7 @@ def _rwkv_review_input_rows_for_deck_review_queue_backend_response(
         try:
             request = scheduler_pb2.RwkvReviewInputRowsForDeckReviewQueueRequest(
                 deck_id=deck_id,
+                include_disabled_decks=True,
                 include_new_cards=include_new_cards,
             )
             raw = get_rows_raw(request.SerializeToString())
@@ -28190,7 +28407,7 @@ def _rwkv_review_input_rows_for_deck_review_queue_backend_response(
     try:
         return get_rows(
             deck_id=deck_id,
-            include_disabled_decks=False,
+            include_disabled_decks=True,
             include_new_cards=include_new_cards,
         )
     except Exception:

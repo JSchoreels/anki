@@ -52,7 +52,7 @@ enum RwkvReviewGatherTail {
     },
     ConfiguredOrder {
         scores: Arc<HashMap<CardId, RwkvReviewQueueScoreEntry>>,
-        cards: Vec<(DueCard, bool)>,
+        cards: Vec<DueCard>,
         metadata: HashMap<CardId, RwkvReviewCandidateMetadata>,
         eligibility_by_card: HashMap<CardId, RwkvReviewScoreEligibility>,
     },
@@ -66,7 +66,6 @@ impl QueueBuilder {
             let tail = if self.context.uses_rwkv_review_order() {
                 self.gather_review_cards_with_rwkv_scores(col)?
             } else {
-                self.gather_due_cards(col, DueCardKind::Review)?;
                 None
             };
             // With the option on, new cards take their share of the daily
@@ -229,8 +228,6 @@ impl QueueBuilder {
             chunk_size = chunk_size.saturating_mul(2).min(remaining_scores.len());
         }
 
-        let scored_card_ids = ranked_scores.iter().map(|(card_id, _)| *card_id).collect();
-        self.gather_due_review_cards_without_rwkv_scores(col, &scored_card_ids)?;
         Ok(Some(RwkvReviewGatherTail::Priority {
             ranked_scores,
             priorities,
@@ -277,37 +274,24 @@ impl QueueBuilder {
             eligibility_by_card.insert(card_id, eligibility);
         }
         self.deferred_rwkv_reviews.extend(deferred_reviews);
-        let scored_card_ids: HashSet<_> = scored_card_ids.into_iter().collect();
         let mut cards = Vec::new();
 
         col.storage.for_each_review_card_in_active_decks(
             self.context.timing,
             self.context.sort_options.review_order,
             self.context.fsrs,
-            |card, is_due| {
-                cards.push((card, is_due));
+            |card| {
+                cards.push(card);
                 Ok(true)
             },
         )?;
 
-        for (card, is_due) in cards.iter().copied() {
+        for card in cards.iter().copied() {
             if self.review_gather_finished() {
                 break;
             }
-            let eligible = if scored_card_ids.contains(&card.id) {
-                matches!(
-                    eligibility_by_card.get(&card.id),
-                    Some(RwkvReviewScoreEligibility::Eligible)
-                )
-            } else {
-                is_due
-            };
-            if eligible {
-                if metadata.contains_key(&card.id) {
-                    self.add_rwkv_review_card(card)?;
-                } else {
-                    self.add_due_card_respecting_review_limit(card)?;
-                }
+            if eligibility_by_card.get(&card.id) == Some(&RwkvReviewScoreEligibility::Eligible) {
+                self.add_rwkv_review_card(card)?;
             }
         }
 
@@ -356,7 +340,7 @@ impl QueueBuilder {
                 let configured_position: HashMap<_, _> = cards
                     .iter()
                     .enumerate()
-                    .map(|(position, (card, _))| (card.id, position))
+                    .map(|(position, card)| (card.id, position))
                     .collect();
                 self.review.sort_by_key(|card| {
                     configured_position
@@ -372,11 +356,11 @@ impl QueueBuilder {
     fn gather_rwkv_review_minimum_cards_in_configured_order(
         &mut self,
         scores: &HashMap<CardId, RwkvReviewQueueScoreEntry>,
-        cards: &[(DueCard, bool)],
+        cards: &[DueCard],
         metadata: &HashMap<CardId, RwkvReviewCandidateMetadata>,
         eligibility_by_card: &HashMap<CardId, RwkvReviewScoreEligibility>,
     ) -> Result<()> {
-        let mut pull_candidates = cards.iter().map(|(card, _)| *card).collect::<Vec<_>>();
+        let mut pull_candidates = cards.to_vec();
         pull_candidates.sort_by(|card_a, card_b| {
             let score_a = scores
                 .get(&card_a.id)
@@ -617,35 +601,6 @@ impl QueueBuilder {
         });
     }
 
-    fn gather_due_review_cards_without_rwkv_scores(
-        &mut self,
-        col: &mut Collection,
-        scored_card_ids: &HashSet<CardId>,
-    ) -> Result<()> {
-        if self.review_gather_finished() {
-            return Ok(());
-        }
-
-        col.storage.for_each_due_card_in_active_decks(
-            self.context.timing,
-            // RWKV already handled the scored cards above. Keep the unscored
-            // fallback cheap instead of invoking FSRS retrievability ordering.
-            ReviewCardOrder::Day,
-            DueCardKind::Review,
-            self.context.fsrs,
-            |card| {
-                if scored_card_ids.contains(&card.id) {
-                    return Ok(true);
-                }
-                if self.review_gather_finished() {
-                    return Ok(false);
-                }
-                self.add_due_card_respecting_review_limit(card)?;
-                Ok(true)
-            },
-        )
-    }
-
     fn gather_due_non_new_cards_with_exact_retrievability(
         &mut self,
         col: &mut Collection,
@@ -742,6 +697,7 @@ impl QueueBuilder {
     fn gather_intraday_learning_cards(&mut self, col: &mut Collection) -> Result<()> {
         col.storage.for_each_intraday_card_in_active_decks(
             self.context.timing.next_day_at,
+            self.context.sort_options.uses_rwkv_review_order(),
             |card| {
                 if self.card_is_pinned(card.id) {
                     return;
@@ -760,6 +716,7 @@ impl QueueBuilder {
     ) -> Result<()> {
         col.storage.for_each_intraday_card_in_active_decks(
             self.context.timing.next_day_at,
+            self.context.sort_options.uses_rwkv_review_order(),
             |card| {
                 if !self.card_is_pinned(card.id) && card.due > self.context.timing.now.0 as i32 {
                     self.learning.push(card);
@@ -779,6 +736,7 @@ impl QueueBuilder {
             self.context.sort_options.gather_review_order(),
             kind,
             self.context.fsrs,
+            self.context.sort_options.uses_rwkv_review_order(),
             |card| {
                 if self.review_limit_stops_gathering() {
                     if let Some(trace) = &mut self.preview {

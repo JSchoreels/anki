@@ -709,7 +709,7 @@ mod test {
         let blocked_by_target = add_review_card(&mut col, deck.id, today, 0.75, None)?;
         let rwkv_due = add_review_card(&mut col, deck.id, today + 7, 0.75, None)?;
         let not_due = add_review_card(&mut col, deck.id, today + 7, 0.75, None)?;
-        let unscored_due = add_review_card(&mut col, deck.id, today, 0.75, None)?;
+        add_review_card(&mut col, deck.id, today, 0.75, None)?;
         let scores = [(blocked_by_target, 0.80), (rwkv_due, 0.70), (not_due, 0.90)];
         col.set_rwkv_deck_count_scores(deck.id, HashMap::from(scores))?;
         col.set_rwkv_stats_graph_score_entries(
@@ -738,9 +738,7 @@ mod test {
         let mut due = col.search_cards("deck:Default is:due", SortMode::NoOrder)?;
         due.sort();
 
-        let mut expected = vec![rwkv_due, unscored_due];
-        expected.sort();
-        assert_eq!(due, expected);
+        assert_eq!(due, vec![rwkv_due]);
         assert_eq!(review_count as usize, due.len());
         Ok(())
     }
@@ -758,8 +756,8 @@ mod test {
         col.set_rwkv_review_queue_scores(deck.id, HashMap::from([(high_r_due, 0.80)]))?;
 
         let tree = col.deck_tree(Some(timing.now))?;
-        assert_eq!(tree.children[0].review_count, 1);
-        assert_eq!(tree.children[0].review_uncapped, 1);
+        assert_eq!(tree.children[0].review_count, 0);
+        assert_eq!(tree.children[0].review_uncapped, 0);
         Ok(())
     }
 
@@ -1279,7 +1277,7 @@ mod test {
     }
 
     #[test]
-    fn rwkv_deck_tree_counts_follow_same_day_toggle() -> Result<()> {
+    fn rwkv_deck_tree_counts_ignore_fsrs_same_day_toggle() -> Result<()> {
         let mut col = Collection::new();
         let mut deck = col.get_or_create_normal_deck("Default")?;
         let timing = col.timing_today()?;
@@ -1295,8 +1293,8 @@ mod test {
         col.set_rwkv_review_queue_scores(deck.id, HashMap::from([(reviewed_today, 0.20)]))?;
 
         let tree = col.deck_tree(Some(timing.now))?;
-        assert_eq!(tree.children[0].review_count, 0);
-        assert_eq!(tree.children[0].review_uncapped, 0);
+        assert_eq!(tree.children[0].review_count, 1);
+        assert_eq!(tree.children[0].review_uncapped, 1);
 
         enable_rwkv_review_counts(&mut col, &mut deck, true)?;
         let tree = col.deck_tree(Some(timing.now))?;
@@ -1433,8 +1431,8 @@ mod test {
         let tree = col.deck_tree(Some(timing.now))?;
         let first = get_deck_in_tree(tree.clone(), first_deck.id).unwrap();
         let second = get_deck_in_tree(tree, second_deck.id).unwrap();
-        assert_eq!(first.review_count, 1);
-        assert_eq!(second.review_count, 1);
+        assert_eq!(first.review_count, 0);
+        assert_eq!(second.review_count, 0);
 
         col.clear_rwkv_deck_count_scores();
         let tree = col.deck_tree(Some(timing.now))?;

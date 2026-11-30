@@ -268,6 +268,9 @@ class AnkiQt(QMainWindow):
     # True while legacy reset() fans out its everything-changed notification.
     _legacy_reset_in_progress = False
 
+    rwkv_preview_state_finished = pyqtSignal()
+    rwkv_state_progress = pyqtSignal(str, int, int)
+
     def __init__(
         self,
         app: aqt.AnkiApp,

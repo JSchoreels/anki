@@ -1344,7 +1344,7 @@ def test_after_answering_refreshes_rwkv_queue_before_leaving_reviews(
     assert reviewer._answeredIds == [123]
 
 
-def test_last_queued_card_uses_async_snapshot_and_advances_when_unavailable(
+def test_last_queued_card_leaves_review_when_scoring_is_unavailable(
     monkeypatch,
 ) -> None:
     calls: list[str] = []
@@ -1382,6 +1382,8 @@ def test_last_queued_card_uses_async_snapshot_and_advances_when_unavailable(
     reviewer.state = "transition"
     reviewer._review_card_generation = 7
     reviewer.mw = SimpleNamespace(
+        state="review",
+        moveToState=calls.append,
         taskman=Taskman(),
         update_undo_actions=lambda: calls.append("undo"),
     )
@@ -1398,7 +1400,7 @@ def test_last_queued_card_uses_async_snapshot_and_advances_when_unavailable(
         show_next_card=True,
     )
 
-    assert calls == ["collection", "build", "undo", "next"]
+    assert calls == ["collection", "build", "undo", "overview"]
 
 
 def test_required_rwkv_queue_refresh_waits_and_retries_stale_install(
@@ -2707,6 +2709,7 @@ def test_deleted_card_is_cleared_and_blocked_while_rwkv_queue_refreshes(
     reviewer.nextCard = next_card
     reviewer.mw = SimpleNamespace(
         state="review",
+        moveToState=calls.append,
         taskman=Taskman(),
         fade_in_webview=lambda: calls.append("fade"),
         update_undo_actions=lambda: calls.append("undo"),
@@ -2738,8 +2741,8 @@ def test_deleted_card_is_cleared_and_blocked_while_rwkv_queue_refreshes(
     future.set_result(task())
     on_done(future)
 
-    assert calls == ["undo", "next", "fade"]
-    assert reviewer.card.id == 789
+    assert calls == ["undo", "overview"]
+    assert reviewer.card.id == 456
 
 
 def test_deleted_card_shows_next_card_without_rescoring_pruned_rwkv_queue(

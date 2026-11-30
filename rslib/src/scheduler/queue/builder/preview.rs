@@ -366,8 +366,10 @@ mod tests {
     #[test]
     fn new_slots_follow_the_remaining_reviews_when_the_review_limit_is_ignored() -> Result<()> {
         let mut col = Collection::new();
+        let mut scores = HashMap::new();
         for _ in 0..101 {
-            CardAdder::new().due_dates(["0"]).add(&mut col);
+            let review = CardAdder::new().due_dates(["0"]).add(&mut col)[0].id;
+            scores.insert(review, 0.5);
         }
         for (front, frequency) in [("A", "1100"), ("B", "1325"), ("C", "1331")] {
             let note = NoteAdder::basic(&mut col)
@@ -388,6 +390,7 @@ mod tests {
         preset.inner.new_card_gather_field = "Back".into();
         col.add_or_update_deck_config(&mut preset)?;
         col.set_config_bool(BoolKey::NewCardsIgnoreReviewLimit, true, false)?;
+        col.set_rwkv_review_queue_scores(DeckId(1), scores)?;
         let mut options = Options {
             target_deck_id: 1,
             configs: vec![preset.into()],

@@ -65,7 +65,10 @@ impl CardStateUpdater {
 
     pub(super) fn schedule_step(&mut self, secs: u32) {
         let interval = IntervalKind::InSecs(secs).maybe_as_days(self.secs_until_rollover());
-        if self.fsrs_learning_queues_disabled {
+        if self.fsrs_learning_queues_disabled
+            || (self.config.inner.rwkv_review_instant_order_enabled
+                && self.card.remaining_steps() == 0)
+        {
             self.card.queue = CardQueue::Review;
             self.card.review_step_secs = Some(secs);
             // Keep a day-based fallback for clients that only read cards.due.

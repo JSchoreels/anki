@@ -5,11 +5,13 @@ SELECT id,
   cast(mod AS integer),
   did,
   odid,
-  reps,
-  DUE_PREDICATE
+  reps
 FROM cards
 WHERE did IN (
     SELECT id
     FROM active_decks
   )
-  AND queue = ?1
+  AND (
+    queue = ?1
+    OR MODEL_LEARNING_STEP
+  )

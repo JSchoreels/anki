@@ -1052,9 +1052,16 @@ class TestPreviewStudySession:
                 return b"preview-bytes"
 
         @contextmanager
-        def fake_scores(mw: object, deck_id: int, *, instant_order: bool):
+        def fake_scores(
+            mw: object,
+            deck_id: int,
+            *,
+            instant_order: bool,
+            new_gather_priority: int | None,
+        ):
+            assert new_gather_priority == (0 if instant_order else None)
             prepared.append((deck_id, instant_order))
-            yield
+            yield True
 
         monkeypatch.setattr(
             aqt, "mw", SimpleNamespace(col=SimpleNamespace(_backend=Backend()))

@@ -92,6 +92,8 @@ message StudySessionPreview {
   uint32 new_count = 4;
   uint32 review_count = 5;
   uint32 learning_count = 6;
+  // Desktop will request the preview again when resident state is ready.
+  bool rwkv_state_pending = 7;
 }
 
 message GetRetentionWorkloadRequest {

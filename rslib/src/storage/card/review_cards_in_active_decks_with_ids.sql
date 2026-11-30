@@ -12,4 +12,7 @@ WHERE id IN CARD_IDS
     SELECT id
     FROM active_decks
   )
-  AND queue = ?
+  AND (
+    queue = ?
+    OR MODEL_LEARNING_STEP
+  )

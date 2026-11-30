@@ -286,9 +286,11 @@ impl SqliteStorage {
         let mut due_on_or_before = self.db.prepare_cached(
             "select count() from cards where did = ?1 and queue = ?2 and due <= ?3",
         )?;
-        let mut due_before = self.db.prepare_cached(
-            "select count() from cards where did = ?1 and queue = ?2 and due < ?3",
-        )?;
+        let mut due_learning = self.db.prepare_cached(&format!(
+            "select count(), count(*) filter (where {}) from cards
+             where did = ?1 and queue = ?2 and due <= ?3",
+            crate::storage::card::MODEL_LEARNING_STEP
+        ))?;
         let mut due_reviews = self.db.prepare_cached(&format!(
             "select count() from cards where did = ?1 and queue = ?2 and {}",
             crate::storage::card::due_day_or_review_step_sql("", "?3", "?4")
@@ -312,12 +314,18 @@ impl SqliteStorage {
                     )?;
                 }
                 Some(queue) if queue == CardQueue::DayLearn as i64 => {
-                    deck.interday_learning =
-                        due_cards(&mut due_on_or_before, did, CardQueue::DayLearn, day_cutoff)?;
+                    (deck.interday_learning, deck.model_interday_learning) = due_learning
+                        .query_row(params![did, queue, day_cutoff], |row| {
+                            Ok((row.get(0)?, row.get(1)?))
+                        })?;
                 }
                 Some(queue) if queue == CardQueue::Learn as i64 => {
-                    deck.intraday_learning +=
-                        due_cards(&mut due_before, did, CardQueue::Learn, learn_cutoff)?;
+                    let (learning, model): (u32, u32) = due_learning
+                        .query_row(params![did, queue, i64::from(learn_cutoff) - 1], |row| {
+                            Ok((row.get(0)?, row.get(1)?))
+                        })?;
+                    deck.intraday_learning += learning;
+                    deck.model_intraday_learning = model;
                 }
                 Some(queue) if queue == CardQueue::PreviewRepeat as i64 => {
                     deck.intraday_learning += due_cards(
@@ -335,12 +343,17 @@ impl SqliteStorage {
         }
         // Keep same-day limit exemptions. Read today's distinct reviewed cards
         // once, rather than joining them to every card in the collection.
-        let mut reviewed =
-            self.db
-                .prepare_cached(&include_str!("reviewed_today_counts.sql").replace(
+        let mut reviewed = self.db.prepare_cached(
+            &include_str!("reviewed_today_counts.sql")
+                .replace(
                     "DUE_PREDICATE",
                     &crate::storage::card::due_day_or_review_step_sql("cards.", "?3", "?4"),
-                ))?;
+                )
+                .replace(
+                    "MODEL_LEARNING_STEP",
+                    crate::storage::card::MODEL_LEARNING_STEP,
+                ),
+        )?;
         for row in reviewed.query_and_then(
             params![
                 review_day_start.as_millis().0,
@@ -348,14 +361,17 @@ impl SqliteStorage {
                 day_cutoff,
                 now,
             ],
-            |row| -> Result<(DeckId, i64, u32)> { Ok((row.get(0)?, row.get(1)?, row.get(2)?)) },
+            |row| -> Result<(DeckId, i64, u32, u32)> {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            },
         )? {
-            let (did, queue, count) = row?;
+            let (did, queue, count, model) = row?;
             let deck = counts.entry(did).or_default();
             if queue == CardQueue::Review as i64 {
                 deck.review_limit_exempt = count;
             } else {
                 deck.interday_learning_limit_exempt = count;
+                deck.model_interday_learning_limit_exempt = model;
             }
         }
         Ok(counts)

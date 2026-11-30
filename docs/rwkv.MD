@@ -693,15 +693,16 @@ Desktop-only RWKV review settings are stored in deck config `other` under the
 `rwkv_review_minimum_reviews_per_day`, which defaults to `0`, and
 `rwkv_review_new_cards_ignore_minimum_reviews`, which defaults to `false`, and
 `rwkv_review_candidate_refresh_enabled`, which defaults to `false`, and
-`rwkv_review_precompute_next_card`, which defaults to `true`, and
+`rwkv_review_precompute_next_card`, which defaults to `false`, and
 `rwkv_review_dynamic_preset_replay`, which defaults to `false`, and
 `rwkv_review_first_review_elapsed_from_card_creation`, which defaults to
 `true`, and `rwkv_review_enforce_grade_order`, which defaults to `true`.
 Legacy configs may also contain `rwkv_review_batch_size`. It is retained for
 compatibility but is no longer exposed in Deck Options.
 
-RWKV-Instant uses the collection-wide **Allow same day review for (re)learning
-steps** switch as its sole same-day repeat control, even with FSRS disabled.
+RWKV-Instant uses its minimum elapsed seconds and minimum intervening reviews
+for repeat spacing. The collection-wide **Allow same day review for (re)learning
+steps** switch controls the fallback scheduler’s intervals.
 Deck Options shows this switch when either FSRS or RWKV-Instant is enabled.
 The former `rwkv_review_allow_same_day_review` field is retained for storage
 compatibility but no longer affects scheduling or hides the repeat-spacing
@@ -1251,22 +1252,17 @@ random positions across the full candidate pool on each queue build, before
 eligibility filtering and parent/subdeck limits. The retained queue is a random
 sample without replacement; refreshes draw a new sample while preserving an
 already-visible question. Random positions do not depend on card IDs or last
-modification times. Same-day eligibility, repeat guards, learning priority, and
+modification times. Repeat spacing, custom learning steps, learning priority, and
 daily minimum rules still apply, so Random does not prevent eligible repeats.
-This can include review
-cards whose stored due day is still in the future when RWKV considers them
-due. A scored review card is
-considered due when its RWKV retrievability is at or below the card's current
-target retention; cards above that threshold are not admitted through either the
-RWKV ordering path or the normal due fallback until a later prediction puts them
-back below target. Turning off **Allow same day review for (re)learning steps**
-withholds scored review cards already answered during the current scheduler day
-until the next day with or without FSRS. A timed preset step in Review remains
-eligible when its delay expires. Timed reviews use the scheduled due time
-and the Instant spacing rules as eligibility conditions. Queue selection, deck
-counts, daily minimums, and `is:rwkv:due` searches use this same rule; the legacy
-`rwkv_review_allow_same_day_review` value is ignored.
-When the shared same-day switch permits RWKV re-review,
+The preview and reviewer show progress while the desktop prepares scores. A cold build reads a snapshot of review history, replays it in the background, and publishes the result after validating the collection and model state. You can edit Deck Options or leave the reviewer during this work.
+
+With no custom step pending, a scored review enters the ordinary review pool
+when its RWKV retrievability is at or below its current target. FSRS and Curve
+can still write fallback dates and step durations for other clients. Instant
+ignores those dates and generated durations, including on existing cards.
+A custom learning or relearning step becomes eligible when its delay expires,
+subject to Instant repeat spacing.
+
 `rwkv_review_min_intervening_reviews` can require a number of other answered
 reviews in the selected deck tree before the same card is admitted again, and
 `rwkv_review_min_elapsed_secs` can require that many seconds since the card's
@@ -1313,7 +1309,7 @@ reviews already completed today in the selected deck and its subdecks, count
 toward it. If more reviews are needed, RWKV pulls forward scored review cards
 from the selected subtree in ascending retrievability, independently of the
 configured display order. Ordinary maximum review limits, sibling burying, and
-same-day/repeat-spacing guards still take precedence. Limit-exempt same-day
+custom steps and repeat spacing still take precedence. Limit-exempt same-day
 repeats may bypass the maximum, but do not satisfy the minimum.
 
 Reviews pulled forward only to reach the minimum normally use the review limit
@@ -1363,8 +1359,7 @@ stored in the deck's `other` metadata under
 `jschoreels.rwkv.respect_subdeck_minimums`, which preserves it through legacy
 deck serialization without changing shared presets.
 
-Due review cards without an RWKV score remain eligible through the normal
-due-card path. When the new-card gather order is `Ascending
+Instant admits reviews once it has their RWKV scores. When the new-card gather order is `Ascending
 retrievability (RWKV)` or `Descending retrievability (RWKV)`, queue scoring also
 requests new-card inputs and the new queue gathers finite scored new cards by
 RWKV retrievability in the selected direction. New cards without a current RWKV
@@ -1453,8 +1448,7 @@ backend is busy, a synchronous refresh preserves the installed scores and target
 
 Deck tree review counts use the same eligibility rules when a current-day RWKV
 queue score map is installed. Scored normal-deck review cards above target
-retention, or same-day reviewed cards blocked by same-day or repeat-spacing
-guards, are removed from review counts even if FSRS says they are due. Scored
+retention, or cards blocked by a custom step or Instant repeat spacing, are removed from review counts even if FSRS says they are due. Scored
 future review cards below target retention are added to review counts. Cards
 already in filtered decks remain due based on filtered-deck membership and are
 not re-filtered by RWKV eligibility. Before a RWKV queue score map has been
@@ -2340,7 +2334,7 @@ ANKI_RWKV_FORECAST_BENCH_SINGLE_STEP=1]
 cargo test -p anki --release rwkv::tests::rwkv_workload_forecast_collection_benchmark -- --ignored --nocapture`.
 
 After an answer, the reviewer updates the in-memory RWKV state. With **Precompute
-next card before this card answer** enabled (the default), the next card is
+next card before this card answer** enabled, the next card is
 selected using the existing score map. At the configured refresh interval, the
 map is then updated in the background for subsequent cards. This does not run
 separate predictions for hypothetical answers, but the next card's score may
@@ -2351,7 +2345,7 @@ interval updates, Anki refreshes the answered card's score. Full-deck updates
 calculate each cached input's elapsed time from its last review or creation time
 at a single current timestamp; answered cards receive a fresh time reference.
 
-With precomputation disabled, Anki waits for a full post-answer update before
+By default precomputation is disabled. Anki waits for a full post-answer update before
 fetching the next card, regardless of review order or new-card gather order.
 An answer can change which reviews meet their retention target even when the
 sort order is random or based on due date. Anki reloads current inputs and
@@ -2398,45 +2392,38 @@ memo is cleared whenever the stateful RWKV backend advances or restores review
 state, so post-answer predictions are not reused across a changed RWKV state;
 they are rebuilt on demand or after a later state-cache load or build.
 
-When entering the reviewer with a cold RWKV backend, Anki shows the first card
-without waiting for historical warm-up and full queue scoring. RWKV warm-up and
-score preparation start in the background after that first card is displayed, so
-review startup stays responsive. The first card may therefore use the existing
-queue order; later queue fetches can use RWKV scores once preparation completes.
+With Instant enabled, the reviewer waits for the current deck's scores before
+showing its first card. Deck Options uses the same scoring path for the deck
+being previewed and its subdecks. Both reuse current predictions. New cards
+need scores only when the new-card gather order uses retrievability. Deck
+Options shows progress during replay and refreshes the preview when state is
+ready. Closing either view leaves background preparation free to finish.
 Review-time RWKV retrievability queries and Card Info diagnostics may restore a
 valid local state cache and replay only newer revlogs before querying. They do
 not start a synchronous full historical replay. If no warmed or restorable cache
 is available, review-time RWKV retrievability and Card Info RWKV diagnostics
 stay unavailable until the background warm-up has completed.
 
-When RWKV review is enabled and a usable local cache exists, desktop Anki loads
-it with a progress dialog after profile open and any automatic startup sync.
-This restores the saved state, replays any cache deltas, and replays only newer
-revlogs, so stats and Card Info can use RWKV without waiting for their first
-on-demand query. When a local cache load finishes successfully, Anki prewarms
-only the current deck scope to keep automatic startup work bounded. An explicit
-cache build also prewarms the closest parent deck scope. When no usable local
-cache exists, desktop Anki prompts once per session after profile open and any
-automatic startup sync to build the RWKV state cache. This startup build, and
-the same manual
-build from the RWKV section of deck options, run as a modal progress operation.
+After automatic startup sync, Anki restores a usable local cache and replays
+newer reviews. With Instant enabled, it restores the cache in the background
+and builds state automatically if needed. Curve-only profiles retain their
+startup prompt. An explicit build from Deck Options uses the progress dialog.
 When the startup prompt appears, users can choose a faster state-only build or
 the slower state build that also records historical retrievability rows for
-calibration/stat consumers. The expensive replay work runs off
-the UI thread, but Anki blocks review/deck interaction until the cache build
-finishes so the saved state is current when the operation completes. During
-replay, the progress dialog shows how many historical reviews have been applied
-to the cache, elapsed time, and estimated time remaining.
+calibration/stat consumers. During an explicit build, the progress dialog
+shows how many historical reviews have been applied to the cache, elapsed
+time, and estimated time remaining.
 
 Add-on update prompts wait until the RWKV startup question and modal progress
 operation have closed. Only one add-on update check or prompt is active at a
 time. Closing a profile cancels its pending update prompt and closes any visible
 update window, so a later profile load does not retain an old blocked window.
 
-RWKV switches apply to each card's own deck preset, including the original deck
-of a filtered card. Enabling RWKV on a parent does not override a different
-subdeck preset. Saving deck or preset changes invalidates dependent predictions
-and schedules the same state recovery used by the overview, even during review.
+Instant study and preview use the selected deck's queue settings. Each card's
+home preset supplies its model inputs and default target retention, including
+the original deck of a filtered card. Saving deck or preset changes invalidates
+dependent predictions and schedules the same state recovery used by the overview,
+even during review.
 Recovery restores a compatible saved state or replays history when the preset
 routing or replay settings changed. The reviewer refreshes its queue after
 recovery without requiring an application restart. Concurrent recovery requests

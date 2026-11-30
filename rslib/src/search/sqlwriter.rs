@@ -617,18 +617,17 @@ impl SqlWriter<'_> {
             StateKind::Due if self.rwkv_instant_due => write!(
                 self.sql,
                 "(\
-                (c.queue = {daylrn} and {due_by_day_or_step}) or \
-                (c.queue = {rev} and case \
-                 when exists(select 1 from {RWKV_DUE_TABLE} rd \
-                  where rd.cid = c.id and rd.kind = {instant_preset}) \
-                 then exists(select 1 from {RWKV_DUE_TABLE} rd \
-                  where rd.cid = c.id and rd.kind = {instant_due}) \
-                 else {due_by_day_or_step} end) or \
-                (c.queue in ({lrn},{previewrepeat}) and c.due <= {learncutoff})\
+                case when (c.queue = {rev} or {model_step}) and exists( \
+                select 1 from {RWKV_DUE_TABLE} rd where rd.cid = \
+                (case when c.odid != 0 then c.odid else c.did end) and rd.kind = {instant_deck}) \
+                then exists(select 1 from {RWKV_DUE_TABLE} rd where rd.cid = c.id and rd.kind = {instant_due}) \
+                else ((c.queue in ({daylrn},{rev}) and {due_by_day_or_step}) or \
+                (c.queue in ({lrn},{previewrepeat}) and c.due <= {learncutoff})) end \
                 )",
+                model_step = crate::storage::card::MODEL_LEARNING_STEP,
                 rev = CardQueue::Review as i8,
                 daylrn = CardQueue::DayLearn as i8,
-                instant_preset = RwkvDueKind::InstantPreset as u8,
+                instant_deck = RwkvDueKind::InstantDeck as u8,
                 instant_due = RwkvDueKind::InstantDue as u8,
                 due_by_day_or_step = crate::storage::card::due_day_or_review_step_sql(
                     "c.",

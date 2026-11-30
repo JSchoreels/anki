@@ -182,3 +182,5 @@ scheduling-forgot-cards =
         [one] Reset { $cards } card.
        *[other] Reset { $cards } cards.
     }
+
+scheduling-preparing-rwkv-queue = Preparing RWKV review scores…

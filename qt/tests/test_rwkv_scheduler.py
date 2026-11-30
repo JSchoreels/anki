@@ -16,7 +16,7 @@ import traceback
 import weakref
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -272,7 +272,7 @@ def test_rwkv_queue_refresh_due_uses_nested_refresh_interval() -> None:
 @pytest.mark.parametrize(
     ("review_order", "new_gather_priority", "precompute", "expected"),
     [
-        (7, None, None, False),
+        (7, None, None, True),
         (7, None, True, False),
         (7, None, False, True),
         (11, None, False, True),  # Descending retrievability
@@ -303,7 +303,7 @@ def test_precompute_setting_controls_refresh_before_next_card(
 @pytest.mark.parametrize(
     ("config", "expected"),
     [
-        ({}, True),
+        ({}, False),
         ({"rwkvReviewPrecomputeNextCard": False}, False),
         ({"rwkv_review_precompute_next_card": False}, False),
         (
@@ -312,7 +312,7 @@ def test_precompute_setting_controls_refresh_before_next_card(
         ),
     ],
 )
-def test_precompute_setting_defaults_on_and_reads_saved_values(
+def test_precompute_setting_defaults_off_and_reads_saved_values(
     config: dict[str, object], expected: bool
 ) -> None:
     assert rwkv_scheduler._rwkv_review_precompute_next_card(config) is expected
@@ -325,7 +325,9 @@ def test_precompute_setting_roundtrips_through_deck_options(tmp_path: Path) -> N
         def options() -> Any:
             return col.decks.get_deck_configs_for_update(DeckId(1))
 
-        assert options().all_config[0].config.config.rwkv_review_precompute_next_card
+        assert (
+            not options().all_config[0].config.config.rwkv_review_precompute_next_card
+        )
         for enabled in [False, True]:
             current = options()
             preset = current.all_config[0].config
@@ -16451,7 +16453,8 @@ def test_startup_cache_load_can_wait_until_after_sync(
 def test_disabled_rwkv_clears_deferred_startup_loading(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    mw = SimpleNamespace()
+    completions: list[bool] = []
+    mw = SimpleNamespace(_rwkv_state_cache_completion_callbacks=[completions.append])
     monkeypatch.setattr(
         rwkv_scheduler,
         "_rwkv_collection_config_state",
@@ -16463,6 +16466,7 @@ def test_disabled_rwkv_clears_deferred_startup_loading(
 
     rwkv_scheduler.finish_rwkv_state_cache_startup(mw)
     assert rwkv_scheduler.rwkv_state_cache_loading(mw) is False
+    assert completions == [False]
 
 
 def test_startup_load_launch_failure_prompts_for_rebuild(
@@ -17528,7 +17532,7 @@ def test_prepare_reviewer_queue_order_uses_backend_deck_review_rows(
         set_reviewer_backend(previous_backend)
 
     assert rpc.deck_row_calls == [
-        {"deck_id": 100, "include_disabled_decks": False, "include_new_cards": False}
+        {"deck_id": 100, "include_disabled_decks": True, "include_new_cards": False}
     ]
     assert len(rpc.calls) == 1
     assert rpc.calls[0]["deck_id"] == 100
@@ -17651,7 +17655,7 @@ def test_prepare_reviewer_queue_order_scores_new_gather_retrievability(
 
     assert rwkv_scheduler.reviewer_queue_order_enabled(reviewer)
     assert rpc.deck_row_calls == [
-        {"deck_id": 100, "include_disabled_decks": False, "include_new_cards": True}
+        {"deck_id": 100, "include_disabled_decks": True, "include_new_cards": True}
     ]
     assert [
         (getattr(score, "card_id"), getattr(score, "retrievability"))
@@ -17769,7 +17773,7 @@ def test_prepare_reviewer_queue_order_reuses_backend_deck_review_inputs(
         set_reviewer_backend(previous_backend)
 
     assert rpc.deck_row_calls == [
-        {"deck_id": 100, "include_disabled_decks": False, "include_new_cards": False},
+        {"deck_id": 100, "include_disabled_decks": True, "include_new_cards": False},
     ]
     assert len(rpc.calls) == 3
     assert [
@@ -17902,7 +17906,7 @@ def test_prepare_reviewer_queue_order_refreshes_answered_cached_backend_inputs(
         set_reviewer_backend(previous_backend)
 
     assert rpc.deck_row_calls == [
-        {"deck_id": 100, "include_disabled_decks": False, "include_new_cards": False},
+        {"deck_id": 100, "include_disabled_decks": True, "include_new_cards": False},
     ]
     assert rpc.card_row_calls == [
         {
@@ -19601,6 +19605,15 @@ def test_async_reviewer_queue_order_scores_resident_inputs() -> None:
         (4, pytest.approx(0.40)),
     )
     assert runtime.resident_card_ids == [[2, 3], [4]]
+
+    incomplete = replace(
+        work, resident_inputs_by_index=work.resident_inputs_by_index[:1]
+    )
+    partial = rwkv_scheduler.score_reviewer_queue_order_async_work(incomplete)
+    assert partial.scores == ()
+    assert not rwkv_scheduler.install_reviewer_queue_order_async_result(
+        scoped_reviewer, partial
+    )
 
 
 def test_prewarm_reviewer_queue_score_cache_scores_parent_scope() -> None:
@@ -22831,7 +22844,7 @@ def test_rwkv_reschedule_items_use_backend_deck_review_rows() -> None:
         set_reviewer_backend(previous_backend)
 
     assert rpc.deck_row_calls == [
-        {"deck_id": 100, "include_disabled_decks": False, "include_new_cards": False}
+        {"deck_id": 100, "include_disabled_decks": True, "include_new_cards": False}
     ]
     assert [request.review_input.identity.card_id for request in backend.requests] == [
         1,
@@ -28263,10 +28276,19 @@ class TestReviewQueueScoresForSessionPreview:
         prepare_error: Exception | None = None,
     ) -> tuple[list[tuple[str, object]], SimpleNamespace]:
         events: list[tuple[str, object]] = []
-        mw = SimpleNamespace()
+        mw = SimpleNamespace(col=object())
+        monkeypatch.setattr(
+            rwkv_scheduler, "_rwkv_resident_state_ready", lambda mw: True
+        )
+        monkeypatch.setattr(
+            rwkv_scheduler,
+            "_try_reviewer_backend_prediction_access",
+            lambda **kwargs: nullcontext(object()),
+        )
 
-        def fake_prepare(**kwargs: Any) -> bool:
-            events.append(("prepare", kwargs["deck_id"]))
+        def fake_prepare(reviewer, deck_id, config, **kwargs):
+            assert kwargs["exact_order"] and kwargs["wait_for_backend"]
+            events.append(("prepare", deck_id))
             if prepare_error is not None:
                 raise prepare_error
             return True
@@ -28289,7 +28311,17 @@ class TestReviewQueueScoresForSessionPreview:
             lambda reviewer, deck_id: {"id": deck_id},
         )
         monkeypatch.setattr(
-            rwkv_scheduler, "_prepare_rwkv_review_scores_for_deck", fake_prepare
+            rwkv_scheduler, "_prepare_rwkv_queue_order_work_for_deck", fake_prepare
+        )
+        monkeypatch.setattr(
+            rwkv_scheduler,
+            "score_reviewer_queue_order_async_work",
+            lambda work, **kwargs: work,
+        )
+        monkeypatch.setattr(
+            rwkv_scheduler,
+            "install_reviewer_queue_order_async_result",
+            lambda reviewer, result, **kwargs: bool(result),
         )
         monkeypatch.setattr(
             rwkv_scheduler,
@@ -28317,6 +28349,39 @@ class TestReviewQueueScoresForSessionPreview:
             pass
 
         assert events == []
+
+    def test_cold_previews_return_promptly_and_share_one_listener(
+        self, monkeypatch
+    ) -> None:
+        events, mw = self._setup(monkeypatch, current_deck_id=2)
+        callbacks = []
+        state = {"ready": False}
+        mw.taskman = SimpleNamespace(run_on_main=lambda callback: callback())
+        mw.rwkv_preview_state_finished = SimpleNamespace(
+            emit=lambda: events.append(("ready", 2))
+        )
+        monkeypatch.setattr(
+            rwkv_scheduler, "_rwkv_resident_state_ready", lambda mw: state["ready"]
+        )
+        monkeypatch.setattr(
+            rwkv_scheduler,
+            "build_rwkv_state_cache_with_progress",
+            lambda mw, *, on_done, recovery_reason: callbacks.append(on_done),
+        )
+        for _ in range(2):
+            with rwkv_scheduler.review_queue_scores_for_session_preview(
+                mw, 2, instant_order=True
+            ) as ready:
+                assert not ready
+        assert not events
+        assert len(callbacks) == 1
+        state["ready"] = True
+        callbacks[0](True)
+        with rwkv_scheduler.review_queue_scores_for_session_preview(
+            mw, 2, instant_order=True
+        ) as ready:
+            assert ready
+        assert events == [("ready", 2), ("prepare", 2)]
 
     def test_same_deck_prepares_without_restore(
         self, monkeypatch: pytest.MonkeyPatch
@@ -28367,17 +28432,16 @@ class TestReviewQueueScoresForSessionPreview:
 
         assert events == [("prepare", 2)]
 
-    def test_preparation_error_does_not_propagate(
+    def test_preparation_error_does_not_publish_preview(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         events, mw = self._setup(
             monkeypatch, current_deck_id=2, prepare_error=RuntimeError("boom")
         )
-        ran = False
-
-        with rwkv_scheduler.review_queue_scores_for_session_preview(
-            mw, 2, instant_order=True
+        with (
+            pytest.raises(RuntimeError, match="boom"),
+            rwkv_scheduler.review_queue_scores_for_session_preview(
+                mw, 2, instant_order=True
+            ),
         ):
-            ran = True
-
-        assert ran
+            pytest.fail("unscored preview")

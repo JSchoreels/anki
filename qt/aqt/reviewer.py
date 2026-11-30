@@ -274,6 +274,7 @@ class Reviewer:
         self._state_mutation_js = self.mw.col.get_config("cardStateCustomizer")
         aqt.rwkv_scheduler.configure_reviewer_backend_from_environment()
         self._reps = None
+        self._review_card_generation = getattr(self, "_review_card_generation", 0) + 1
         self._refresh_needed = RefreshNeeded.QUEUES
         self.refresh_if_needed()
 
@@ -289,6 +290,8 @@ class Reviewer:
         return None
 
     def cleanup(self) -> None:
+        self._set_rwkv_queue_progress(False)
+        self._review_card_generation = getattr(self, "_review_card_generation", 0) + 1
         gui_hooks.reviewer_will_end()
         if (
             self._answeredIds
@@ -584,6 +587,7 @@ class Reviewer:
             return
 
         self._rwkv_empty_queue_recovery_attempted = False
+        self._set_rwkv_queue_progress(False)
         if self._reps is None:
             self._initWeb()
 
@@ -1284,6 +1288,23 @@ class Reviewer:
 
         return v3.top_card().queue == QueuedCards.REVIEW
 
+    def _set_rwkv_queue_progress(self, visible: bool) -> None:
+        bar = getattr(self, "_rwkv_queue_progress", None)
+        if visible and bar is None and (layout := getattr(self.mw, "mainLayout", None)):
+            bar = QProgressBar()
+            bar.setRange(0, 0)
+            bar.setTextVisible(False)
+            label = tr.scheduling_preparing_rwkv_queue()
+            bar.setAccessibleName(label)
+            bar.setToolTip(label)
+            bar.setMaximumHeight(6)
+            layout.addWidget(bar)
+            self._rwkv_queue_progress = bar
+        if bar is not None:
+            if visible:
+                bar.setRange(0, 0)
+            bar.setVisible(visible)
+
     def _prepare_rwkv_queue_order_then_next_card(
         self,
         queued_at: float | None = None,
@@ -1301,27 +1322,45 @@ class Reviewer:
             )
             return
 
+        self._set_rwkv_queue_progress(True)
         if answered_card_id is None:
             answered_card_id = self.card.id if self.card else None
         initial_state = self.state
         initial_generation = getattr(self, "_review_card_generation", 0)
 
-        def show_next(_installed: bool | None) -> None:
-            if self._rwkv_queue_refresh_target_is_current(
-                answered_card_id,
-                initial_state,
-                initial_generation,
-            ):
+        def is_current() -> bool:
+            state = "transition" if self.state == "transition" else initial_state
+            return self._rwkv_queue_refresh_target_is_current(
+                answered_card_id, state, initial_generation
+            )
+
+        def show_next(installed: bool | None) -> None:
+            if not is_current():
+                return
+            if installed:
+                self._set_rwkv_queue_progress(False)
                 self.nextCard()
                 if fade_after:
                     self.mw.fade_in_webview()
-            elif (
-                getattr(self, "_review_card_generation", 0) == initial_generation
-                and self.state == "transition"
-                and self.card is not None
-                and self.card.id == answered_card_id
+                return
+
+            def recovered(ready: bool) -> None:
+                if not is_current() or self.mw.state != "review":
+                    return
+                if ready:
+                    self._prepare_rwkv_queue_order_then_next_card(
+                        answered_card_id=answered_card_id,
+                        fade_after=fade_after,
+                        show_next_card=True,
+                    )
+                else:
+                    self.mw.moveToState("overview")
+
+            if (
+                self.mw.state == "review"
+                and not aqt.rwkv_scheduler.recover_reviewer_queue_state(self, recovered)
             ):
-                self.nextCard()
+                self.mw.moveToState("overview")
 
         self._prepare_rwkv_queue_order_async(
             queued_at,
@@ -1668,10 +1707,16 @@ class Reviewer:
                 )
             )
 
-        def show_next(_installed: bool | None) -> None:
+        def show_next(installed: bool | None) -> None:
             if is_current():
                 self._rwkv_empty_queue_recovery_generation = None
-                self.nextCard()
+                if installed:
+                    self.nextCard()
+                else:
+                    self._cancel_qa_transition()
+                    self.set_review_actions_blocked(False)
+                    self._set_review_answer_actions_blocked(False)
+                    self.mw.moveToState("overview")
 
         def recovered(ready: bool) -> None:
             if not is_current():

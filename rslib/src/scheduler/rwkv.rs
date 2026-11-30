@@ -819,11 +819,9 @@ fn node_explicitly_includes_new_cards(node: &Node, negated: bool) -> bool {
 pub(crate) struct RwkvReviewCandidateMetadata {
     pub(crate) target_retention: f32,
     pub(crate) reviewed_today: bool,
-    pub(crate) same_day_review_allowed: bool,
     pub(crate) elapsed_secs_since_last_review: Option<u32>,
     pub(crate) current_deck_id: DeckId,
     pub(crate) source_deck_id: DeckId,
-    pub(crate) fsrs_due_today: bool,
     pub(crate) review_step_due: Option<bool>,
 }
 
@@ -837,10 +835,13 @@ pub(crate) fn rwkv_review_candidate_metadata(
     let mut metadata = HashMap::with_capacity(cards.len());
     let mut partial_by_card = HashMap::new();
     let mut without_card_target = Vec::new();
-    let same_day_review_allowed = col.get_config_bool(BoolKey::FsrsShortTermWithStepsEnabled);
 
     for card in cards {
-        if card.queue != CardQueue::Review {
+        let model_step_in_learning = matches!(card.queue, CardQueue::Learn | CardQueue::DayLearn)
+            && !card.is_filtered()
+            && card.remaining_steps() == 0
+            && matches!(card.ctype, CardType::Learn | CardType::Relearn);
+        if card.queue != CardQueue::Review && !model_step_in_learning {
             continue;
         }
 
@@ -856,14 +857,10 @@ pub(crate) fn rwkv_review_candidate_metadata(
                 .map(|last_review_time| timing.now.elapsed_secs_since_clamped(last_review_time)),
             current_deck_id: card.deck_id,
             source_deck_id: card.original_deck_id.or(card.deck_id),
-            fsrs_due_today: review_step_due.unwrap_or(card.due <= timing.days_elapsed as i32),
-            review_step_due,
+            review_step_due: review_step_due.filter(|_| card.remaining_steps() > 0),
         };
         if let Some(desired_retention) = card_desired_retention(&card) {
-            metadata.insert(
-                card.id,
-                partial.with_target_retention(desired_retention, same_day_review_allowed),
-            );
+            metadata.insert(card.id, partial.with_target_retention(desired_retention));
         } else {
             partial_by_card.insert(card.id, partial);
             without_card_target.push(card);
@@ -874,7 +871,7 @@ pub(crate) fn rwkv_review_candidate_metadata(
         if let Some(partial) = partial_by_card.remove(&card_id) {
             metadata.insert(
                 card_id,
-                partial.with_target_retention(preset.desired_retention, same_day_review_allowed),
+                partial.with_target_retention(preset.desired_retention),
             );
         }
     }
@@ -972,17 +969,8 @@ fn rwkv_review_score_eligibility_inner(
         RwkvReviewTarget::Ignore => false,
     };
 
-    match metadata.review_step_due {
-        Some(false) => return RwkvReviewScoreEligibility::Blocked,
-        Some(true) => {}
-        None => {
-            if !score.is_finite()
-                || score_above_target
-                || (metadata.reviewed_today && !metadata.same_day_review_allowed)
-            {
-                return RwkvReviewScoreEligibility::Blocked;
-            }
-        }
+    if !score.is_finite() || !metadata.review_step_due.unwrap_or(!score_above_target) {
+        return RwkvReviewScoreEligibility::Blocked;
     }
 
     rwkv_repeat_spacing_eligibility(
@@ -1030,24 +1018,17 @@ struct RwkvReviewCandidatePartial {
     elapsed_secs_since_last_review: Option<u32>,
     current_deck_id: DeckId,
     source_deck_id: DeckId,
-    fsrs_due_today: bool,
     review_step_due: Option<bool>,
 }
 
 impl RwkvReviewCandidatePartial {
-    fn with_target_retention(
-        self,
-        target_retention: f32,
-        same_day_review_allowed: bool,
-    ) -> RwkvReviewCandidateMetadata {
+    fn with_target_retention(self, target_retention: f32) -> RwkvReviewCandidateMetadata {
         RwkvReviewCandidateMetadata {
             target_retention,
             reviewed_today: self.reviewed_today,
-            same_day_review_allowed,
             elapsed_secs_since_last_review: self.elapsed_secs_since_last_review,
             current_deck_id: self.current_deck_id,
             source_deck_id: self.source_deck_id,
-            fsrs_due_today: self.fsrs_due_today,
             review_step_due: self.review_step_due,
         }
     }

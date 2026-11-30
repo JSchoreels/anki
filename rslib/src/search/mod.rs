@@ -65,8 +65,8 @@ pub(super) enum RwkvDueKind {
     InstantDue = 0,
     /// Due by RWKV-Curve.
     CurveDue = 1,
-    /// Scored, and its home preset uses RWKV-Instant.
-    InstantPreset = 2,
+    /// Deck ID whose review eligibility is determined by Instant.
+    InstantDeck = 2,
 }
 
 /// Which prepared RWKV scores a search may use for its due states.
@@ -480,9 +480,9 @@ impl Collection {
                 continue;
             };
 
-            if instant_due && config.inner.rwkv_review_instant_order_enabled {
-                rows.push((card_id, RwkvDueKind::InstantPreset));
-                if matches!(
+            if instant_due
+                && config.inner.rwkv_review_instant_order_enabled
+                && matches!(
                     rwkv_review_score_eligibility(
                         score.retrievability,
                         metadata,
@@ -492,9 +492,9 @@ impl Collection {
                         score.target_retention,
                     ),
                     RwkvReviewScoreEligibility::Eligible
-                ) {
-                    rows.push((card_id, RwkvDueKind::InstantDue));
-                }
+                )
+            {
+                rows.push((card_id, RwkvDueKind::InstantDue));
             }
             if config.inner.rwkv_review_enabled && score.curve_due {
                 rows.push((card_id, RwkvDueKind::CurveDue));
@@ -504,6 +504,17 @@ impl Collection {
         let mut insert = self.storage.db.prepare_cached(&format!(
             "insert into {RWKV_DUE_TABLE}(cid, kind) values (?, ?)"
         ))?;
+        if instant_due {
+            for deck in decks.values() {
+                if deck
+                    .config_id()
+                    .and_then(|id| configs.get(&id))
+                    .is_some_and(|cfg| cfg.inner.rwkv_review_instant_order_enabled)
+                {
+                    insert.execute(rusqlite::params![deck.id, RwkvDueKind::InstantDeck as u8])?;
+                }
+            }
+        }
         for (card_id, kind) in &rows {
             insert.execute(rusqlite::params![card_id.0, *kind as u8])?;
         }
@@ -1991,15 +2002,15 @@ mod test {
             col.set_rwkv_stats_graph_score_entries(search.into(), scores.clone(), true)?;
         }
 
-        let due = sorted(vec![rwkv_due.id, unscored.id, learning.id, day_learning.id]);
+        let due = sorted(vec![rwkv_due.id, learning.id]);
         assert_eq!(sorted(col.search_cards("is:due", SortMode::NoOrder)?), due);
         assert_eq!(
             sorted(col.search_cards("is:fsrs:due", SortMode::NoOrder)?),
             sorted(vec![date_due.id, unscored.id, learning.id, day_learning.id])
         );
         assert_eq!(
-            col.search_cards("-is:due", SortMode::NoOrder)?,
-            vec![date_due.id]
+            sorted(col.search_cards("-is:due", SortMode::NoOrder)?),
+            sorted(vec![date_due.id, unscored.id, day_learning.id])
         );
         // Exact R candidates include cards that are due only by RWKV.
         assert_eq!(
