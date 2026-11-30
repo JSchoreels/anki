@@ -95,7 +95,7 @@ pub(super) fn replay_simulation_background(
         return Ok(());
     }
     validate_stream_states(states, inputs.iter())?;
-    let mut features = Vec::with_capacity(inputs.len() * CARD_FEATURES);
+    let mut features = Vec::with_capacity(inputs.len() * inference.features.width());
     for input in inputs {
         features.extend(inference.features.features_for(input));
         inference.features.store_review(input);
@@ -466,11 +466,13 @@ fn run_interleaved(
 }
 
 fn feature_mlp_rows(model: &SrsModel, features: &[f32], rows: usize) -> Vec<f32> {
+    let width = model.features_0.input;
+    debug_assert_eq!(features.len(), rows * width);
     let mut out = vec![0.0; rows * D_MODEL];
     out.par_chunks_mut(D_MODEL)
         .enumerate()
         .for_each(|(row_index, out_row)| {
-            let features = &features[row_index * CARD_FEATURES..(row_index + 1) * CARD_FEATURES];
+            let features = &features[row_index * width..(row_index + 1) * width];
             out_row.copy_from_slice(&model.feature_mlp(features));
         });
     out

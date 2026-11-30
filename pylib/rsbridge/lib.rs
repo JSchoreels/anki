@@ -383,6 +383,7 @@ impl RwkvInference {
                         target_retention_easy,
                     ],
                     enforce_grade_order,
+                    show_millis: None,
                 },
                 rwkv::ReviewState {
                     card: card_state.map(|state| state.as_bytes()),
@@ -1473,6 +1474,7 @@ fn parse_rwkv_prediction_request(
                 tuple.get_item(14)?.extract()?,
             ],
             enforce_grade_order: tuple.get_item(15)?.extract()?,
+            show_millis: None,
         },
         state: rwkv::ReviewStateOwned {
             card: optional_bytes(&tuple.get_item(16)?)?,
@@ -1581,6 +1583,7 @@ fn read_packed_rwkv_review_input(
             optional_f32(presence, 12, target_retention_easy),
         ],
         enforce_grade_order,
+        show_millis: None,
     })
 }
 
@@ -1740,6 +1743,7 @@ fn parse_rwkv_review_input_tuple(tuple: &Bound<'_, PyTuple>) -> PyResult<rwkv::R
             tuple.get_item(14)?.extract()?,
         ],
         enforce_grade_order: tuple.get_item(15)?.extract()?,
+        show_millis: None,
     })
 }
 

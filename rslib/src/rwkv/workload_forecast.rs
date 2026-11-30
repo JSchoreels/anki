@@ -725,6 +725,7 @@ mod tests {
                     current_elapsed_seconds: None,
                     target_retentions: [None; 4],
                     enforce_grade_order: true,
+                    show_millis: None,
                 },
                 interval_days: Some(10),
                 ease_factor: Some(2500),
@@ -799,6 +800,7 @@ mod tests {
             current_elapsed_seconds: Some(elapsed * 86_400),
             target_retentions: [None; 4],
             enforce_grade_order: true,
+            show_millis: None,
         };
         let mut reviews = Vec::new();
         let mut inputs = Vec::new();

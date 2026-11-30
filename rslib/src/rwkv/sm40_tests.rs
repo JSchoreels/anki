@@ -571,6 +571,7 @@ fn vector_input(row: &VectorRow) -> ReviewInput {
         current_elapsed_seconds: None,
         target_retentions: [None; 4],
         enforce_grade_order: true,
+        show_millis: None,
     }
 }
 
@@ -1153,6 +1154,7 @@ fn rwkv_small_lowrank_state_end_to_end() {
                         current_elapsed_seconds: None,
                         target_retentions: [None; 4],
                         enforce_grade_order: true,
+                        show_millis: None,
                     };
                     let heads = model.review(&row.features, states.state_ref(&input));
                     values.push(serde_json::json!([

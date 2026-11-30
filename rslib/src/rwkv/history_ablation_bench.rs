@@ -47,6 +47,7 @@ impl Row {
             current_elapsed_seconds: Some(self.10),
             target_retentions: [None; 4],
             enforce_grade_order: true,
+            show_millis: None,
         }
     }
 }

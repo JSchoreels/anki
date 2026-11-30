@@ -1208,6 +1208,7 @@ mod tests {
                 current_elapsed_seconds: Some(864000),
                 target_retentions: [None; 4],
                 enforce_grade_order: true,
+                show_millis: None,
             };
             inference
                 .warm_up_reviews(vec![answer.clone()], false)

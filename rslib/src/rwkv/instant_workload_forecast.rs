@@ -1606,6 +1606,7 @@ mod tests {
                     current_elapsed_seconds: (card_type != 0).then_some(864_000),
                     target_retentions: [Some(0.9); 4],
                     enforce_grade_order: true,
+                    show_millis: None,
                 },
                 interval_days: Some(10),
                 ease_factor: Some(2500),
