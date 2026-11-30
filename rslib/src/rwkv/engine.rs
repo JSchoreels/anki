@@ -1027,7 +1027,9 @@ impl RwkvInference {
         };
         let (intervals, s90s) = answer_curves
             .as_ref()
-            .map(|curves| self.answer_intervals(&input, std::array::from_fn(|index| &curves[index])))
+            .map(|curves| {
+                self.answer_intervals(&input, std::array::from_fn(|index| &curves[index]))
+            })
             .unwrap_or(([None; 4], [None; 4]));
         let (current_interval, current_s90) = self.current_intervals(&input, &heads);
         let curve_retrievability = current_curve_retrievability(&input, &heads.curve);
@@ -5019,13 +5021,11 @@ impl<'a> SrsStateRef<'a> {
     /// validate the stored bytes first and use [`Self::try_decoded`] instead.
     fn decoded_or_fresh(self) -> [Option<Cow<'a, ModuleState>>; 5] {
         let mut decoded = std::array::from_fn(|_| None);
-        for (slot, state) in decoded.iter_mut().zip([
-            self.card,
-            self.deck,
-            self.note,
-            self.preset,
-            self.global,
-        ]) {
+        for (slot, state) in
+            decoded
+                .iter_mut()
+                .zip([self.card, self.deck, self.note, self.preset, self.global])
+        {
             *slot = state.and_then(ModuleState::decoded_or_fresh);
         }
         decoded
@@ -12710,7 +12710,8 @@ order by e.id, e.cid
     #[test]
     fn predict_curve_ignores_ahead_logits_and_is_monotonic() {
         let curve = ReviewCurve::new(vec![-20.0, 20.0, -20.0, 20.0], vec![0.2, 0.3, 0.5], None);
-        let same_weights = ReviewCurve::new(vec![20.0, -20.0, 20.0, -20.0], curve.weights.clone(), None);
+        let same_weights =
+            ReviewCurve::new(vec![20.0, -20.0, 20.0, -20.0], curve.weights.clone(), None);
         let elapsed_seconds = [1.0, 60.0, 3_600.0, 86_400.0, 2_592_000.0];
         let values = elapsed_seconds.map(|seconds| predict_curve(&curve, seconds));
 
