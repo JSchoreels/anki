@@ -47,4 +47,17 @@ Synthetic histories only (no dataset row): `rslib/src/rwkv/testdata/session-inpu
 
 - `session_inputs::tests`: counts and positions exact, raw values within 1e-9, inputs within 2.4e-7 of the training code (limit 1e-6); cache round trip.
 - `session_inputs_tests`: the feature builder with session inputs matches the training code on query and update rows, and every other input equals the builder without them bit for bit, through what-if answers that are undone and a cache round trip; a session-width copy of the release model with zero session weights predicts what the release model predicts (bulk replay, per-review replay and batched queries); the runtime refuses a width that disagrees with the model key; every bundled model has 92 inputs.
-- The existing suites pass unchanged (see below).
+- The existing suites pass unchanged: `cargo test -p anki --lib` 1,743 passed before (fork main 3083f288f) and 1,750 after (the same 1,743 plus the 7 new tests), with default features and with `--no-default-features`; clippy (1.97.1) and `cargo +nightly fmt --check` are clean.
+- The session-width copy of the release model predicted the 1,540 checked values bit for bit on both engines (maximum difference 0).
+
+## Speed
+
+Release test binaries, a synthetic collection of 1,000,000 reviews over 20,000 cards (sessions of about 100 reviews), one rayon thread, `rwkv_session_inputs_bench` (ignored test). Before = fork main 3083f288f with only the bench file added; after = this branch. Three rounds in alternating order, five samples each; medians of the round medians. The machine was not quiet: a GPU training ran beside it (CPU load 44% to 60%), so differences below about 3% are noise.
+
+| Per review | Before | After, model without session inputs | After, model with session inputs |
+| --- | ---: | ---: | ---: |
+| Feature builder (query row + update row + store), wall | 800 ns | 794 ns | 891 ns |
+| Feature builder, CPU | 797 ns | 797 ns | 891 ns |
+| Replay of the primary engine's model (20,000 reviews, with predictions), wall | 89.7 µs | 90.3 µs | 90.2 µs |
+
+The session inputs add about 90 ns of CPU per review to the feature builder (+11% of the builder), about 0.1% of a review's replay time; models without them are unchanged. Log: anki-rwkv `artifacts/fork/session-inputs/timing.log`.
