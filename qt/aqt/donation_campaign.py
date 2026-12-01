@@ -42,6 +42,9 @@ STATUS_URL = "https://jschoreels.github.io/anki-rwkv/data/donations.json"
 AUTO_UPLOAD = "donationCampaignAutomaticUpload"
 # Opt-in: unset means the donor has not allowed republishing.
 PUBLIC_SHARING = "donationCampaignPublicSharing"
+# Sent with every upload to record which consent wording the donor saw. Bump it
+# whenever the public-sharing checkbox label or its help text changes.
+CONSENT_TEXT_VERSION = "dx-consent-v1"
 COLLECTION_ID = "donationCampaignCollectionId"
 RELAY_CONSENT = "donationCampaignLargeUploadConsent"
 REMINDER = "donationCampaignReminder"

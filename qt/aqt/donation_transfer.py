@@ -21,6 +21,7 @@ from aqt import gui_hooks
 from aqt.donation_campaign import (
     AUTO_UPLOAD,
     COLLECTION_ID,
+    CONSENT_TEXT_VERSION,
     PUBLIC_SHARING,
     RELAY_CONSENT,
     REMINDER,
@@ -138,6 +139,7 @@ def _upload(path: Path, collection_id: str, public_sharing: bool) -> CampaignUpl
         "X-Campaign-Client-Version": version_with_build(),
         # The donor's saved answer, so the campaign knows if it may republish.
         "X-Campaign-Public-Sharing": "yes" if public_sharing else "no",
+        "X-Campaign-Consent-Text": CONSENT_TEXT_VERSION,
     }
     return CampaignUpload(path, UPLOAD_BROKER, headers, MAX_DIRECT_BYTES)
 

@@ -261,6 +261,7 @@ def test_one_time_upload_from_invitation(tmp_path, monkeypatch, valid_receipt, c
     broker_ids = []
     clients = []
     sharing_headers = []
+    consent_texts = []
     uploaded = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -275,10 +276,12 @@ def test_one_time_upload_from_invitation(tmp_path, monkeypatch, valid_receipt, c
                     )
                 )
                 sharing_headers.append(self.headers.get("X-Campaign-Public-Sharing"))
+                consent_texts.append(self.headers.get("X-Campaign-Consent-Text"))
             else:
                 # Dropbox never gets the client labels or the sharing choice.
                 assert self.headers.get("X-Campaign-Client") is None
                 assert self.headers.get("X-Campaign-Public-Sharing") is None
+                assert self.headers.get("X-Campaign-Consent-Text") is None
             if self.path == "/v1/upload-link":
                 response = {"link": origin + "/collection"}
             elif self.path == "/v1/upload-session":
@@ -362,6 +365,7 @@ def test_one_time_upload_from_invitation(tmp_path, monkeypatch, valid_receipt, c
         assert clients == [("anki-rwkv", version_with_build())]
         # The checkbox was left unchecked, so the request says no.
         assert sharing_headers == ["no"]
+        assert consent_texts == [campaign.CONSENT_TEXT_VERSION]
         assert progress[0] == (100, 0, col.tr.qt_misc_campaign_uploading(percent=0))
         assert progress[-1] == (100, 100, col.tr.qt_misc_campaign_waiting_for_receipt())
         if chunked:
@@ -1289,6 +1293,7 @@ def test_upload_request_carries_the_public_sharing_header(
     transfer._upload(tmp_path / "collection.colpkg", "id", public_sharing)
 
     assert created["headers"]["X-Campaign-Public-Sharing"] == value
+    assert created["headers"]["X-Campaign-Consent-Text"] == "dx-consent-v1"
 
 
 CAMPAIGN_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
