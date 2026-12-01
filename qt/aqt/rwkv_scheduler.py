@@ -7331,6 +7331,8 @@ def prepare_filtered_deck_retrievability_scores(
     if not callable(build_search_string):
         return RwkvStatsPreparationStatus.UNAVAILABLE
 
+    from anki.errors import SearchError
+
     try:
         search = build_search_string(
             *(term.search for term in terms),
@@ -7338,6 +7340,14 @@ def prepare_filtered_deck_retrievability_scores(
         )
         # The filtered-deck build never includes suspended cards.
         search = build_search_string(search, "-is:suspended")
+    except SearchError:
+        # A typo in a filter is not an RWKV failure: let Anki report the
+        # invalid search as it does for any filtered deck.
+        logger.info(
+            "RWKV filtered-deck scoring stopped: reason=invalid_search searches=%r",
+            [term.search for term in terms],
+        )
+        raise
     except Exception:
         logger.warning(
             "RWKV filtered-deck scoring stopped: reason=candidate_search_failed "

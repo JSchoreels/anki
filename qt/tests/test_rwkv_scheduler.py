@@ -21200,6 +21200,35 @@ def test_filtered_deck_candidate_scoring_excludes_suspended_cards(
     assert "deck:filtered" not in prepared[0]
 
 
+def test_filtered_deck_invalid_search_reports_search_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A typo such as `is:rwkv:r<.95` shows Anki's search error, not an RWKV one."""
+
+    from anki.errors import SearchError
+
+    class Collection:
+        def build_search_string(self, *searches: str, joiner: str = "AND") -> str:
+            raise SearchError("Invalid search", None, None, None)
+
+    reviewer = SimpleNamespace(mw=SimpleNamespace(col=Collection()))
+    config = FilteredDeckConfig(
+        search_terms=[
+            FilteredDeckConfig.SearchTerm(
+                search='"deck:Japan::1. Vocabulary" is:rwkv:r<.95',
+                limit=9999,
+                order=FilteredDeckConfig.SearchTerm.RETRIEVABILITY_ASCENDING,
+            )
+        ]
+    )
+    prepare = MagicMock()
+    monkeypatch.setattr(rwkv_scheduler, "prepare_stats_retrievability_scores", prepare)
+
+    with pytest.raises(SearchError):
+        prepare_filtered_deck_retrievability_scores(reviewer, config)
+    prepare.assert_not_called()
+
+
 def test_filtered_deck_fsrs_retrievability_does_not_prepare_rwkv_scores() -> None:
     reviewer = SimpleNamespace(mw=SimpleNamespace(col=object()))
     config = FilteredDeckConfig(
