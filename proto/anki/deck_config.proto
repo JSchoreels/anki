@@ -81,9 +81,16 @@ message StudySessionPreview {
     string field_value = 7;
     sint32 due = 8;
     uint32 interval = 9;
+    // RWKV-Instant estimate from the review queue scores.
     optional float recall = 10;
     uint32 template_number = 11;
     optional DailyLimit daily_limit = 12;
+    // Current FSRS retrievability, absent without FSRS or a memory state.
+    optional float fsrs_recall = 13;
+    // The FSRS model behind fsrs_recall, such as 6 or 7.
+    uint32 fsrs_version = 14;
+    // RWKV-Curve estimate, only if one was already published today.
+    optional float curve_recall = 15;
   }
   uint32 total = 1;
   repeated Card cards = 2;

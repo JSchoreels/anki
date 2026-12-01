@@ -12,6 +12,8 @@ use anki_proto::deck_config::study_session_preview::Reason;
 use anki_proto::deck_config::PreviewStudySessionRequest;
 use anki_proto::deck_config::StudySessionPreview;
 use anki_proto::deck_config::UpdateDeckConfigsMode;
+use fsrs::ModelVersion;
+use fsrs::FSRS;
 
 use super::deck_is_within_scope;
 use super::QueueBuilder;
@@ -19,11 +21,14 @@ use crate::card::CardQueue;
 use crate::card::CardType;
 use crate::cloze::strip_clozes;
 use crate::collection::CollectionBuilder;
+use crate::collection::RwkvReviewQueueScoreEntry;
 use crate::deckconfig::update_deck_limits;
 use crate::deckconfig::UpdateDeckConfigsRequest;
 use crate::decks::limits::LimitKind;
 use crate::notetype::NoteField;
 use crate::prelude::*;
+use crate::scheduler::fsrs::current_card_retrievability;
+use crate::scheduler::fsrs::legacy_fsrs_params;
 use crate::scheduler::queue::QueueEntryKind;
 use crate::scheduler::timing::SchedTimingToday;
 use crate::text::strip_html;
@@ -119,6 +124,7 @@ impl Collection {
         let timing = builder.context.timing;
         let field = builder.context.sort_options.new_gather_field.clone();
         let scores = builder.context.rwkv_review_queue_scores.clone();
+        let fsrs = builder.context.fsrs;
         let ranks: HashMap<_, _> = builder
             .new
             .iter()
@@ -151,6 +157,7 @@ impl Collection {
             indices.extend(entries.iter().rposition(|entry| entry.kind() == kind));
         }
         preview.cards.reserve(indices.len() + 1);
+        let mut sampled = Vec::with_capacity(indices.len() + 1);
         for i in indices {
             let id = entries[i].card_id();
             let reason = if minimum_reviews.contains(&id) {
@@ -158,14 +165,11 @@ impl Collection {
             } else {
                 Reason::Scheduled
             };
-            let mut card = self.describe_preview_card(id, timing, &field, reason)?;
-            card.position = i as u32 + 1;
-            card.gather_position = ranks.get(&id).copied().unwrap_or_default();
-            card.recall = scores
-                .as_ref()
-                .and_then(|scores| scores.get(&id))
-                .map(|score| score.retrievability);
-            preview.cards.push(card);
+            let (mut shown, card) = self.describe_preview_card(id, timing, &field, reason)?;
+            shown.position = i as u32 + 1;
+            shown.gather_position = ranks.get(&id).copied().unwrap_or_default();
+            preview.cards.push(shown);
+            sampled.push(card);
         }
         let limit_card = trace
             .new_limit_card
@@ -196,13 +200,21 @@ impl Collection {
             }
         };
         if let Some((id, reason)) = held {
-            let mut card = self.describe_preview_card(id, timing, &field, reason)?;
-            card.daily_limit = limit_card.map(|(_, kind)| match kind {
+            let (mut shown, card) = self.describe_preview_card(id, timing, &field, reason)?;
+            shown.daily_limit = limit_card.map(|(_, kind)| match kind {
                 LimitKind::New => DailyLimit::NewCards as i32,
                 LimitKind::Review => DailyLimit::Reviews as i32,
             });
-            preview.cards.push(card);
+            preview.cards.push(shown);
+            sampled.push(card);
         }
+        self.add_preview_estimates(
+            &mut preview.cards,
+            &sampled,
+            scores.as_deref(),
+            fsrs,
+            timing,
+        );
         Ok(preview)
     }
 
@@ -212,7 +224,7 @@ impl Collection {
         timing: SchedTimingToday,
         field: &str,
         reason: Reason,
-    ) -> Result<PreviewCard> {
+    ) -> Result<(PreviewCard, Card)> {
         let card = self.storage.get_card(id)?.or_not_found(id)?;
         let note = self
             .storage
@@ -265,7 +277,7 @@ impl Collection {
             CardQueue::DayLearn => (Kind::CarriedOver, card.due - timing.days_elapsed as i32),
             _ => (Kind::Review, card.due - timing.days_elapsed as i32),
         };
-        Ok(PreviewCard {
+        let shown = PreviewCard {
             id: id.0,
             label,
             kind: kind as i32,
@@ -275,7 +287,54 @@ impl Collection {
             interval: card.interval,
             template_number: card.template_idx as u32 + 1,
             ..Default::default()
-        })
+        };
+        Ok((shown, card))
+    }
+
+    /// Fills in the recall estimates that already exist for the sampled cards.
+    /// `shown` and `cards` are parallel.
+    fn add_preview_estimates(
+        &mut self,
+        shown: &mut [PreviewCard],
+        cards: &[Card],
+        instant_scores: Option<&HashMap<CardId, RwkvReviewQueueScoreEntry>>,
+        fsrs: bool,
+        timing: SchedTimingToday,
+    ) {
+        let curve_scores = self.rwkv_curve_retrievability_scores_for_day(timing.days_elapsed, None);
+        // Like searches, FSRS uses each card's saved preset, not unsaved edits.
+        let presets = if fsrs {
+            self.fsrs_metric_presets_for_cards(cards)
+                .unwrap_or_else(|err| {
+                    tracing::warn!(?err, "Session Preview omits FSRS retrievability");
+                    HashMap::new()
+                })
+        } else {
+            HashMap::new()
+        };
+        for (shown, card) in shown.iter_mut().zip(cards) {
+            shown.recall = instant_scores
+                .and_then(|scores| scores.get(&card.id))
+                .map(|score| score.retrievability);
+            shown.curve_recall = curve_scores
+                .as_ref()
+                .and_then(|scores| scores.get(&card.id))
+                .copied();
+            let (Some(state), Some(preset)) = (card.memory_state, presets.get(&card.id)) else {
+                continue;
+            };
+            // Unusable parameters only hide this card's value.
+            let Ok(model) = FSRS::new(legacy_fsrs_params(&preset.params)) else {
+                continue;
+            };
+            if let Ok(recall) = current_card_retrievability(&model, card, state, &timing) {
+                shown.fsrs_recall = Some(recall);
+                shown.fsrs_version = match model.version() {
+                    ModelVersion::Fsrs6 => 6,
+                    ModelVersion::Fsrs7 => 7,
+                };
+            }
+        }
     }
 }
 
@@ -357,11 +416,16 @@ mod tests {
     use anki_proto::deck_config::UpdateDeckConfigsRequest as Options;
 
     use super::*;
+    use crate::card::FsrsMemoryState;
     use crate::config::BoolKey;
+    use crate::config::ConfigEntry;
+    use crate::deckconfig::FsrsVersion;
     use crate::deckconfig::NewCardGatherPriority;
     use crate::deckconfig::ReviewCardOrder;
     use crate::deckconfig::ReviewMix;
     use crate::deckconfig::SuspendedCardOrder;
+    use crate::scheduler::fsrs::preset::tagged_test_overlay;
+    use crate::scheduler::fsrs::preset::FSRS_PRESET_OVERLAY_CONFIG_KEY;
 
     #[test]
     fn new_slots_follow_the_remaining_reviews_when_the_review_limit_is_ignored() -> Result<()> {
@@ -565,6 +629,98 @@ mod tests {
                 (next.0, Some(DailyLimit::Reviews as i32))
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn preview_reports_the_recall_estimates_that_exist_for_each_card() -> Result<()> {
+        let mut col = Collection::new();
+        let mut cards = Vec::new();
+        for _ in 0..2 {
+            let mut card = CardAdder::new().due_dates(["0"]).add(&mut col).remove(0);
+            card.memory_state = Some(FsrsMemoryState {
+                stability: 10.0,
+                stability_internal: 10.0,
+                stability_fast: None,
+                difficulty: 5.0,
+            });
+            card.last_review_time = Some(TimestampSecs::now().adding_secs(-30 * 86_400));
+            // Keeps the Instant gather itself from resolving presets.
+            card.desired_retention = Some(0.9);
+            col.storage.update_card(&card)?;
+            cards.push(card.id);
+        }
+        let (first, held) = (cards[0], cards[1]);
+        col.set_rwkv_review_queue_scores(DeckId(1), HashMap::from([(first, 0.1), (held, 0.2)]))?;
+        col.set_rwkv_card_info_scores(held, None, Some(0.7))?;
+        let mut preset = col.get_deck_config(DeckConfigId(1), false)?.unwrap();
+        preset.inner.reviews_per_day = 1;
+        preset.inner.rwkv_review_instant_order_enabled = true;
+        preset.inner.review_order = ReviewCardOrder::RetrievabilityAscending as i32;
+        preset.inner.fsrs_params_7.clear();
+        preset.inner.fsrs_params_6 = fsrs::FSRS6_DEFAULT_PARAMETERS.to_vec();
+        preset.inner.fsrs_version = FsrsVersion::Six as i32;
+        col.add_or_update_deck_config(&mut preset)?;
+        let preview = |col: &mut Collection, fsrs| {
+            col.study_session_preview(PreviewStudySessionRequest {
+                options: Some(Options {
+                    target_deck_id: 1,
+                    configs: vec![preset.clone().into()],
+                    fsrs,
+                    ..Default::default()
+                }),
+                source: Source::Deck as i32,
+            })
+        };
+        let estimates = |sample: &StudySessionPreview| {
+            sample
+                .cards
+                .iter()
+                .map(|c| (c.id, c.position, c.recall, c.curve_recall, c.fsrs_version))
+                .collect::<Vec<_>>()
+        };
+
+        let sample = preview(&mut col, true)?;
+        assert_eq!(
+            estimates(&sample),
+            [
+                (first.0, 1, Some(0.1), None, 6),
+                (held.0, 0, Some(0.2), Some(0.7), 6)
+            ]
+        );
+        let card = col.storage.get_card(first)?.unwrap();
+        let expected = FSRS::new(&fsrs::FSRS6_DEFAULT_PARAMETERS)?.current_retrievability(
+            card.memory_state.unwrap().into(),
+            card.days_since_last_review(&col.timing_today()?),
+        );
+        assert!((sample.cards[0].fsrs_recall.unwrap() - expected).abs() < 0.001);
+
+        let off = preview(&mut col, false)?;
+        assert!(off
+            .cards
+            .iter()
+            .all(|c| c.fsrs_recall.is_none() && c.fsrs_version == 0));
+
+        // An unusable parameter set only hides the FSRS values. Local writes
+        // are validated, so store it directly, as a synced config would be.
+        let mut overlay = tagged_test_overlay("unused");
+        overlay.presets[0].params = vec![1.0; 3];
+        col.storage.set_config_entry(&ConfigEntry::boxed(
+            FSRS_PRESET_OVERLAY_CONFIG_KEY,
+            serde_json::to_vec(&overlay)?,
+            Usn(0),
+            TimestampSecs::now(),
+        ))?;
+        col.invalidate_fsrs_preset_overlay_for_config_key(FSRS_PRESET_OVERLAY_CONFIG_KEY);
+        let broken = preview(&mut col, true)?;
+        assert_eq!(
+            estimates(&broken),
+            [
+                (first.0, 1, Some(0.1), None, 0),
+                (held.0, 0, Some(0.2), Some(0.7), 0)
+            ]
+        );
+        assert!(broken.cards.iter().all(|c| c.fsrs_recall.is_none()));
         Ok(())
     }
 

@@ -49,7 +49,7 @@ Changes since [build 115](https://github.com/JSchoreels/anki/releases/tag/26.09.
 
 **Deck Options and study**
 
-- **Preview today's study session in Deck Options.** See which cards the selected deck will show, in what order, and which daily limit postponed the others. You can also try your settings on example decks. Learning and Reviews now group related controls together.
+- **Preview today's study session in Deck Options.** See which cards the selected deck will show, in what order, and which daily limit postponed the others. Each card names its recall estimates (RWKV, FSRS) and says when the due date is ignored. You can also try your settings on example decks. Learning and Reviews now group related controls together.
 - **Study suspended cards under your new-card limit.** Choose Suspended before New, New before Suspended, or a mix (Learning, or Daily Limits in Classic view). Answering a suspended card unsuspends it and keeps its schedule.
 - **Order new cards by a note field**, ascending or descending. Numbers sort by value.
 - **Set Easy Days in 25% steps** for each weekday.

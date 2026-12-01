@@ -35,6 +35,7 @@ use crate::card::CardType;
 use crate::collection::RwkvDueScoreSnapshot;
 use crate::collection::RwkvDueScoreSource;
 use crate::prelude::*;
+use crate::scheduler::fsrs::current_card_retrievability;
 use crate::scheduler::fsrs::legacy_fsrs_params;
 use crate::scheduler::rwkv::rwkv_review_candidate_metadata;
 use crate::scheduler::rwkv::rwkv_review_score_eligibility;
@@ -356,9 +357,7 @@ impl Collection {
                         entry.insert(FSRS::new(legacy_fsrs_params(&preset.params))?)
                     }
                 };
-                let r = model
-                    .current_retrievability(state.into(), card.days_since_last_review(&timing));
-                require!(r.is_finite(), "invalid FSRS parameter values");
+                let r = current_card_retrievability(model, &card, state, &timing)?;
                 Some((r, state.stability))
             } else {
                 None

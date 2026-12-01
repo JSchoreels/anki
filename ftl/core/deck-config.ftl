@@ -1027,6 +1027,11 @@ deck-config-study-why-review = Ordered by “{ $order }”.
 deck-config-study-due-today = Due today.
 deck-config-study-overdue = { $days } d overdue.
 deck-config-study-due-in = Due in { $days } d.
+deck-config-study-review-due = Due: { $when }
+deck-config-study-review-due-ignored = Due (ignored): { $when }
+deck-config-study-when-today = today
+deck-config-study-when-overdue = { $days } d overdue
+deck-config-study-when-in = in { $days } d
 deck-config-study-why-step-now = Ready for its next learning step.
 deck-config-study-why-step-later = Next step in { $minutes } min.
 deck-config-study-why-suspended = Uses a new-card slot and will be unsuspended when answered.
@@ -1039,7 +1044,11 @@ deck-config-study-why-buried = Buried until the next study day.
 deck-config-study-why-excluded = Suspended and outside the current selection.
 deck-config-study-why-not-selected = Outside the current review selection.
 deck-config-study-why-minimum = Selected to meet the RWKV-Instant review minimum.
-deck-config-study-recall = Estimated recall { $percent }%.
+deck-config-study-why-estimates = { $details }.
+deck-config-study-rwkv-instant-recall = RWKV-Instant R { $percent }%
+deck-config-study-rwkv-instant-unavailable = RWKV-Instant R unavailable
+deck-config-study-rwkv-curve-recall = RWKV-Curve R { $percent }%
+deck-config-study-fsrs-recall = FSRS-{ $version } R { $percent }%
 deck-config-study-gap = { $count ->
     [one] 1 other card
    *[other] { $count } other cards

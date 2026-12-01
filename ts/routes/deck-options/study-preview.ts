@@ -105,6 +105,38 @@ function hasSeparateDisplayOrder(order: Gather): boolean {
     ].includes(order);
 }
 
+// Review orders that sort by due date, so RWKV-Instant still uses it.
+const dueDateOrders = [ReviewOrder.DAY, ReviewOrder.DAY_THEN_DECK, ReviewOrder.DECK_THEN_DAY];
+
+/** The recall estimates that exist for a card, named by model. */
+function recallEstimates(card: Card, config: DeckConfig_Config): string[] {
+    const percent = (recall: number) => Math.round(recall * 100);
+    const estimates: string[] = [];
+    if (card.recall !== undefined) {
+        estimates.push(tr.deckConfigStudyRwkvInstantRecall({ percent: percent(card.recall) }));
+    } else if (config.rwkvReviewInstantOrderEnabled && card.kind === Kind.REVIEW) {
+        estimates.push(tr.deckConfigStudyRwkvInstantUnavailable());
+    }
+    if (config.rwkvReviewEnabled && card.curveRecall !== undefined) {
+        estimates.push(tr.deckConfigStudyRwkvCurveRecall({ percent: percent(card.curveRecall) }));
+    }
+    if (card.fsrsRecall !== undefined) {
+        estimates.push(
+            tr.deckConfigStudyFsrsRecall({ version: String(card.fsrsVersion), percent: percent(card.fsrsRecall) }),
+        );
+    }
+    return estimates;
+}
+
+function reviewDue(card: Card, config: DeckConfig_Config): string {
+    let when = tr.deckConfigStudyWhenToday();
+    if (card.due < 0) { when = tr.deckConfigStudyWhenOverdue({ days: -card.due }); }
+    if (card.due > 0) { when = tr.deckConfigStudyWhenIn({ days: card.due }); }
+    return config.rwkvReviewInstantOrderEnabled && !dueDateOrders.includes(config.reviewOrder)
+        ? tr.deckConfigStudyReviewDueIgnored({ when })
+        : tr.deckConfigStudyReviewDue({ when });
+}
+
 export function explainCard(
     card: Card,
     config: DeckConfig_Config,
@@ -119,6 +151,10 @@ export function explainCard(
         return card.due > 0 ? tr.deckConfigStudyDueIn({ days: card.due }) : tr.deckConfigStudyDueToday();
     };
     const details: string[] = [];
+    const estimates = recallEstimates(card, config);
+    const showEstimates = (parts: string[]) => {
+        if (parts.length) { details.push(tr.deckConfigStudyWhyEstimates({ details: parts.join(" · ") })); }
+    };
     const usesNewSlot = card.kind === Kind.NEW || card.kind === Kind.SUSPENDED;
     if (usesNewSlot) {
         const order = config.newCardGatherPriority;
@@ -151,7 +187,11 @@ export function explainCard(
         );
         if (card.position && sameDayMix >= 0) { details.push(mix(sameDayMix)); }
     } else {
-        details.push(due());
+        if (card.kind === Kind.REVIEW) {
+            showEstimates([...estimates, reviewDue(card, config)]);
+        } else {
+            details.push(due());
+        }
         if (card.position && card.kind === Kind.CARRIED_OVER) { details.push(mix(config.interdayLearningMix)); }
         if (card.position && card.kind === Kind.REVIEW) {
             if ([ReviewOrder.INTERVALS_ASCENDING, ReviewOrder.INTERVALS_DESCENDING].includes(config.reviewOrder)) {
@@ -169,11 +209,7 @@ export function explainCard(
             );
         }
     }
-    if (card.recall !== undefined) {
-        details.push(
-            tr.deckConfigStudyRecall({ percent: Math.round(card.recall * 100) }),
-        );
-    }
+    if (card.kind !== Kind.REVIEW) { showEstimates(estimates); }
     const reasons: Partial<Record<Reason, () => string>> = {
         [Reason.DAILY_LIMIT]: () => {
             switch (card.dailyLimit) {

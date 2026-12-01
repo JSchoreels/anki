@@ -1,6 +1,12 @@
 // Copyright: Anki Software, LLC and contributors
 // License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
+use fsrs::FSRS;
+
+use crate::card::FsrsMemoryState;
+use crate::prelude::*;
+use crate::scheduler::timing::SchedTimingToday;
+
 pub(crate) mod batch;
 pub(crate) mod dynamic_desired_retention;
 mod error;
@@ -22,6 +28,19 @@ pub(crate) fn legacy_fsrs_params(params: &[f32]) -> &[f32] {
     } else {
         params
     }
+}
+
+/// Current retrievability as searches and the Session Preview report it. Fails
+/// if the parameters give no usable value.
+pub(crate) fn current_card_retrievability(
+    model: &FSRS,
+    card: &Card,
+    state: FsrsMemoryState,
+    timing: &SchedTimingToday,
+) -> Result<f32> {
+    let r = model.current_retrievability(state.into(), card.days_since_last_review(timing));
+    require!(r.is_finite(), "invalid FSRS parameter values");
+    Ok(r)
 }
 
 pub(crate) fn uses_fractional_intervals(params: &[f32]) -> bool {
