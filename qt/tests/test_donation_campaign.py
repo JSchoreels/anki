@@ -23,7 +23,9 @@ from aqt.qt import (
     QDialogButtonBox,
     QLabel,
     QObject,
+    QPushButton,
     QTimer,
+    QVBoxLayout,
     QWidget,
     pyqtSignal,
 )
@@ -507,8 +509,11 @@ def test_monthly_upload_enrollment_and_due_startup(tmp_path, monkeypatch):
         checkbox = campaign.QCheckBox()
         prefs = SimpleNamespace(
             prof=mw.pm.profile,
+            mw=mw,
             form=SimpleNamespace(
-                campaign_monthly=checkbox, campaign_public=campaign.QCheckBox()
+                campaign_monthly=checkbox,
+                campaign_public=campaign.QCheckBox(),
+                campaign_id_layout=campaign.QVBoxLayout(),
             ),
             setup_network=Mock(),
             update_network=Mock(),
@@ -1012,7 +1017,12 @@ def test_preferences_change_public_sharing_only_for_monthly_donors(
     public = campaign.QCheckBox()
     prefs = SimpleNamespace(
         prof=profile,
-        form=SimpleNamespace(campaign_monthly=monthly, campaign_public=public),
+        mw=SimpleNamespace(col=Mock(get_config=Mock(return_value=None))),
+        form=SimpleNamespace(
+            campaign_monthly=monthly,
+            campaign_public=public,
+            campaign_id_layout=campaign.QVBoxLayout(),
+        ),
         setup_network=Mock(),
         update_network=Mock(),
     )
@@ -1279,3 +1289,146 @@ def test_upload_request_carries_the_public_sharing_header(
     transfer._upload(tmp_path / "collection.colpkg", "id", public_sharing)
 
     assert created["headers"]["X-Campaign-Public-Sharing"] == value
+
+
+CAMPAIGN_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+
+
+def show_invitation(app, mw, inspect):
+    "Opens the invitation, runs `inspect(dialog)`, then closes with Later."
+
+    def answer():
+        dialog = app.activeModalWidget()
+        inspect(dialog)
+        next(b for b in dialog.buttons.buttons() if b.text() == "Later").click()
+
+    QTimer.singleShot(0, answer)
+    campaign._invite(mw, campaign.Campaign(REQUEST_URL, None))
+
+
+@pytest.fixture
+def invitation_mw(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    mw = QWidget()
+    col = Collection(str(tmp_path / "id.anki2"))
+    mw.col = col
+    mw.pm = SimpleNamespace(profile={}, save=Mock())
+    use_tr(monkeypatch, col)
+    yield app, mw
+    col.close()
+    mw.close()
+
+
+def test_invitation_shows_an_existing_campaign_id_under_the_public_help(invitation_mw):
+    app, mw = invitation_mw
+    mw.col.set_config(campaign.COLLECTION_ID, CAMPAIGN_ID)
+    seen = {}
+
+    def inspect(dialog):
+        layout = dialog.content
+        order = [layout.itemAt(i).widget() for i in range(layout.count())]
+        row = dialog.findChild(QWidget, "campaignId")
+        public = dialog.findChild(campaign.QCheckBox, "campaignPublicSharing")
+        # Directly under the public-sharing checkbox and its help.
+        assert order.index(row) == order.index(public) + 2
+        value = row.findChild(QLabel, "campaignIdValue")
+        seen["text"] = value.text()
+        seen["format"] = value.textFormat()
+        seen["flags"] = value.textInteractionFlags()
+        seen["help"] = row.findChild(QLabel, "campaignIdHelp").text()
+        seen["button"] = row.findChild(QPushButton, "campaignIdCopy").text()
+
+    show_invitation(app, mw, inspect)
+    tr = mw.col.tr
+    assert seen["text"] == tr.qt_misc_campaign_id(id=CAMPAIGN_ID)
+    assert CAMPAIGN_ID in seen["text"]
+    assert seen["format"] == campaign.Qt.TextFormat.PlainText
+    assert (
+        seen["flags"] & campaign.Qt.TextInteractionFlag.TextSelectableByMouse
+    ) == campaign.Qt.TextInteractionFlag.TextSelectableByMouse
+    assert seen["help"] == tr.qt_misc_campaign_id_help()
+    assert seen["button"] == tr.qt_misc_campaign_id_copy()
+
+
+@pytest.mark.parametrize("stored", [None, "", "not-a-uuid", 7])
+def test_invitation_hides_the_campaign_id_without_creating_one(invitation_mw, stored):
+    app, mw = invitation_mw
+    if stored is not None:
+        mw.col.set_config(campaign.COLLECTION_ID, stored)
+    rows = []
+
+    show_invitation(
+        app, mw, lambda dialog: rows.extend(dialog.findChildren(QWidget, "campaignId"))
+    )
+
+    assert rows == []
+    # Showing the dialog must not create or repair the ID.
+    assert mw.col.get_config(campaign.COLLECTION_ID, None) == stored
+
+
+def test_showing_the_campaign_id_leaves_the_collection_unchanged(invitation_mw):
+    app, mw = invitation_mw
+    mw.col.set_config(campaign.COLLECTION_ID, CAMPAIGN_ID)
+    mtime = mw.col.db.scalar("select mod from col")
+    config = mw.col.db.scalar("select count(*) from config")
+
+    show_invitation(app, mw, lambda dialog: None)
+
+    assert mw.col.get_config(campaign.COLLECTION_ID) == CAMPAIGN_ID
+    assert mw.col.db.scalar("select mod from col") == mtime
+    assert mw.col.db.scalar("select count(*) from config") == config
+
+
+def test_copy_button_puts_only_the_campaign_id_on_the_clipboard(invitation_mw):
+    app, mw = invitation_mw
+    mw.col.set_config(campaign.COLLECTION_ID, CAMPAIGN_ID)
+    app.clipboard().setText("before")
+
+    def inspect(dialog):
+        dialog.findChild(QPushButton, "campaignIdCopy").click()
+
+    show_invitation(app, mw, inspect)
+
+    assert app.clipboard().text() == CAMPAIGN_ID
+
+
+@pytest.mark.parametrize(
+    ("monthly", "stored", "shown"),
+    [
+        (True, CAMPAIGN_ID, True),
+        (True, None, False),
+        (False, CAMPAIGN_ID, False),
+    ],
+)
+def test_preferences_show_the_campaign_id_only_for_monthly_donors_with_one(
+    invitation_mw, monthly, stored, shown
+):
+    app, mw = invitation_mw
+    if stored:
+        mw.col.set_config(campaign.COLLECTION_ID, stored)
+    mw.pm.profile[campaign.AUTO_UPLOAD] = monthly or None
+    layout = QVBoxLayout()
+    prefs = SimpleNamespace(
+        prof=mw.pm.profile,
+        mw=mw,
+        form=SimpleNamespace(
+            campaign_monthly=campaign.QCheckBox(),
+            campaign_public=campaign.QCheckBox(),
+            campaign_id_layout=layout,
+        ),
+        setup_network=Mock(),
+        update_network=Mock(),
+    )
+
+    Preferences.setup_profile(prefs)
+
+    assert layout.count() == int(shown)
+    if shown:
+        row = layout.itemAt(0).widget()
+        assert row.findChild(QLabel, "campaignIdValue").text() == (
+            mw.col.tr.qt_misc_campaign_id(id=CAMPAIGN_ID)
+        )
+        row.findChild(QPushButton, "campaignIdCopy").click()
+        assert app.clipboard().text() == CAMPAIGN_ID
+    assert mw.col.get_config(campaign.COLLECTION_ID, None) == stored

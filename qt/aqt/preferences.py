@@ -16,7 +16,7 @@ from anki.collection import OpChanges
 from anki.utils import is_mac
 from aqt import AnkiQt
 from aqt.ankihub import ankihub_login, ankihub_logout
-from aqt.donation_campaign import AUTO_UPLOAD, PUBLIC_SHARING
+from aqt.donation_campaign import AUTO_UPLOAD, PUBLIC_SHARING, campaign_id_row
 from aqt.operations.collection import set_preferences
 from aqt.profiles import VideoDriver
 from aqt.qt import *
@@ -227,6 +227,10 @@ class Preferences(QDialog):
         # Monthly donors can change or withdraw consent here without a popup.
         self.form.campaign_public.setVisible(self.prof.get(AUTO_UPLOAD) is True)
         self.form.campaign_public.setChecked(self.prof.get(PUBLIC_SHARING) is True)
+        if self.prof.get(AUTO_UPLOAD) is True and (
+            id_row := campaign_id_row(self.mw.col)
+        ):
+            self.form.campaign_id_layout.addWidget(id_row)
 
     def update_profile(self) -> None:
         self.update_network()

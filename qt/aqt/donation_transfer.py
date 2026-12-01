@@ -10,7 +10,6 @@ in a row have failed."""
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -26,6 +25,7 @@ from aqt.donation_campaign import (
     RELAY_CONSENT,
     REMINDER,
     CampaignDialog,
+    valid_collection_id,
 )
 from aqt.donation_sharing import (
     SHARED_DECKS,
@@ -84,11 +84,8 @@ def _next_month() -> int:
 
 
 def _collection_id(col: Collection) -> str:
-    value = col.get_config(COLLECTION_ID)
-    if isinstance(value, str) and re.fullmatch(
-        r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", value
-    ):
-        return value
+    if existing := valid_collection_id(col.get_config(COLLECTION_ID)):
+        return existing
     value = str(uuid4())
     col.set_config(COLLECTION_ID, value)
     return value

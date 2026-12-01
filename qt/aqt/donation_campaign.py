@@ -16,21 +16,25 @@ from anki.httpclient import HttpClient
 from anki.utils import int_time
 from aqt.donation_sharing import SharingDialog, describe_sharing
 from aqt.qt import (
+    QApplication,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFrame,
+    QHBoxLayout,
     QLabel,
     QLocale,
     QPushButton,
     Qt,
     QToolButton,
     QVBoxLayout,
+    QWidget,
     qconnect,
 )
 from aqt.utils import openLink, show_info, tooltip, tr
 
 if TYPE_CHECKING:
+    from anki.collection import Collection
     from aqt.main import AnkiQt
 
 CAMPAIGN_PAGE = "https://jschoreels.github.io/anki-rwkv/donations.html"
@@ -164,6 +168,46 @@ def check_campaign(
         )
     else:
         mw.taskman.run_in_background(_load_campaign, loaded, uses_collection=False)
+
+
+def valid_collection_id(value: object) -> str | None:
+    "The campaign ID if `value` is a UUIDv4 string."
+    if isinstance(value, str) and re.fullmatch(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", value
+    ):
+        return value
+    return None
+
+
+def campaign_id_row(col: Collection) -> QWidget | None:
+    """Shows the donor their campaign ID, to quote in a withdrawal or deletion
+    request. Only displays an ID an upload already created: returns None, and
+    writes nothing, when the collection has none."""
+    collection_id = valid_collection_id(col.get_config(COLLECTION_ID))
+    if collection_id is None:
+        return None
+    row = QWidget()
+    row.setObjectName("campaignId")
+    layout = QVBoxLayout(row)
+    layout.setContentsMargins(22, 0, 0, 0)
+    layout.setSpacing(4)
+    line = QHBoxLayout()
+    value = QLabel(tr.qt_misc_campaign_id(id=collection_id))
+    value.setObjectName("campaignIdValue")
+    value.setTextFormat(Qt.TextFormat.PlainText)
+    value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    line.addWidget(value)
+    copy = QPushButton(tr.qt_misc_campaign_id_copy())
+    copy.setObjectName("campaignIdCopy")
+    qconnect(copy.clicked, lambda: QApplication.clipboard().setText(collection_id))
+    line.addWidget(copy)
+    line.addStretch()
+    layout.addLayout(line)
+    help_text = QLabel(tr.qt_misc_campaign_id_help())
+    help_text.setObjectName("campaignIdHelp")
+    help_text.setWordWrap(True)
+    layout.addWidget(help_text)
+    return row
 
 
 class CampaignDialog(QDialog):
@@ -320,6 +364,8 @@ def _invite(mw: AnkiQt, campaign: Campaign) -> None:
         public_sharing = checked
 
     qconnect(public.toggled, choose_public)
+    if (id_row := campaign_id_row(mw.col)) is not None:
+        dialog.content.addWidget(id_row)
     if dialog.ask():
         if not automatic:
             mw.pm.profile.pop(AUTO_UPLOAD, None)

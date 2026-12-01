@@ -812,6 +812,9 @@
         </widget>
        </item>
        <item>
+        <layout class="QVBoxLayout" name="campaign_id_layout"/>
+       </item>
+       <item>
         <widget class="QGroupBox" name="groupBox_6">
          <property name="title">
           <string>preferences_account</string>
