@@ -130,11 +130,16 @@ def _export(
 
 
 def _upload(path: Path, collection_id: str) -> CampaignUpload:
+    from anki.utils import version_with_build
     from aqt.donation_upload import CampaignUpload
 
-    return CampaignUpload(
-        path, UPLOAD_BROKER, {"X-Collection-ID": collection_id}, MAX_DIRECT_BYTES
-    )
+    headers = {
+        "X-Collection-ID": collection_id,
+        # Labels for the campaign's upload log; Dropbox never gets them.
+        "X-Campaign-Client": "anki-rwkv",
+        "X-Campaign-Client-Version": version_with_build(),
+    }
+    return CampaignUpload(path, UPLOAD_BROKER, headers, MAX_DIRECT_BYTES)
 
 
 class TransferDialog(QDialog):
