@@ -12,6 +12,7 @@ from requests.exceptions import ConnectionError
 
 import aqt
 from anki.collection import Collection
+from anki.utils import version_with_build
 from aqt import donation_campaign as campaign
 from aqt import donation_transfer as transfer
 from aqt.preferences import Preferences
@@ -253,6 +254,7 @@ def test_one_time_upload_from_invitation(tmp_path, monkeypatch, valid_receipt, c
     app = QApplication.instance() or QApplication(["anki-upload-test"])
     synced_id = "f8098c7e-e2cd-461d-a57f-a9155a404e4d"
     broker_ids = []
+    clients = []
     uploaded = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -260,6 +262,15 @@ def test_one_time_upload_from_invitation(tmp_path, monkeypatch, valid_receipt, c
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             if self.path in ("/v1/upload-link", "/v1/upload-session"):
                 broker_ids.append(self.headers.get("X-Collection-ID"))
+                clients.append(
+                    (
+                        self.headers.get("X-Campaign-Client"),
+                        self.headers.get("X-Campaign-Client-Version"),
+                    )
+                )
+            else:
+                # Dropbox never gets the client labels.
+                assert self.headers.get("X-Campaign-Client") is None
             if self.path == "/v1/upload-link":
                 response = {"link": origin + "/collection"}
             elif self.path == "/v1/upload-session":
@@ -337,6 +348,7 @@ def test_one_time_upload_from_invitation(tmp_path, monkeypatch, valid_receipt, c
         campaign._invite(mw, campaign.Campaign(REQUEST_URL, None))
         wait_until_idle(app)
         assert broker_ids == [synced_id]
+        assert clients == [("anki-rwkv", version_with_build())]
         assert progress[0] == (100, 0, col.tr.qt_misc_campaign_uploading(percent=0))
         assert progress[-1] == (100, 100, col.tr.qt_misc_campaign_waiting_for_receipt())
         if chunked:

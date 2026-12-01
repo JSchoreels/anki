@@ -189,6 +189,7 @@ fn rwkv_state_scope_metrics() {
             current_elapsed_seconds: Some(row.10),
             target_retentions: [None; 4],
             enforce_grade_order: true,
+            show_millis: None,
         })
         .collect();
     let weights = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MODEL_PATH);

@@ -1147,6 +1147,7 @@ fn rows_to_reviews(rows: &[Row]) -> Vec<ReviewInput> {
             current_elapsed_seconds: Some(row.10),
             target_retentions: [None; 4],
             enforce_grade_order: true,
+            show_millis: None,
         })
         .collect()
 }
@@ -1174,6 +1175,7 @@ fn parse_inputs(values: &[Value]) -> Vec<RwkvWorkloadSimulationInput> {
                     current_elapsed_seconds: int(10),
                     target_retentions: [target(11), target(12), target(13), target(14)],
                     enforce_grade_order: row[15].as_bool().unwrap(),
+                    show_millis: None,
                 },
                 interval_days: int(16),
                 ease_factor: int(17),
@@ -2045,6 +2047,7 @@ fn review_order_shock_deck_choice() {
             current_elapsed_seconds: None,
             target_retentions: [None; 4],
             enforce_grade_order: true,
+            show_millis: None,
         },
         interval_days: None,
         ease_factor: None,

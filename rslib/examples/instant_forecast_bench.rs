@@ -113,6 +113,7 @@ fn review(
         }),
         target_retentions: [Some(0.9); 4],
         enforce_grade_order: true,
+        show_millis: None,
     }
 }
 

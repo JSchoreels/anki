@@ -1142,6 +1142,7 @@ fn collection_warmup_reviews(
                 current_elapsed_seconds: Some(elapsed_seconds),
                 target_retentions: [Some(0.9), Some(0.9), Some(0.9), Some(0.9)],
                 enforce_grade_order: true,
+                show_millis: None,
             },
         ));
     }
@@ -1298,6 +1299,7 @@ limit {limit}"
                 Some(target_retention),
             ],
             enforce_grade_order: true,
+            show_millis: None,
         });
     }
 
@@ -1400,6 +1402,7 @@ fn synthetic_input(index: usize, card_id: i64, is_query: bool, ease: Option<u8>)
         current_elapsed_seconds: None,
         target_retentions: [Some(0.9), Some(0.9), Some(0.9), Some(0.9)],
         enforce_grade_order: true,
+        show_millis: None,
     }
 }
 

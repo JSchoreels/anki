@@ -20,6 +20,9 @@ mod answer_time_recal;
 mod api;
 pub mod paired;
 mod runtime;
+mod session_inputs;
+#[cfg(test)]
+mod session_inputs_tests;
 pub use answer_time::AnswerTimeHistory;
 pub use answer_time::AnswerTimePrediction;
 pub use answer_time::ANSWER_TIME_BINS;

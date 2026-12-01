@@ -26,6 +26,7 @@ fn input(row: &Row) -> ReviewInput {
         current_elapsed_seconds: Some(row.10),
         target_retentions: [Some(0.5); 4],
         enforce_grade_order: true,
+        show_millis: None,
     }
 }
 

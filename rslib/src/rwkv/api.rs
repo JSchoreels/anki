@@ -26,6 +26,11 @@ pub struct ReviewInput {
     pub current_elapsed_seconds: Option<i64>,
     pub target_retentions: [Option<f32>; 4],
     pub enforce_grade_order: bool,
+    /// When the card was shown, in Unix milliseconds: the review id minus the
+    /// revlog `time` for a review that happened, the moment of asking for a
+    /// query. Only models with session inputs (SM179) read it; `None` gives
+    /// them neutral session inputs (see `session_inputs.rs`).
+    pub show_millis: Option<i64>,
 }
 
 pub struct ReviewState<'a> {

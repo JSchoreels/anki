@@ -71,6 +71,7 @@ pub(super) fn reviews(count: usize) -> Vec<ReviewInput> {
             current_elapsed_seconds: Some((index / 7) as i64 * 86_400),
             target_retentions: [Some(0.9); 4],
             enforce_grade_order: true,
+            show_millis: None,
         })
         .collect()
 }

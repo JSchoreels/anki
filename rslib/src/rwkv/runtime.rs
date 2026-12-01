@@ -135,6 +135,36 @@ impl ModelKind {
         )
     }
 
+    /// Checkpoints trained with the six session inputs (SM179,
+    /// `session_inputs.rs`): 98 inputs instead of 92, read from show times
+    /// ([`super::ReviewInput::show_millis`]). The weights must agree (the
+    /// width of their first layer), or the model is refused at load. No
+    /// released model has them yet; a model key added for one returns `true`
+    /// here.
+    pub fn session_inputs(self) -> bool {
+        match self {
+            Self::Legacy
+            | Self::Sm40
+            | Self::Sm36
+            | Self::Sm55
+            | Self::Sm56
+            | Self::Sm72
+            | Self::Sm72e20
+            | Self::Sm72e25
+            | Self::Sm92
+            | Self::Sm118
+            | Self::Sm57
+            | Self::Sm98
+            | Self::Sm101
+            | Self::Sm99
+            | Self::Sm106
+            | Self::Sm113
+            | Self::Sm115
+            | Self::Sm130Th
+            | Self::Sm130Io => false,
+        }
+    }
+
     /// Checkpoints whose curve head was never trained: they may provide
     /// instant recall and button probabilities only, never intervals.
     pub fn instant_only(self) -> bool {
@@ -301,6 +331,17 @@ fn ensemble_predictions(
         .zip(release)
         .map(|((index, instant), (_, release))| (index, ensemble_instant(weight, instant, release)))
         .collect())
+}
+
+/// Refuses weights whose input width (with or without the session inputs)
+/// is not the one of their model key.
+fn check_session_inputs(model: ModelKind, session_inputs: bool) -> io::Result<()> {
+    if model.session_inputs() != session_inputs {
+        return Err(invalid_input(
+            "RWKV weights do not match the model's inputs (session inputs)",
+        ));
+    }
+    Ok(())
 }
 
 fn check_module_layers(model: ModelKind, module_layers: [usize; 5]) -> io::Result<()> {
@@ -637,6 +678,7 @@ impl RwkvRuntime {
             precision,
         )?;
         check_module_layers(model, engine.module_layers())?;
+        check_session_inputs(model, engine.session_inputs())?;
         if model.leak_free_inputs() {
             engine.with_leak_free_inputs()
         } else {
@@ -658,6 +700,7 @@ impl RwkvRuntime {
             precision,
         )?;
         check_module_layers(model, engine.module_layers())?;
+        check_session_inputs(model, engine.session_inputs())?;
         if model.leak_free_inputs() {
             engine.with_leak_free_inputs()
         } else {
@@ -1713,6 +1756,7 @@ mod tests {
                     current_elapsed_seconds: Some(previous.map_or(-1, |p| (day - p) * 86_400)),
                     target_retentions: [Some(0.9); 4],
                     enforce_grade_order: true,
+                    show_millis: None,
                 }
             })
             .collect()

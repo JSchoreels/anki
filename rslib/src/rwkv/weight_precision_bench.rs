@@ -304,6 +304,7 @@ fn rwkv_weight_precision_native_model_loads_packed_round_trip() {
             current_elapsed_seconds: Some(86_400),
             target_retentions: [None; 4],
             enforce_grade_order: true,
+            show_millis: None,
         })
         .collect::<Vec<_>>();
     let predictions = inference.warm_up_reviews(reviews.clone(), true).unwrap();
@@ -354,6 +355,7 @@ fn rwkv_weight_precision_metrics() {
             current_elapsed_seconds: Some(row.10),
             target_retentions: [None; 4],
             enforce_grade_order: true,
+            show_millis: None,
         })
         .collect::<Vec<_>>();
     let weights_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(MODEL_PATH);
