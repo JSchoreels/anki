@@ -805,6 +805,13 @@
         </widget>
        </item>
        <item>
+        <widget class="QCheckBox" name="campaign_public">
+         <property name="text">
+          <string>qt_misc_campaign_public</string>
+         </property>
+        </widget>
+       </item>
+       <item>
         <widget class="QGroupBox" name="groupBox_6">
          <property name="title">
           <string>preferences_account</string>

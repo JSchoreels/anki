@@ -22,6 +22,7 @@ from aqt import gui_hooks
 from aqt.donation_campaign import (
     AUTO_UPLOAD,
     COLLECTION_ID,
+    PUBLIC_SHARING,
     RELAY_CONSENT,
     REMINDER,
     CampaignDialog,
@@ -129,7 +130,7 @@ def _export(
     ).failure(on_failure).run_in_background()
 
 
-def _upload(path: Path, collection_id: str) -> CampaignUpload:
+def _upload(path: Path, collection_id: str, public_sharing: bool) -> CampaignUpload:
     from anki.utils import version_with_build
     from aqt.donation_upload import CampaignUpload
 
@@ -138,6 +139,8 @@ def _upload(path: Path, collection_id: str) -> CampaignUpload:
         # Labels for the campaign's upload log; Dropbox never gets them.
         "X-Campaign-Client": "anki-rwkv",
         "X-Campaign-Client-Version": version_with_build(),
+        # The donor's saved answer, so the campaign knows if it may republish.
+        "X-Campaign-Public-Sharing": "yes" if public_sharing else "no",
     }
     return CampaignUpload(path, UPLOAD_BROKER, headers, MAX_DIRECT_BYTES)
 
@@ -280,7 +283,9 @@ class Transfer:
             if not consent or _active is not self:
                 self._close()
                 return
-        self.upload = _upload(self.path, self.collection_id)
+        self.upload = _upload(
+            self.path, self.collection_id, profile.get(PUBLIC_SHARING) is True
+        )
         if self.dialog is not None:
             self.dialog.show_progress(0)
             qconnect(self.upload.progress, self.dialog.show_progress)

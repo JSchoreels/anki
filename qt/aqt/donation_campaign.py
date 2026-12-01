@@ -36,6 +36,8 @@ if TYPE_CHECKING:
 CAMPAIGN_PAGE = "https://jschoreels.github.io/anki-rwkv/donations.html"
 STATUS_URL = "https://jschoreels.github.io/anki-rwkv/data/donations.json"
 AUTO_UPLOAD = "donationCampaignAutomaticUpload"
+# Opt-in: unset means the donor has not allowed republishing.
+PUBLIC_SHARING = "donationCampaignPublicSharing"
 COLLECTION_ID = "donationCampaignCollectionId"
 RELAY_CONSENT = "donationCampaignLargeUploadConsent"
 REMINDER = "donationCampaignReminder"
@@ -303,10 +305,30 @@ def _invite(mw: AnkiQt, campaign: Campaign) -> None:
         automatic = checked
 
     qconnect(monthly.toggled, choose)
+    public = QCheckBox(tr.qt_misc_campaign_public())
+    public.setObjectName("campaignPublicSharing")
+    dialog.content.addWidget(public)
+    public_help = QLabel(tr.qt_misc_campaign_public_help())
+    public_help.setWordWrap(True)
+    public_help.setContentsMargins(22, 0, 0, 0)
+    dialog.content.addWidget(public_help)
+    public_sharing = mw.pm.profile.get(PUBLIC_SHARING) is True
+    public.setChecked(public_sharing)
+
+    def choose_public(checked: bool) -> None:
+        nonlocal public_sharing
+        public_sharing = checked
+
+    qconnect(public.toggled, choose_public)
     if dialog.ask():
         if not automatic:
             mw.pm.profile.pop(AUTO_UPLOAD, None)
             mw.pm.profile.pop(RELAY_CONSENT, None)
+        # Stored before the upload, which sends the saved choice.
+        if public_sharing:
+            mw.pm.profile[PUBLIC_SHARING] = True
+        else:
+            mw.pm.profile.pop(PUBLIC_SHARING, None)
         from aqt import donation_transfer
 
         donation_transfer.prepare(mw, automatic=automatic)

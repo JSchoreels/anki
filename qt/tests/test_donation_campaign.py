@@ -37,10 +37,13 @@ class FakeUpload(QObject):
     progress = pyqtSignal(int)
     done = pyqtSignal(int)
 
-    def __init__(self, path, collection_id, inspect=None, result=True):
+    def __init__(
+        self, path, collection_id, public_sharing=False, inspect=None, result=True
+    ):
         super().__init__()
         self.path = path
         self.collection_id = collection_id
+        self.public_sharing = public_sharing
         self.inspect = inspect
         self.result = result
         self.started = self.stopped = False
@@ -255,6 +258,7 @@ def test_one_time_upload_from_invitation(tmp_path, monkeypatch, valid_receipt, c
     synced_id = "f8098c7e-e2cd-461d-a57f-a9155a404e4d"
     broker_ids = []
     clients = []
+    sharing_headers = []
     uploaded = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -268,9 +272,11 @@ def test_one_time_upload_from_invitation(tmp_path, monkeypatch, valid_receipt, c
                         self.headers.get("X-Campaign-Client-Version"),
                     )
                 )
+                sharing_headers.append(self.headers.get("X-Campaign-Public-Sharing"))
             else:
-                # Dropbox never gets the client labels.
+                # Dropbox never gets the client labels or the sharing choice.
                 assert self.headers.get("X-Campaign-Client") is None
+                assert self.headers.get("X-Campaign-Public-Sharing") is None
             if self.path == "/v1/upload-link":
                 response = {"link": origin + "/collection"}
             elif self.path == "/v1/upload-session":
@@ -341,6 +347,9 @@ def test_one_time_upload_from_invitation(tmp_path, monkeypatch, valid_receipt, c
         dialog = app.activeModalWidget()
         assert dialog.proceed.text() == "Upload my collection"
         assert not dialog.findChild(campaign.QCheckBox).isChecked()
+        assert not dialog.findChild(
+            campaign.QCheckBox, "campaignPublicSharing"
+        ).isChecked()
         dialog.proceed.click()
 
     try:
@@ -349,6 +358,8 @@ def test_one_time_upload_from_invitation(tmp_path, monkeypatch, valid_receipt, c
         wait_until_idle(app)
         assert broker_ids == [synced_id]
         assert clients == [("anki-rwkv", version_with_build())]
+        # The checkbox was left unchecked, so the request says no.
+        assert sharing_headers == ["no"]
         assert progress[0] == (100, 0, col.tr.qt_misc_campaign_uploading(percent=0))
         assert progress[-1] == (100, 100, col.tr.qt_misc_campaign_waiting_for_receipt())
         if chunked:
@@ -496,7 +507,9 @@ def test_monthly_upload_enrollment_and_due_startup(tmp_path, monkeypatch):
         checkbox = campaign.QCheckBox()
         prefs = SimpleNamespace(
             prof=mw.pm.profile,
-            form=SimpleNamespace(campaign_monthly=checkbox),
+            form=SimpleNamespace(
+                campaign_monthly=checkbox, campaign_public=campaign.QCheckBox()
+            ),
             setup_network=Mock(),
             update_network=Mock(),
         )
@@ -916,6 +929,105 @@ def test_invitation_shows_the_current_sharing_state(tmp_path, monkeypatch):
         mw.close()
 
 
+@pytest.mark.parametrize(
+    ("saved", "click", "button", "stored"),
+    [
+        (None, False, "Upload my collection", None),
+        (None, True, "Upload my collection", True),
+        (True, False, "Upload my collection", True),
+        (True, True, "Upload my collection", None),
+        (None, True, "Later", None),
+        (True, True, "Later", True),
+        (True, True, "Don’t remind me", True),
+    ],
+)
+def test_invitation_stores_the_public_sharing_choice_only_on_upload(
+    tmp_path, monkeypatch, saved, click, button, stored
+):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    mw = QWidget()
+    col = Collection(str(tmp_path / "public.anki2"))
+    mw.col = col
+    mw.pm = SimpleNamespace(profile={}, save=Mock())
+    if saved:
+        mw.pm.profile[campaign.PUBLIC_SHARING] = True
+    use_tr(monkeypatch, col)
+    stored_at_prepare = []
+
+    def prepare(mw, automatic, scheduled=False):
+        stored_at_prepare.append(mw.pm.profile.get(campaign.PUBLIC_SHARING))
+
+    monkeypatch.setattr(transfer, "prepare", prepare)
+    shown = []
+
+    def answer():
+        dialog = app.activeModalWidget()
+        public = dialog.findChild(campaign.QCheckBox, "campaignPublicSharing")
+        monthly = dialog.findChild(campaign.QCheckBox)
+        # The new checkbox comes right after the monthly one and its help.
+        layout = dialog.content
+        order = [layout.itemAt(i).widget() for i in range(layout.count())]
+        assert order.index(public) == order.index(monthly) + 2
+        assert order[order.index(public) + 1].text() == (
+            col.tr.qt_misc_campaign_public_help()
+        )
+        assert public.text() == col.tr.qt_misc_campaign_public()
+        shown.append(public.isChecked())
+        if click:
+            public.click()
+        next(b for b in dialog.buttons.buttons() if b.text() == button).click()
+
+    try:
+        QTimer.singleShot(0, answer)
+        campaign._invite(mw, campaign.Campaign(REQUEST_URL, None))
+        # Never pre-checked for a donor who has not allowed it.
+        assert shown == [bool(saved)]
+        assert mw.pm.profile.get(campaign.PUBLIC_SHARING) is stored
+        # The choice is already saved when the upload starts.
+        assert stored_at_prepare == (
+            [stored] if button == "Upload my collection" else []
+        )
+    finally:
+        col.close()
+        mw.close()
+
+
+@pytest.mark.parametrize(
+    ("visible", "saved", "checked", "stored"),
+    [
+        (True, True, True, True),
+        (True, True, False, None),
+        (True, None, True, True),
+        (False, True, False, True),
+    ],
+)
+def test_preferences_change_public_sharing_only_for_monthly_donors(
+    visible, saved, checked, stored
+):
+    profile = {campaign.AUTO_UPLOAD: True} if visible else {}
+    if saved:
+        profile[campaign.PUBLIC_SHARING] = True
+    monthly = campaign.QCheckBox()
+    public = campaign.QCheckBox()
+    prefs = SimpleNamespace(
+        prof=profile,
+        form=SimpleNamespace(campaign_monthly=monthly, campaign_public=public),
+        setup_network=Mock(),
+        update_network=Mock(),
+    )
+
+    Preferences.setup_profile(prefs)
+    assert public.isHidden() is not visible
+    assert public.isChecked() == bool(saved)
+    public.setChecked(checked)
+    Preferences.update_profile(prefs)
+
+    assert profile.get(campaign.PUBLIC_SHARING) is stored
+    # Withdrawing consent leaves the monthly enrollment alone.
+    assert profile.get(campaign.AUTO_UPLOAD) is (True if visible else None)
+
+
 @pytest.fixture
 def scheduled(tmp_path, monkeypatch):
     """A profile enrolled in monthly uploads whose reminder is due."""
@@ -965,8 +1077,10 @@ def scheduled(tmp_path, monkeypatch):
         if not env.defer_export:
             on_success()
 
-    def upload(path, collection_id):
-        env.uploads.append(FakeUpload(path, collection_id, result=env.result))
+    def upload(path, collection_id, public_sharing):
+        env.uploads.append(
+            FakeUpload(path, collection_id, public_sharing, result=env.result)
+        )
         return env.uploads[-1]
 
     monkeypatch.setattr(transfer, "_export", export)
@@ -1131,3 +1245,37 @@ def test_profile_close_stops_a_background_transfer(scheduled):
     assert not transfer.busy() and path.exists()
     exported()
     assert len(scheduled.uploads) == 1 and not path.parent.exists()
+
+
+@pytest.mark.parametrize("saved", [None, True])
+def test_every_upload_sends_the_saved_public_sharing_choice(scheduled, saved):
+    if saved:
+        scheduled.profile[campaign.PUBLIC_SHARING] = True
+    expected = bool(saved)
+
+    # Scheduled upload.
+    campaign.check_campaign(scheduled.mw)
+    # Manual upload, after the stored choice changed in between.
+    transfer.prepare(scheduled.mw, automatic=False)
+    scheduled.profile.pop(campaign.PUBLIC_SHARING, None)
+    transfer.prepare(scheduled.mw, automatic=False)
+
+    assert [u.public_sharing for u in scheduled.uploads] == [expected, expected, False]
+
+
+@pytest.mark.parametrize(("public_sharing", "value"), [(True, "yes"), (False, "no")])
+def test_upload_request_carries_the_public_sharing_header(
+    tmp_path, monkeypatch, public_sharing, value
+):
+    from aqt import donation_upload
+
+    created = {}
+
+    class Upload:
+        def __init__(self, path, broker, headers, limit):
+            created["headers"] = headers
+
+    monkeypatch.setattr(donation_upload, "CampaignUpload", Upload)
+    transfer._upload(tmp_path / "collection.colpkg", "id", public_sharing)
+
+    assert created["headers"]["X-Campaign-Public-Sharing"] == value
