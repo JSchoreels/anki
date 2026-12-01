@@ -2140,11 +2140,14 @@ insert into segments (
 
     /// The four answer-lane curves of a query.
     ///
-    /// The answer lanes are only used for their interval searches (`answer_intervals`); their next state
-    /// and button probabilities are never consumed. This path therefore decodes the five stored module
-    /// states once (instead of once per lane), and each lane runs only the trunk plus the curve head:
-    /// no next-state compaction and no button head. The decoded states and the layer steps are the same
-    /// as in `review_heads`, so the curves are bit-identical; only unused outputs are skipped.
+    /// The answer lanes are only used for their interval searches
+    /// (`answer_intervals`); their next state and button probabilities are
+    /// never consumed. This path therefore decodes the five stored module
+    /// states once (instead of once per lane), and each lane runs only the
+    /// trunk plus the curve head: no next-state compaction and no button
+    /// head. The decoded states and the layer steps are the same
+    /// as in `review_heads`, so the curves are bit-identical; only unused
+    /// outputs are skipped.
     fn answer_curves(
         &mut self,
         input: &ReviewInput,
@@ -4720,8 +4723,9 @@ impl SrsModel {
         heads
     }
 
-    /// Runs the model's layer schedule from the feature-MLP output and collects the per-module next
-    /// layer states, given the already-decoded input states.
+    /// Runs the model's layer schedule from the feature-MLP output and collects
+    /// the per-module next layer states, given the already-decoded input
+    /// states.
     fn layer_steps(
         &self,
         mut x: Vec<f32>,
@@ -4746,8 +4750,9 @@ impl SrsModel {
         (x, next)
     }
 
-    /// The curve head only (the answer-lane path). The trunk and the layer steps are exactly those of
-    /// [`Self::review_features`]; only the unused button head and the next-state compaction are skipped.
+    /// The curve head only (the answer-lane path). The trunk and the layer
+    /// steps are exactly those of [`Self::review_features`]; only the
+    /// unused button head and the next-state compaction are skipped.
     fn review_curve_with_decoded(
         &self,
         features: &[f32],
@@ -5052,20 +5057,25 @@ struct ReviewCurve {
     ahead_logits: Vec<f32>,
     weights: Vec<f32>,
     power: Option<(Vec<f32>, Vec<f32>)>,
-    /// `(1e-7 + exp(s), exp(d))` for the power form, derived from `power` by [`ReviewCurve::new`].
+    /// `(1e-7 + exp(s), exp(d))` for the power form, derived from `power` by
+    /// [`ReviewCurve::new`].
     ///
-    /// One displayed answer evaluates about 848 curves in `answer_intervals`, and the two `exp` calls
-    /// per component are curve constants. Hoisting them removes a large part of the call cost while
-    /// every operation that depends on `elapsed_seconds` keeps its exact order (bit-identical output).
-    /// Derived data only: it is not part of the state-cache format, and `read_cache_state` recreates it.
+    /// One displayed answer evaluates about 848 curves in `answer_intervals`,
+    /// and the two `exp` calls per component are curve constants. Hoisting
+    /// them removes a large part of the call cost while every operation
+    /// that depends on `elapsed_seconds` keeps its exact order (bit-identical
+    /// output). Derived data only: it is not part of the state-cache
+    /// format, and `read_cache_state` recreates it.
     power_terms: Option<(Vec<f32>, Vec<f32>)>,
-    /// `s_space` per weight for the non-power (basis) form, derived from the weight index by `new`.
+    /// `s_space` per weight for the non-power (basis) form, derived from the
+    /// weight index by `new`.
     basis_scales: Option<Vec<f32>>,
 }
 
 impl ReviewCurve {
-    /// Builds a curve together with its `predict_curve` constants. The constants are a pure function of
-    /// the head outputs, so the cache format and all arithmetic on `elapsed_seconds` stay unchanged.
+    /// Builds a curve together with its `predict_curve` constants. The
+    /// constants are a pure function of the head outputs, so the cache
+    /// format and all arithmetic on `elapsed_seconds` stay unchanged.
     fn new(ahead_logits: Vec<f32>, weights: Vec<f32>, power: Option<(Vec<f32>, Vec<f32>)>) -> Self {
         let power_terms = power.as_ref().map(|(scales, decays)| {
             (
@@ -5153,8 +5163,9 @@ struct SrsStateRef<'a> {
 }
 
 impl<'a> SrsStateRef<'a> {
-    /// The decoded module states, treating a state that cannot be decoded as fresh. The fallible paths
-    /// validate the stored bytes first and use [`Self::try_decoded`] instead.
+    /// The decoded module states, treating a state that cannot be decoded as
+    /// fresh. The fallible paths validate the stored bytes first and use
+    /// [`Self::try_decoded`] instead.
     fn decoded_or_fresh(self) -> [Option<Cow<'a, ModuleState>>; 5] {
         let mut decoded = std::array::from_fn(|_| None);
         for (slot, state) in
