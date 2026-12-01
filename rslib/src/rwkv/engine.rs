@@ -4099,8 +4099,10 @@ impl WeightMap {
             }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("weight {name} has shape {shape:?}, expected {CARD_FEATURES} or {} inputs",
-                    CARD_FEATURES + SESSION_FEATURES),
+                format!(
+                    "weight {name} has shape {shape:?}, expected {CARD_FEATURES} or {} inputs",
+                    CARD_FEATURES + SESSION_FEATURES
+                ),
             )),
         }
     }
@@ -4516,9 +4518,7 @@ impl SrsModel {
     ) -> io::Result<()> {
         let rows = items.len();
         scratch.feature_input.clear();
-        scratch
-            .feature_input
-            .reserve(rows * self.features_0.input);
+        scratch.feature_input.reserve(rows * self.features_0.input);
         for item in items {
             scratch.feature_input.extend_from_slice(item.features);
             let start = scratch.feature_input.len() - item.features.len();
