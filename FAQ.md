@@ -169,6 +169,21 @@ name you used.
 
 Source: [Q7](#q7--donating-review-history).
 
+### Will the donated review dataset be made public?
+
+Yes. Publishing the dataset for anyone to use in spaced-repetition research,
+including to train and validate other models, is a core goal of the campaign.
+We’ll release it in stages under the [MIT License](https://opensource.org/license/mit),
+starting with anonymized review logs once we’re confident they protect
+contributors’ privacy.
+
+We also want to share richer data, including donated card text where possible.
+We’ll release that material only after checking for private information and
+copyright concerns, and confirming how contributors can request removal from
+future releases.
+
+Source: [Q9](#q9--public-release-of-the-donated-dataset).
+
 ### Can I compare two schedulers in the same collection?
 
 The fork has no built-in randomized comparison. To run one manually, randomly
@@ -257,3 +272,15 @@ Reddit —
 [source comment](https://www.reddit.com/r/Anki/comments/1xws8kt/comment/19so9ibzv744i/)
 
 Answer: [Can I compare two schedulers in the same collection?](#can-i-compare-two-schedulers-in-the-same-collection)
+
+### Q9 — Public release of the donated dataset
+
+> Any chance this new data set will be made public?
+
+[Reddit, 2026-11-30](https://www.reddit.com/r/Anki/comments/1y97cl9/comment/19tfmi1uk2uzn/)
+
+> Also, will this dataset, or the anonymized bits, be published for validation of other ML Anki Models?
+
+[Reddit, 2026-12-01](https://www.reddit.com/r/Anki/comments/1w0p9qc/comment/19tfygblagn42/)
+
+Answer: [Will the donated review dataset be made public?](#will-the-donated-review-dataset-be-made-public)
