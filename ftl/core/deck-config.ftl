@@ -486,9 +486,9 @@ deck-config-rwkv-review-candidate-refresh-tooltip =
     when precomputation is on.
 deck-config-rwkv-review-precompute-next-card = Precompute next card before this card answer
 deck-config-rwkv-review-precompute-next-card-tooltip =
-    Use the queue scores computed before your answer to choose the next card,
-    then update the scores in the background. This can show the next card
-    faster. Anki still waits when the queue must be rebuilt.
+    Update the answered card's score and use the scores computed before your
+    answer for the other cards, then update the queue in the background. This
+    can show the next card faster. Anki still waits when the queue must be rebuilt.
     Turn this off to update the full queue after every answer, before
     choosing the next card. This checks which reviews are due in every sort order.
 deck-config-rwkv-review-refresh-interval = Update the RWKV queue every

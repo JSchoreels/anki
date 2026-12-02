@@ -1441,9 +1441,8 @@ other review orders prioritize the lowest raw R.
 The [ascending-R backtest](rwkv-candidate-refresh-backtest.MD) compares both
 the precomputed next card and the choice after the background update.
 This accelerates frequent review-time refreshes while preserving the full
-installed score map for cards outside the refreshed window. It is approximate:
-cards outside the refreshed window keep their previous RWKV score until a later
-candidate refresh or full queue rebuild scores them again. If the scoring
+installed score map for cards outside the refreshed window. Those cards keep their
+scores until they are answered or rescored by a later queue update. If the scoring
 backend is busy, a synchronous refresh preserves the installed scores and targets.
 
 Deck tree review counts use the same eligibility rules when a current-day RWKV
@@ -2333,17 +2332,17 @@ ANKI_RWKV_FORECAST_BENCH_MODEL=qt/aqt/rwkv_inference/sm72e25/weights.f32.bin
 ANKI_RWKV_FORECAST_BENCH_SINGLE_STEP=1]
 cargo test -p anki --release rwkv::tests::rwkv_workload_forecast_collection_benchmark -- --ignored --nocapture`.
 
-After an answer, the reviewer updates the in-memory RWKV state. With **Precompute
-next card before this card answer** enabled, the next card is
-selected using the existing score map. At the configured refresh interval, the
-map is then updated in the background for subsequent cards. This does not run
-separate predictions for hypothetical answers, but the next card's score may
-have changed after the actual answer. With candidate refresh enabled, a
-background update scores only its current candidate window and retains the
-other scores; otherwise it scores the full deck-tree candidate set. Between
-interval updates, Anki refreshes the answered card's score. Full-deck updates
-calculate each cached input's elapsed time from its last review or creation time
-at a single current timestamp; answered cards receive a fresh time reference.
+After an answer, the reviewer updates the in-memory RWKV state and the answered
+card's queue score. If a new score is unavailable, it removes the old score.
+With **Precompute next card before this card answer** enabled, the reviewer can
+use the existing scores for the other cards to select the next card. The
+precomputed scores use the recorded answer history. Other cards' scores may have
+changed since the last refresh. At the configured refresh interval, Anki updates
+the queue in the background.
+With candidate refresh enabled, a background update scores only its current
+candidate window and retains the other scores. A full-deck update scores all
+candidates in the deck tree. It calculates elapsed times at a single timestamp
+using each card's last review or creation time.
 
 By default precomputation is disabled. Anki waits for a full post-answer update before
 fetching the next card, regardless of review order or new-card gather order.

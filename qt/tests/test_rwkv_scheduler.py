@@ -18513,10 +18513,17 @@ def test_prepare_reviewer_queue_order_skips_when_instant_order_disabled() -> Non
     assert rpc.calls[0]["scores"] == []
 
 
-def test_refresh_answered_card_queue_score_replaces_stale_score() -> None:
+@pytest.mark.parametrize(
+    ("study_deck", "post_answer_r"),
+    [(100, 0.95), (101, 0.95), (100, 0.55), (100, None)],
+)
+def test_refresh_answered_card_queue_score_replaces_or_removes_stale_score(
+    study_deck: int,
+    post_answer_r: float | None,
+) -> None:
     class Backend:
         def __init__(self) -> None:
-            self.retrievability_by_card_id = {1: 0.20, 2: 0.40}
+            self.retrievability_by_card_id: dict[int, float | None] = {1: 0.20, 2: 0.40}
 
         def predict_review(
             self,
@@ -18539,8 +18546,10 @@ def test_refresh_answered_card_queue_score_replaces_stale_score() -> None:
     )
     previous_backend = set_reviewer_backend(backend)
     try:
+        reviewer.cards[1].did = 101
         prepare_reviewer_queue_order(reviewer)
-        backend.retrievability_by_card_id[1] = 0.95
+        reviewer.mw.col.decks.get_current_id = lambda: study_deck
+        backend.retrievability_by_card_id[1] = post_answer_r
         rwkv_scheduler.refresh_answered_card_queue_score(reviewer, reviewer.cards[1])
     finally:
         set_reviewer_backend(previous_backend)
@@ -18550,11 +18559,10 @@ def test_refresh_answered_card_queue_score_replaces_stale_score() -> None:
     patch = rpc.patch_calls[0]
     assert patch.deck_id == 100
     assert patch.card_id == 1
-    assert patch.score.retrievability == pytest.approx(0.95)
-    assert rpc.active_scores == {
-        1: pytest.approx(0.95),
-        2: pytest.approx(0.40),
-    }
+    expected_scores = {2: 0.40}
+    if post_answer_r is not None:
+        expected_scores[1] = post_answer_r
+    assert rpc.active_scores == pytest.approx(expected_scores)
 
 
 def test_answered_card_queue_score_patch_can_remove_score() -> None:

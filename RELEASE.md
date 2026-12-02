@@ -44,6 +44,7 @@ Changes since [build 119](https://github.com/JSchoreels/anki/releases/tag/26.11b
 
 #### Fixes
 
+- **Precomputed reviews no longer repeat a card on its old score.** With **Precompute next card** on, RWKV-Instant updates the answered card's score before choosing the next card, so a delayed background refresh cannot bring it back using its pre-answer retrievability.
 - **FSRS memory states stay consistent across devices after sync.** When two devices change the same card, sync rebuilds its FSRS memory state from the combined review history, and the card keeps the interval and due date of its newest answer. Cards using RWKV are left as synced.
 
 <details>
