@@ -14338,18 +14338,9 @@ def build_rwkv_state_cache_with_progress(
         def background_progress(
             label: str, value: int | None, maximum: int | None
         ) -> None:
-            # Only a waiting review screen owns this bar. Other screens stay interactive.
             def update() -> None:
                 if signal := getattr(mw, "rwkv_state_progress", None):
                     signal.emit(label, value or 0, maximum or 0)
-                bar = getattr(
-                    getattr(mw, "reviewer", None), "_rwkv_queue_progress", None
-                )
-                if bar is not None and bar.isVisible():
-                    bar.setRange(0, maximum or 0)
-                    if value is not None:
-                        bar.setValue(value)
-                    bar.setToolTip(label)
 
             _run_on_main(mw, update)
 
