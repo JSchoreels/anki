@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 
 use anki_proto::import_export::campaign_review_counts::Group;
-use anki_proto::import_export::CampaignNotetypeSelection;
 use anki_proto::import_export::CampaignReviewCounts;
 use anki_proto::import_export::ExportCampaignPackageRequest;
 use serde_json::Map;
@@ -13,14 +12,6 @@ use serde_json::Value;
 use super::gather::ExchangeData;
 use crate::notes::field_checksum;
 use crate::prelude::*;
-use crate::text::strip_html_preserving_media_filenames;
-
-fn sharing_key(id: Option<i64>, name: &str) -> String {
-    match id {
-        Some(id) => format!("id:{id}:{name}"),
-        None => format!("name:{name}"),
-    }
-}
 
 /// Replace user-written deck text. Each name component becomes `Deck <id>` of
 /// the deck at that level, so the hierarchy survives without the names.
@@ -124,8 +115,10 @@ impl Collection {
         Ok(CampaignReviewCounts { groups })
     }
 
-    /// Build a fresh database so excluded text cannot survive in sort caches,
-    /// unused SQLite pages, or unrelated profile/add-on configuration.
+    /// Build a fresh database so card text cannot survive in sort caches,
+    /// unused SQLite pages, or unrelated profile/add-on configuration. Note
+    /// fields and card templates are always left out: only review history and
+    /// scheduling data of the selected decks and note types are shared.
     pub(super) fn write_campaign_package(
         &mut self,
         request: ExportCampaignPackageRequest,
@@ -143,11 +136,6 @@ impl Collection {
             .storage
             .db
             .pragma_update(None, "synchronous", "off")?;
-        let choices: HashMap<_, _> = request
-            .selections
-            .into_iter()
-            .map(|s| (NotetypeId(s.notetype_id), s))
-            .collect();
         self.storage.with_searched_cards_table(false, || {
             self.storage.db.execute(
                 &format!("insert into search_cids select cid from ({CAMPAIGN_CARDS})
@@ -155,7 +143,7 @@ impl Collection {
                     and mid in (select value from json_each(?2))"),
                 [
                     serde_json::to_string(&request.home_deck_ids)?,
-                    serde_json::to_string(&choices.keys().map(|id| id.0).collect::<Vec<_>>())?,
+                    serde_json::to_string(&request.notetype_ids)?,
                 ],
             )?;
             self.storage.with_searched_notes_table(|| {
@@ -163,7 +151,7 @@ impl Collection {
                     "insert into search_nids select distinct nid from cards where id in search_cids",
                     [],
                 )?;
-                self.copy_campaign_selection(&mut snapshot, &choices)
+                self.copy_campaign_selection(&mut snapshot)
             })
         })?;
         snapshot.set_creation_stamp(self.storage.creation_stamp()?)?;
@@ -172,43 +160,21 @@ impl Collection {
         snapshot.export_colpkg(request.out_path, false, false)
     }
 
-    fn copy_campaign_selection(
-        &self,
-        snapshot: &mut Collection,
-        choices: &HashMap<NotetypeId, CampaignNotetypeSelection>,
-    ) -> Result<()> {
-        let mut fields_by_type = HashMap::new();
+    fn copy_campaign_selection(&self, snapshot: &mut Collection) -> Result<()> {
         let mut notetypes = self.storage.get_notetypes_for_search_notes()?;
         for nt in &mut notetypes {
-            let choice = choices.get(&nt.id).or_not_found(nt.id)?;
-            let fields: Vec<bool> = nt
-                .fields
-                .iter()
-                .map(|f| choice.fields.contains(&sharing_key(f.config.id, &f.name)))
-                .collect();
+            // Names and structure stay; descriptions, layouts, styling and
+            // add-on data (which can hold local paths) do not.
             for field in &mut nt.fields {
                 field.config.description.clear();
-                // Add-ons keep their own data here, such as local paths.
                 field.config.other.clear();
             }
-            fields_by_type.insert(nt.id, (nt.config.sort_field_idx as usize, fields));
-            let mut has_template = false;
             for template in &mut nt.templates {
-                if choice
-                    .templates
-                    .contains(&sharing_key(template.config.id, &template.name))
-                {
-                    has_template = true;
-                    template.config.other.clear();
-                } else {
-                    template.config = Default::default();
-                }
+                template.config = Default::default();
             }
-            if !has_template {
-                nt.config.css.clear();
-                nt.config.latex_pre.clear();
-                nt.config.latex_post.clear();
-            }
+            nt.config.css.clear();
+            nt.config.latex_pre.clear();
+            nt.config.latex_post.clear();
             nt.config.other.clear();
         }
         let mut decks = self.gather_decks(true, false)?;
@@ -233,32 +199,18 @@ impl Collection {
         drop(data);
         snapshot.transact_no_undo(|copy| {
             self.storage.for_each_note_in_search(|mut note| {
-                let (sort_idx, selected) = fields_by_type
-                    .get(&note.notetype_id)
-                    .or_not_found(note.notetype_id)?;
                 // A GUID can be any text a CSV import supplied. The note ID is
                 // already exported, unique, and stable across donations.
                 note.guid = note.id.0.to_string();
-                for (index, value) in note.fields_mut().iter_mut().enumerate() {
-                    if selected.get(index) != Some(&true) {
-                        value.clear();
-                    }
+                for value in note.fields_mut() {
+                    value.clear();
                 }
                 // Stored values were validated when written, so skip the costly
-                // prepare_for_update(), but recompute the sort field and
-                // checksum as it does: a stale stored cache could still hold
-                // the text of a field that is not shared.
-                let first = strip_html_preserving_media_filenames(&note.fields()[0]);
-                note.checksum = Some(field_checksum(&first));
-                note.sort_field = Some(
-                    strip_html_preserving_media_filenames(
-                        note.fields()
-                            .get(*sort_idx)
-                            .map(AsRef::as_ref)
-                            .unwrap_or(""),
-                    )
-                    .into(),
-                );
+                // prepare_for_update(). Every field is empty, so the sort field
+                // and checksum are those of an empty field; the stored cache
+                // could still hold card text.
+                note.sort_field = Some(String::new());
+                note.checksum = Some(field_checksum(""));
                 note.tags.clear();
                 copy.storage.add_or_update_note(&note)
             })?;
@@ -275,25 +227,57 @@ impl Collection {
 mod tests {
     use std::fs::File;
 
-    use anki_proto::import_export::CampaignNotetypeSelection;
     use zip::ZipArchive;
 
     use super::*;
     use crate::collection::CollectionBuilder;
     use crate::revlog::RevlogEntry;
 
+    /// Export the cards of `notetype_ids` in `deck`, returning the raw
+    /// database bytes and a collection opened on a copy of them.
+    fn export_selection(
+        source: &mut Collection,
+        deck: DeckId,
+        notetype_ids: &[NotetypeId],
+    ) -> Result<(tempfile::TempDir, Vec<u8>, Collection)> {
+        let dir = tempfile::tempdir()?;
+        let package = dir.path().join("campaign.colpkg");
+        source.write_campaign_package(ExportCampaignPackageRequest {
+            out_path: package.to_str().unwrap().into(),
+            collection_id: "test-donor".into(),
+            home_deck_ids: vec![deck.0],
+            notetype_ids: notetype_ids.iter().map(|id| id.0).collect(),
+        })?;
+        let mut archive = ZipArchive::new(File::open(package)?)?;
+        let bytes = zstd::decode_all(archive.by_name("collection.anki21b")?)?;
+        let db = dir.path().join("copy.anki2");
+        std::fs::write(&db, &bytes)?;
+        let copy = CollectionBuilder::new(db).build()?;
+        Ok((dir, bytes, copy))
+    }
+
+    fn assert_no_markers(bytes: &[u8], markers: &[&str]) {
+        for marker in markers {
+            assert!(
+                !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
+                "{marker}"
+            );
+        }
+    }
+
     #[test]
-    fn campaign_writes_only_selected_content_and_preserves_review_history() -> Result<()> {
+    fn campaign_blanks_all_card_text_and_preserves_review_history() -> Result<()> {
         let mut source = Collection::new();
         let mut nt = source.basic_notetype();
         nt.templates[0].config.q_format = "private-layout-8672 {{Front}}".into();
+        nt.templates[0].config.a_format = "private-answer-8672 {{Back}}".into();
         nt.templates[0].config.a_format_browser = "private-browser-8672".into();
         nt.config.css = "/* private-style-8672 */".into();
-        // The kept field is the sort field, the cleared one feeds the checksum.
+        nt.config.latex_pre = "% private-latex-8672".into();
         nt.config.sort_field_idx = 1;
         source.update_notetype(&mut nt, false)?;
         let note = NoteAdder::new(&nt)
-            .fields(&["private-sort-field-8672", "shared definition"])
+            .fields(&["<b>private-front-8672</b>", "private-back-8672"])
             .add(&mut source);
         let card = source.storage.all_cards_of_note(note.id)?.remove(0);
         let review = RevlogEntry {
@@ -303,47 +287,42 @@ mod tests {
             ..Default::default()
         };
         source.storage.add_revlog_entry(&review, false)?;
-        let dir = tempfile::tempdir()?;
-        let package = dir.path().join("campaign.colpkg");
-        let field = &nt.fields[1];
-        source.write_campaign_package(ExportCampaignPackageRequest {
-            out_path: package.to_str().unwrap().into(),
-            collection_id: "test-donor".into(),
-            home_deck_ids: vec![card.original_or_current_deck_id().0],
-            selections: vec![CampaignNotetypeSelection {
-                notetype_id: nt.id.0,
-                fields: vec![sharing_key(field.config.id, &field.name)],
-                templates: vec![],
-            }],
-        })?;
-        let mut archive = ZipArchive::new(File::open(package)?)?;
-        let bytes = zstd::decode_all(archive.by_name("collection.anki21b")?)?;
-        for marker in [
-            "private-sort-field-8672",
-            "private-layout-8672",
-            "private-browser-8672",
-            "private-style-8672",
-        ] {
-            assert!(
-                !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
-                "{marker}"
-            );
-        }
-        let db = dir.path().join("copy.anki2");
-        std::fs::write(&db, bytes)?;
-        let copy = CollectionBuilder::new(db).build()?;
-        assert_eq!(
-            copy.storage.get_note(note.id)?.unwrap().fields(),
-            &["", "shared definition"]
+
+        let (_dir, bytes, mut copy) =
+            export_selection(&mut source, card.original_or_current_deck_id(), &[nt.id])?;
+
+        assert_no_markers(
+            &bytes,
+            &[
+                "private-front-8672",
+                "private-back-8672",
+                "private-layout-8672",
+                "private-answer-8672",
+                "private-browser-8672",
+                "private-style-8672",
+                "private-latex-8672",
+            ],
         );
         let copied_note = copy.storage.get_note(note.id)?.unwrap();
-        assert_eq!(copied_note.sort_field.as_deref(), Some("shared definition"));
+        assert_eq!(copied_note.fields(), &["", ""]);
+        assert_eq!(copied_note.sort_field.as_deref(), Some(""));
         assert_eq!(copied_note.checksum, Some(field_checksum("")));
+        // Note type, field and template names are still sent.
+        let copied_nt = copy.get_notetype(nt.id)?.unwrap();
+        assert_eq!(copied_nt.name, nt.name);
+        let names = |nt: &Notetype| nt.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&copied_nt), names(&nt));
+        assert_eq!(copied_nt.templates[0].name, nt.templates[0].name);
+        assert_eq!(copied_nt.templates[0].config.q_format, "");
+        assert_eq!(copied_nt.templates[0].config.a_format, "");
+        assert!(copied_nt.config.css.is_empty());
+        assert!(copied_nt.config.latex_pre.is_empty());
         assert_eq!(copy.storage.all_cards_of_note(note.id)?, [card]);
         assert_eq!(
             copy.storage.get_all_revlog_entries_in_card_order()?,
             [review]
         );
+        // The user's collection is unchanged.
         assert_eq!(source.storage.get_note(note.id)?.unwrap(), note);
         assert_eq!(source.get_notetype(nt.id)?.unwrap().templates, nt.templates);
         Ok(())
@@ -400,48 +379,28 @@ mod tests {
         card.custom_data = r#"{"x":"private-custom-8672"}"#.into();
         source.storage.update_card(&card)?;
 
-        let dir = tempfile::tempdir()?;
-        let package = dir.path().join("campaign.colpkg");
-        source.write_campaign_package(ExportCampaignPackageRequest {
-            out_path: package.to_str().unwrap().into(),
-            collection_id: "test-donor".into(),
-            home_deck_ids: vec![card.original_or_current_deck_id().0],
-            selections: vec![CampaignNotetypeSelection {
-                notetype_id: nt.id.0,
-                fields: nt
-                    .fields
-                    .iter()
-                    .map(|f| sharing_key(f.config.id, &f.name))
-                    .collect(),
-                templates: vec![],
-            }],
-        })?;
-        let mut archive = ZipArchive::new(File::open(package)?)?;
-        let bytes = zstd::decode_all(archive.by_name("collection.anki21b")?)?;
-        for marker in [
-            "private-description-8672",
-            "private-notetype-8672",
-            "private-fieldname-8672",
-            "private-template-8672",
-            "private-preset-8672",
-            "private-paramsearch-8672",
-            "private-evalsearch-8672",
-            "private-parent-8672",
-            "private-child-8672",
-            "private-deckdesc-8672",
-            "private-filtered-8672",
-            "private-search-8672",
-            "private-tag-8672",
-            "private-custom-8672",
-        ] {
-            assert!(
-                !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
-                "{marker}"
-            );
-        }
-        let db = dir.path().join("copy.anki2");
-        std::fs::write(&db, bytes)?;
-        let mut copy = CollectionBuilder::new(db).build()?;
+        let (_dir, bytes, mut copy) =
+            export_selection(&mut source, card.original_or_current_deck_id(), &[nt.id])?;
+
+        assert_no_markers(
+            &bytes,
+            &[
+                "private-description-8672",
+                "private-notetype-8672",
+                "private-fieldname-8672",
+                "private-template-8672",
+                "private-preset-8672",
+                "private-paramsearch-8672",
+                "private-evalsearch-8672",
+                "private-parent-8672",
+                "private-child-8672",
+                "private-deckdesc-8672",
+                "private-filtered-8672",
+                "private-search-8672",
+                "private-tag-8672",
+                "private-custom-8672",
+            ],
+        );
 
         let copied_child = copy.storage.get_deck(child.id)?.unwrap();
         assert_eq!(
@@ -481,10 +440,7 @@ mod tests {
         assert_eq!(copied_nt.fields[1].name, nt.fields[1].name);
         let copied_note = copy.storage.get_note(note.id)?.unwrap();
         assert!(copied_note.tags.is_empty());
-        assert_eq!(copied_note.fields(), note.fields());
-        let stored = source.storage.get_note(note.id)?.unwrap();
-        assert_eq!(copied_note.sort_field, stored.sort_field);
-        assert_eq!(copied_note.checksum, stored.checksum);
+        assert_eq!(copied_note.fields(), &["", ""]);
         card.custom_data.clear();
         assert_eq!(copy.storage.all_cards_of_note(note.id)?, [card]);
         assert_eq!(source.storage.get_note(note.id)?.unwrap(), note);
@@ -492,127 +448,39 @@ mod tests {
     }
 
     #[test]
-    fn campaign_replaces_guid_and_recomputes_stale_sort_field_and_checksum() -> Result<()> {
-        let mut source = Collection::new();
-        let mut nt = source.basic_notetype();
-        nt.config.sort_field_idx = 1;
-        source.update_notetype(&mut nt, false)?;
-        let note = NoteAdder::new(&nt)
-            .fields(&["<b>front</b>", "back"])
-            .add(&mut source);
-        // A CSV import can supply any GUID, and an add-on writing the table
-        // directly can leave a stale sort field, even for shared fields.
-        let mut stored = source.storage.get_note(note.id)?.unwrap();
-        stored.guid = "private-guid-8672".into();
-        stored.sort_field = Some("private-stale-sort-8672".into());
-        stored.checksum = Some(8672);
-        source.storage.update_note(&stored)?;
-        let card = source.storage.all_cards_of_note(note.id)?.remove(0);
-
-        let dir = tempfile::tempdir()?;
-        let package = dir.path().join("campaign.colpkg");
-        source.write_campaign_package(ExportCampaignPackageRequest {
-            out_path: package.to_str().unwrap().into(),
-            collection_id: "test-donor".into(),
-            home_deck_ids: vec![card.original_or_current_deck_id().0],
-            selections: vec![CampaignNotetypeSelection {
-                notetype_id: nt.id.0,
-                fields: nt
-                    .fields
-                    .iter()
-                    .map(|f| sharing_key(f.config.id, &f.name))
-                    .collect(),
-                templates: vec![],
-            }],
-        })?;
-        let mut archive = ZipArchive::new(File::open(package)?)?;
-        let bytes = zstd::decode_all(archive.by_name("collection.anki21b")?)?;
-        for marker in ["private-guid-8672", "private-stale-sort-8672"] {
-            assert!(
-                !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
-                "{marker}"
-            );
-        }
-        let db = dir.path().join("copy.anki2");
-        std::fs::write(&db, bytes)?;
-        let copy = CollectionBuilder::new(db).build()?;
-        let copied_note = copy.storage.get_note(note.id)?.unwrap();
-        assert_eq!(copied_note.guid, note.id.0.to_string());
-        assert_eq!(copied_note.fields(), note.fields());
-        assert_eq!(copied_note.sort_field.as_deref(), Some("back"));
-        assert_eq!(copied_note.checksum, Some(field_checksum("front")));
-        Ok(())
-    }
-
-    /// Export `selections` from `deck`, returning the raw database bytes and a
-    /// collection opened on a copy of them.
-    fn export_selection(
-        source: &mut Collection,
-        deck: DeckId,
-        selections: Vec<CampaignNotetypeSelection>,
-    ) -> Result<(tempfile::TempDir, Vec<u8>, Collection)> {
-        let dir = tempfile::tempdir()?;
-        let package = dir.path().join("campaign.colpkg");
-        source.write_campaign_package(ExportCampaignPackageRequest {
-            out_path: package.to_str().unwrap().into(),
-            collection_id: "test-donor".into(),
-            home_deck_ids: vec![deck.0],
-            selections,
-        })?;
-        let mut archive = ZipArchive::new(File::open(package)?)?;
-        let bytes = zstd::decode_all(archive.by_name("collection.anki21b")?)?;
-        let db = dir.path().join("copy.anki2");
-        std::fs::write(&db, &bytes)?;
-        let copy = CollectionBuilder::new(db).build()?;
-        Ok((dir, bytes, copy))
-    }
-
-    fn assert_no_markers(bytes: &[u8], markers: &[&str]) {
-        for marker in markers {
-            assert!(
-                !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
-                "{marker}"
-            );
-        }
-    }
-
-    #[test]
-    fn campaign_clears_stale_sort_field_and_checksum_of_excluded_empty_fields() -> Result<()> {
+    fn campaign_replaces_guid_and_ignores_stale_sort_field_and_checksum() -> Result<()> {
         let mut source = Collection::new();
         let nt = source.basic_notetype();
-        assert_eq!(nt.config.sort_field_idx, 0);
         let note = NoteAdder::new(&nt)
-            .fields(&["front", "shared back"])
+            .fields(&["front", "back"])
             .add(&mut source);
-        // The excluded sort field is already empty, but the cached sort field
-        // and checksum still hold older text.
+        // A CSV import can supply any GUID, and an add-on writing the table
+        // directly can leave a stale sort field and checksum.
         source.storage.db.execute(
-            "update notes set flds = ?, sfld = ?, csum = ? where id = ?",
-            rusqlite::params!["\x1fshared back", "private-stale-sort-8672", 12345, note.id],
+            "update notes set guid = ?, sfld = ?, csum = ? where id = ?",
+            rusqlite::params![
+                "private-guid-8672",
+                "private-stale-sort-8672",
+                8672,
+                note.id
+            ],
         )?;
         let card = source.storage.all_cards_of_note(note.id)?.remove(0);
-        let back = &nt.fields[1];
 
-        let (_dir, bytes, copy) = export_selection(
-            &mut source,
-            card.original_or_current_deck_id(),
-            vec![CampaignNotetypeSelection {
-                notetype_id: nt.id.0,
-                fields: vec![sharing_key(back.config.id, &back.name)],
-                templates: vec![],
-            }],
-        )?;
+        let (_dir, bytes, copy) =
+            export_selection(&mut source, card.original_or_current_deck_id(), &[nt.id])?;
 
-        assert_no_markers(&bytes, &["private-stale-sort-8672"]);
+        assert_no_markers(&bytes, &["private-guid-8672", "private-stale-sort-8672"]);
         let copied_note = copy.storage.get_note(note.id)?.unwrap();
-        assert_eq!(copied_note.fields(), &["", "shared back"]);
+        assert_eq!(copied_note.guid, note.id.0.to_string());
+        assert_eq!(copied_note.fields(), &["", ""]);
         assert_eq!(copied_note.sort_field.as_deref(), Some(""));
         assert_eq!(copied_note.checksum, Some(field_checksum("")));
         Ok(())
     }
 
     #[test]
-    fn campaign_clears_addon_data_of_shared_fields_and_templates() -> Result<()> {
+    fn campaign_clears_addon_data_of_fields_and_templates() -> Result<()> {
         let mut source = Collection::new();
         let mut nt = source.basic_notetype();
         nt.fields[1].config.other = br#"{"addon":"private-fieldother-8672"}"#.to_vec();
@@ -629,36 +497,12 @@ mod tests {
             .add(&mut source);
         let card = source.storage.all_cards_of_note(note.id)?.remove(0);
 
-        let (_dir, bytes, mut copy) = export_selection(
-            &mut source,
-            card.original_or_current_deck_id(),
-            vec![CampaignNotetypeSelection {
-                notetype_id: nt.id.0,
-                fields: nt
-                    .fields
-                    .iter()
-                    .map(|f| sharing_key(f.config.id, &f.name))
-                    .collect(),
-                templates: nt
-                    .templates
-                    .iter()
-                    .map(|t| sharing_key(t.config.id, &t.name))
-                    .collect(),
-            }],
-        )?;
+        let (_dir, bytes, _copy) =
+            export_selection(&mut source, card.original_or_current_deck_id(), &[nt.id])?;
 
         assert_no_markers(
             &bytes,
             &["private-fieldother-8672", "private-tmplother-8672"],
-        );
-        let copied_nt = copy.get_notetype(nt.id)?.unwrap();
-        assert_eq!(
-            copied_nt.templates[0].config.q_format,
-            nt.templates[0].config.q_format
-        );
-        assert_eq!(
-            copy.storage.get_note(note.id)?.unwrap().fields(),
-            note.fields()
         );
         Ok(())
     }
@@ -679,15 +523,8 @@ mod tests {
             ],
         )?;
 
-        let (_dir, bytes, copy) = export_selection(
-            &mut source,
-            card.original_or_current_deck_id(),
-            vec![CampaignNotetypeSelection {
-                notetype_id: nt.id.0,
-                fields: vec![],
-                templates: vec![],
-            }],
-        )?;
+        let (_dir, bytes, copy) =
+            export_selection(&mut source, card.original_or_current_deck_id(), &[nt.id])?;
 
         assert_no_markers(
             &bytes,

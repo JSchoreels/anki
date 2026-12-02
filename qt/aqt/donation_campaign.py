@@ -47,7 +47,7 @@ AUTO_UPLOAD = "donationCampaignAutomaticUpload"
 PUBLIC_SHARING = "donationCampaignPublicSharing"
 # Sent with every upload to record which consent wording the donor saw. Bump it
 # whenever the public-sharing checkbox label or its help text changes.
-CONSENT_TEXT_VERSION = "dx-consent-v1"
+CONSENT_TEXT_VERSION = "dx-consent-v2"
 COLLECTION_ID = "donationCampaignCollectionId"
 RELAY_CONSENT = "donationCampaignLargeUploadConsent"
 REMINDER = "donationCampaignReminder"
