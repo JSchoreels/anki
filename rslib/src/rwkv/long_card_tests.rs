@@ -9,12 +9,12 @@
 //! failed; the compact layouts clamp their float16 scales and stay finite.
 //!
 //! Synthetic single-card histories only (no collection or dataset rows).
-//! The quick test runs by default; the full one (20,000 answers, all six
-//! release models, both compact policies, the per-answer and the bulk path,
-//! and the float32 reference for the drift) is ignored and run in release:
+//! The default test crosses the first rank switch on each model. The full
+//! regression runs 20,000 answers through the per-answer and bulk paths on
+//! every release model and compares drift with the float32 reference:
 //!
 //! ```text
-//! cargo test --release -p anki --lib rwkv_long_card_full -- --ignored --nocapture
+//! just test-rwkv-regressions
 //! ```
 //!
 //! Optional environment: `RWKV_LONG_CARD_ANSWERS` (default 20,000),
@@ -505,15 +505,10 @@ fn format_drift(value: Option<f64>) -> String {
 
 #[test]
 fn rwkv_long_card_quick_compact_states_stay_finite() {
-    // A few hundred answers in debug: both compact policies, every size, the
-    // per-answer and the bulk path; the 1-day Good pattern grows fastest.
+    // Cross the default low-rank switch at answer 16 on both replay paths.
+    let answers = 18;
+    let reviews = inputs("good1d", answers);
     for (name, kind, file) in models() {
-        let answers = if matches!(kind, ModelKind::Legacy | ModelKind::Sm99) {
-            60
-        } else {
-            300
-        };
-        let reviews = inputs("good1d", answers);
         for precision in [
             StatePrecision::CompactCardsInt8,
             StatePrecision::CompactCardsInt4,

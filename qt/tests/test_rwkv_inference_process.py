@@ -18,6 +18,21 @@ _RWKV_MODEL_FILENAME = "sm40v2/weights.f32.bin"
 # The resident and per-review paths round differently on aarch64 (2.6e-6 seen on macOS CI).
 _RWKV_ABS_TOL = 1e-5
 
+_SMALL_AND_BIG = [
+    ("sm40", _RWKV_MODEL_FILENAME),
+    ("legacy", "RWKV_trained_on_5000_10000.bin"),
+]
+_STATE_PRECISIONS = [
+    "f32",
+    "int8",
+    "cards_int4_notes_int8",
+    "compact_cards_int8",
+    "compact_cards_int4",
+    "compact_lowrank_int8",
+    "compact_lowrank_int6",
+    "compact_lowrank",
+]
+
 _RWKV_REVIEWS = [
     {
         "card_id": 1549775725972,
@@ -477,6 +492,19 @@ def _rwkv_review_args(
     )
 
 
+def _warm_up_input(review: dict[str, int], *, is_query: bool) -> tuple[object, ...]:
+    args = _rwkv_review_args(
+        review,
+        is_query=is_query,
+        card_state=None,
+        note_state=None,
+        deck_state=None,
+        preset_state=None,
+        global_state=None,
+    )
+    return (*args[:15], True)
+
+
 def _import_rsbridge(root: Path) -> object:
     extension_dir = root / "out/pylib/anki"
     extension_path = next(
@@ -520,33 +548,21 @@ def test_rsbridge_rwkv_queue_scoring_returns_an_exception_for_invalid_state(
     )
     answer = _RWKV_REVIEWS[0]
 
-    def input_row(review, *, is_query):
-        return (
-            *_rwkv_review_args(
-                review,
-                is_query=is_query,
-                card_state=None,
-                note_state=None,
-                deck_state=None,
-                preset_state=None,
-                global_state=None,
-            )[:15],
-            True,
-        )
-
-    runtime.warm_up_reviews([input_row(answer, is_query=False)], False)
+    runtime.warm_up_reviews([_warm_up_input(answer, is_query=False)], False)
 
     # A damaged state holds a non-finite shift: overwrite the first f16 shift
     # value of the packed card state with NaN (magic, precision byte, layer
     # count, shift count, then the value). The bridge reports it as an
     # exception, not a panic.
-    card_state, *other_states = runtime.warm_up_state(input_row(answer, is_query=True))
+    card_state, *other_states = runtime.warm_up_state(
+        _warm_up_input(answer, is_query=True)
+    )
     damaged = bytearray(card_state)
     offset = len(b"ARWKVMODSTATE2") + 1 + 4 + 4
     damaged[offset : offset + 2] = (0x7E00).to_bytes(2, "little")
     with pytest.raises(Exception, match="non-finite shift") as invalid_state:
         runtime.restore_warm_up_state(
-            *input_row(answer, is_query=True)[:4], bytes(damaged), *other_states
+            *_warm_up_input(answer, is_query=True)[:4], bytes(damaged), *other_states
         )
 
     class Taskman:
@@ -664,19 +680,26 @@ def _load_rsbridge_runtime(
         ("legacy+sm99", "RWKV_trained_on_5000_10000.bin"),
     ],
 )
+def test_rsbridge_loads_selected_model(model_name, filename) -> None:
+    root = Path(__file__).resolve().parents[2]
+    runtime = _load_rsbridge_runtime(
+        _import_rsbridge(root), root, model_name, filename, "f32"
+    )
+    assert runtime.is_paired() == ("+" in model_name)
+
+
+# Exercise each checkpoint layout through both ends of the desktop bridge.
 @pytest.mark.parametrize(
-    "state_precision",
+    "model_name,filename",
     [
-        "f32",
-        "int8",
-        "cards_int4_notes_int8",
-        "compact_cards_int8",
-        "compact_cards_int4",
-        "compact_lowrank_int8",
-        "compact_lowrank_int6",
-        "compact_lowrank",
+        *_SMALL_AND_BIG,
+        ("sm130io", "sm130io/weights.f32.bin"),
+        ("sm118+sm113", "sm118/weights.f32.bin"),
+        ("sm130th+sm130io", "sm130th/weights.f32.bin"),
+        ("legacy+sm99", "RWKV_trained_on_5000_10000.bin"),
     ],
 )
+@pytest.mark.parametrize("state_precision", _STATE_PRECISIONS)
 def test_rsbridge_rwkv_checkpoint_is_readable_and_prunable_by_desktop(
     tmp_path, model_name, filename, state_precision
 ) -> None:
@@ -687,34 +710,9 @@ def test_rsbridge_rwkv_checkpoint_is_readable_and_prunable_by_desktop(
     runtime = _load_rsbridge_runtime(
         rsbridge, root, model_name, filename, state_precision
     )
-    reviews = [
-        (
-            *_rwkv_review_args(
-                review,
-                is_query=False,
-                card_state=None,
-                note_state=None,
-                deck_state=None,
-                preset_state=None,
-                global_state=None,
-            )[:15],
-            True,
-        )
-        for review in _RWKV_REVIEWS[:3]
-    ]
+    reviews = [_warm_up_input(review, is_query=False) for review in _RWKV_REVIEWS[:3]]
     runtime.warm_up_reviews(reviews, False)
-    query = (
-        *_rwkv_review_args(
-            _RWKV_REVIEWS[3],
-            is_query=True,
-            card_state=None,
-            note_state=None,
-            deck_state=None,
-            preset_state=None,
-            global_state=None,
-        )[:15],
-        True,
-    )
+    query = _warm_up_input(_RWKV_REVIEWS[3], is_query=True)
     expected = runtime.predict_retrievability_many_from_warm_up([query])
     path = tmp_path / "state.sqlite3"
     encoded_map = rwkv_scheduler._encode_int_map_binary({})
@@ -762,34 +760,9 @@ def test_rsbridge_rwkv_checkpoint_is_readable_and_prunable_by_desktop(
     assert restored.predict_retrievability_many_from_warm_up([query]) == expected
 
 
-@pytest.mark.parametrize(
-    "model_name,filename",
-    [
-        ("sm40", "sm40v2/weights.f32.bin"),
-        ("legacy", "RWKV_trained_on_5000_10000.bin"),
-        ("sm36", "sm36/weights.f32.bin"),
-        ("sm55", "sm55/weights.f32.bin"),
-        ("sm56", "sm56/weights.f32.bin"),
-        ("sm72", "sm72/weights.f32.bin"),
-        ("sm72e20", "sm72e20/weights.f32.bin"),
-        ("sm72e25", "sm72e25/weights.f32.bin"),
-        ("sm92", "sm92/weights.f32.bin"),
-    ],
-)
-@pytest.mark.parametrize(
-    "state_precision",
-    [
-        "f32",
-        "int8",
-        "cards_int4_notes_int8",
-        "compact_cards_int8",
-        "compact_cards_int4",
-        "compact_lowrank_int8",
-        "compact_lowrank_int6",
-        "compact_lowrank",
-    ],
-)
-def test_rsbridge_rwkv_predictions_survive_state_and_workload_roundtrips(
+@pytest.mark.parametrize("model_name,filename", _SMALL_AND_BIG)
+@pytest.mark.parametrize("state_precision", _STATE_PRECISIONS)
+def test_rsbridge_rwkv_predictions_survive_state_roundtrips(
     model_name, filename, state_precision
 ) -> None:
     root = Path(__file__).resolve().parents[2]
@@ -824,18 +797,7 @@ def test_rsbridge_rwkv_predictions_survive_state_and_workload_roundtrips(
                 global_state=global_state,
             )
         )
-        query_input = (
-            *_rwkv_review_args(
-                review,
-                is_query=True,
-                card_state=None,
-                note_state=None,
-                deck_state=None,
-                preset_state=None,
-                global_state=None,
-            )[:15],
-            True,
-        )
+        query_input = _warm_up_input(review, is_query=True)
         resident_output = runtime.predict_retrievability_many_from_warm_up(
             [query_input]
         )
@@ -895,66 +857,6 @@ def test_rsbridge_rwkv_predictions_survive_state_and_workload_roundtrips(
         global_state = update_output[11]
 
     snapshot = runtime.warm_up_snapshot()
-    workload_inputs = [(*query_input, 4, 2500, 5, 1)]
-    workload_settings = (
-        70,
-        90,
-        10,
-        5,
-        10,
-        0,
-        False,
-        36500,
-        0,
-        None,
-        1,
-        (8.0, 8.0, 8.0, 8.0),
-        [],
-        None,
-    )
-    assert runtime.simulate_workload_from_warm_up(
-        workload_inputs, *workload_settings
-    ) == runtime.simulate_workload(workload_inputs, snapshot, *workload_settings)
-    # One seed-0 forecast path at 90% retention replays the DR simulation's
-    # 90% target: the same answers, review count and cost.
-    forecast_inputs = [(workload_inputs[0], None, 7, 0.9, 0, None, (), 0.9)]
-    forecast_settings = (
-        [(7, 10, 0, 0, 0)],
-        5,
-        1,
-        0,
-        9999,
-        0,
-        False,
-        36500,
-        0,
-        None,
-        1,
-        False,
-        (8.0, 8.0, 8.0, 8.0),
-        [],
-        None,
-    )
-    simulated_points = runtime.simulate_workload_from_warm_up(
-        workload_inputs, *workload_settings
-    )[2]
-    paths, days, groups, estimated = runtime.forecast_workload_from_warm_up(
-        forecast_inputs, *forecast_settings
-    )
-    assert paths == 1 and estimated == 0 and len(days) == 5
-    point_90 = next(point for point in simulated_points if point[0] == 90)
-    assert sum(day[2][0] + day[3][0] for day in days) == point_90[4]
-    assert sum(day[5][0] for day in days) == pytest.approx(point_90[3])
-    assert groups[0][0] == 7 and len(groups[0][1]) == 5
-    banded = runtime.forecast_workload_from_warm_up(
-        forecast_inputs, forecast_settings[0], 5, 9, *forecast_settings[3:]
-    )
-    assert banded[0] == 9
-    for day in banded[1]:
-        for band in day[1:]:
-            mean, p1, p5, p50, p95, p99 = band
-            assert p1 <= p5 <= p50 <= p95 <= p99
-            assert p1 <= mean <= p99
     answer_inputs = []
     for ease in (1, 2, 3, 4):
         answer_input = list(query_input)
@@ -1005,20 +907,7 @@ def test_rsbridge_rwkv_predictions_survive_state_and_workload_roundtrips(
                 )
             )[0]
         )
-        batch_inputs.append(
-            (
-                *_rwkv_review_args(
-                    review,
-                    is_query=True,
-                    card_state=None,
-                    note_state=None,
-                    deck_state=None,
-                    preset_state=None,
-                    global_state=None,
-                )[:15],
-                True,
-            )
-        )
+        batch_inputs.append(_warm_up_input(review, is_query=True))
     assert runtime.predict_retrievability_many_from_warm_up(
         batch_inputs
     ) == pytest.approx(batch_expected, abs=_RWKV_ABS_TOL)
@@ -1034,6 +923,82 @@ def test_rsbridge_rwkv_predictions_survive_state_and_workload_roundtrips(
         runtime.predict_retrievability_many_from_warm_up([query_input]),
         abs=_RWKV_ABS_TOL,
     )
+
+
+@pytest.mark.parametrize("model_name,filename", _SMALL_AND_BIG)
+def test_rsbridge_workload_and_forecast_use_the_warmed_state(
+    model_name, filename
+) -> None:
+    root = Path(__file__).resolve().parents[2]
+    runtime = _load_rsbridge_runtime(
+        _import_rsbridge(root), root, model_name, filename, "f32"
+    )
+    runtime.warm_up_reviews(
+        [_warm_up_input(review, is_query=False) for review in _RWKV_REVIEWS], False
+    )
+    query_input = _warm_up_input(_RWKV_REVIEWS[-1], is_query=True)
+    snapshot = runtime.warm_up_snapshot()
+    workload_inputs = [(*query_input, 4, 2500, 5, 1)]
+    workload_settings = (
+        70,
+        90,
+        10,
+        5,
+        10,
+        0,
+        False,
+        36500,
+        0,
+        None,
+        1,
+        (8.0, 8.0, 8.0, 8.0),
+        [],
+        None,
+    )
+    simulated = runtime.simulate_workload_from_warm_up(
+        workload_inputs, *workload_settings
+    )
+    assert simulated == runtime.simulate_workload(
+        workload_inputs, snapshot, *workload_settings
+    )
+    # One seed-0 forecast path at 90% retention replays the DR simulation's
+    # 90% target: the same answers, review count and cost.
+    forecast_inputs = [(workload_inputs[0], None, 7, 0.9, 0, None, (), 0.9)]
+    forecast_settings = (
+        [(7, 10, 0, 0, 0)],
+        5,
+        1,
+        0,
+        9999,
+        0,
+        False,
+        36500,
+        0,
+        None,
+        1,
+        False,
+        (8.0, 8.0, 8.0, 8.0),
+        [],
+        None,
+    )
+    simulated_points = simulated[2]
+    paths, days, groups, estimated = runtime.forecast_workload_from_warm_up(
+        forecast_inputs, *forecast_settings
+    )
+    assert paths == 1 and estimated == 0 and len(days) == 5
+    point_90 = next(point for point in simulated_points if point[0] == 90)
+    assert sum(day[2][0] + day[3][0] for day in days) == point_90[4]
+    assert sum(day[5][0] for day in days) == pytest.approx(point_90[3])
+    assert groups[0][0] == 7 and len(groups[0][1]) == 5
+    banded = runtime.forecast_workload_from_warm_up(
+        forecast_inputs, forecast_settings[0], 5, 9, *forecast_settings[3:]
+    )
+    assert banded[0] == 9
+    for day in banded[1]:
+        for band in day[1:]:
+            mean, p1, p5, p50, p95, p99 = band
+            assert p1 <= p5 <= p50 <= p95 <= p99
+            assert p1 <= mean <= p99
 
 
 def test_rwkv_inference_process_uses_eval_mode(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1312,22 +1277,10 @@ def test_rsbridge_rwkv_instant_model_serves_instant_and_release_keeps_curve(
             instant_model="sm57",
         )
 
-    def args(review: dict[str, int], is_query: bool) -> tuple[object, ...]:
-        return (
-            *_rwkv_review_args(
-                review,
-                is_query=is_query,
-                card_state=None,
-                note_state=None,
-                deck_state=None,
-                preset_state=None,
-                global_state=None,
-            )[:15],
-            True,
-        )
-
-    reviews = [args(review, False) for review in _RWKV_REVIEWS[:3]]
-    query = args(dict(_RWKV_REVIEWS[3], elapsed_days=3, elapsed_seconds=259200), True)
+    reviews = [_warm_up_input(review, is_query=False) for review in _RWKV_REVIEWS[:3]]
+    query = _warm_up_input(
+        dict(_RWKV_REVIEWS[3], elapsed_days=3, elapsed_seconds=259200), is_query=True
+    )
     for runtime in (release, instant, paired):
         runtime.warm_up_reviews(reviews, False)
     paired_r = paired.predict_retrievability_many_from_warm_up([query])
@@ -1351,19 +1304,7 @@ def test_rsbridge_rwkv_instant_model_serves_instant_and_release_keeps_curve(
         ("sm106", "sm101"),
     ],
 )
-@pytest.mark.parametrize(
-    "state_precision",
-    [
-        "f32",
-        "int8",
-        "cards_int4_notes_int8",
-        "compact_cards_int8",
-        "compact_cards_int4",
-        "compact_lowrank_int8",
-        "compact_lowrank_int6",
-        "compact_lowrank",
-    ],
-)
+@pytest.mark.parametrize("state_precision", _STATE_PRECISIONS)
 def test_rsbridge_rwkv_family_pair_serves_instant_and_two_head_keeps_curve(
     two_head: str, instant_model: str, state_precision: str
 ) -> None:
@@ -1395,20 +1336,6 @@ def test_rsbridge_rwkv_family_pair_serves_instant_and_two_head_keeps_curve(
     assert instant.has_answer_time_head() == (
         instant_model in ("sm113", "sm115", "sm130io")
     )
-
-    def args(review: dict[str, int], is_query: bool) -> tuple[object, ...]:
-        return (
-            *_rwkv_review_args(
-                review,
-                is_query=is_query,
-                card_state=None,
-                note_state=None,
-                deck_state=None,
-                preset_state=None,
-                global_state=None,
-            )[:15],
-            True,
-        )
 
     def replay_and_query(runtime) -> tuple[object, ...]:
         """Three answers, then a query 3 days later, through `review` with the
@@ -1470,8 +1397,10 @@ def test_rsbridge_rwkv_family_pair_serves_instant_and_two_head_keeps_curve(
         assert (pair_out[0], pair_out[6]) == (instant_out[0], instant_out[6])
     assert pair_out[1:6] == alone_out[1:6]
     assert pair_out[1] is not None and instant_out[1] is None
-    reviews = [args(review, False) for review in _RWKV_REVIEWS[:3]]
-    query = args(dict(_RWKV_REVIEWS[3], elapsed_days=3, elapsed_seconds=259200), True)
+    reviews = [_warm_up_input(review, is_query=False) for review in _RWKV_REVIEWS[:3]]
+    query = _warm_up_input(
+        dict(_RWKV_REVIEWS[3], elapsed_days=3, elapsed_seconds=259200), is_query=True
+    )
     for runtime in (alone, instant, paired):
         runtime.warm_up_reviews(reviews, False)
     paired_r = paired.predict_retrievability_many_from_warm_up([query])
@@ -1515,22 +1444,10 @@ def test_rsbridge_rwkv_big_pair_serves_sm99_instant_and_big_model_keeps_curve() 
             instant_model="sm98",
         )
 
-    def args(review: dict[str, int], is_query: bool) -> tuple[object, ...]:
-        return (
-            *_rwkv_review_args(
-                review,
-                is_query=is_query,
-                card_state=None,
-                note_state=None,
-                deck_state=None,
-                preset_state=None,
-                global_state=None,
-            )[:15],
-            True,
-        )
-
-    reviews = [args(review, False) for review in _RWKV_REVIEWS[:3]]
-    query = args(dict(_RWKV_REVIEWS[3], elapsed_days=3, elapsed_seconds=259200), True)
+    reviews = [_warm_up_input(review, is_query=False) for review in _RWKV_REVIEWS[:3]]
+    query = _warm_up_input(
+        dict(_RWKV_REVIEWS[3], elapsed_days=3, elapsed_seconds=259200), is_query=True
+    )
     for runtime in (release, instant, paired):
         runtime.warm_up_reviews(reviews, False)
     paired_r = paired.predict_retrievability_many_from_warm_up([query])

@@ -87,9 +87,10 @@ Per card + note with the default pair (two models): Big 46,354 B (was 39,146), S
 `rslib/src/rwkv/long_card_tests.rs`: one synthetic card answered 20,000 times, every stored module state fed back as
 the app does (`RwkvRuntime::review`), and the bulk warm-up in calls of 250 answers; all six release models; patterns
 `mixed` (15% Again, 10% Hard, 65% Good, 10% Easy, 40-Again streaks every 250 answers, mostly 1-3-day intervals),
-`again1d` and `good1d`; the float32-state run of the same model as the reference. `rwkv_long_card_full` (ignored,
-release, about 100 s with 8 threads) asserts no error, no panic and no non-finite output or stored value for both
-compact policies; the quick `rwkv_long_card_quick_compact_states_stay_finite` runs by default.
+`again1d` and `good1d`, with the float32-state run of the same model as the reference. The measurements below cover
+the six models and two compact policies available at the time. The current `just test-rwkv-regressions` includes
+all ten release models and four compact policies in the 20,000-answer check. The default suite replays 18 answers
+on each path to cross the first low-rank switch at answer 16.
 
 Result: **both compact policies answer all 20,000 answers on every model and pattern, on both paths, with every
 output and stored value finite.** The previous default fails exactly where the SM133 check found it, now with an
@@ -126,7 +127,8 @@ error instead of a panic on the bulk path.
   `compact_cards_int8` and `compact_cards_int4` state. One correction: the scorer also rounds the shift input of a
   stream's first row, which is that row's own input and not a stored vector; the fork does not, so the script rounds
   only rows that read an earlier row. Fixture: `testdata/compact-state-big-vectors.json.gz` (first 500 rows per user);
-  `rwkv_legacy_compact_state_matches_the_scorer`; `ANKI_RWKV_COMPACT_BIG_VECTORS` points it at the full vectors.
+  `just test-rwkv-regressions` runs `rwkv_legacy_compact_state_matches_the_scorer` on this fixture.
+  Set `ANKI_RWKV_COMPACT_BIG_VECTORS` to run it against the full vectors.
   A rounded state is chaotic: a one-ulp float difference (summation order) flips an occasional code and the flip
   carries forward, so a strict per-output bound does not hold over long histories even for the plain `int8` format.
   The gate is measured against that floor instead: the same Rust model on inputs moved by one ulp. Results (mean
@@ -183,7 +185,7 @@ Run on Windows with the system Rust 1.99 toolchain (the fork pins 1.97.1), debug
 - `cargo clippy -p anki --lib --tests` with and without default features: no warnings.
 - `cargo test --release -p anki --lib rwkv_long_card_full -- --ignored --nocapture` with
   `RWKV_LONG_CARD_PLAIN=1 RWKV_LONG_CARD_THREADS=8`: passed in 100 s (108 runs).
-- `ANKI_RWKV_COMPACT_BIG_VECTORS=<full vectors> cargo test --release -p anki --lib rwkv_legacy_compact_state_matches_the_scorer`:
+- `ANKI_RWKV_COMPACT_BIG_VECTORS=<full vectors> cargo test --release -p anki --lib rwkv_legacy_compact_state_matches_the_scorer -- --ignored`:
   passed on all 6,309 rows.
 - Not run here: the Python suites (`qt/tests/test_rwkv_precision.py`, `test_rwkv_model.py`,
   `test_rwkv_inference_process.py`, `test_rwkv_scheduler.py`, `test_rwkv_srs_benchmark.py`), the TypeScript unit test

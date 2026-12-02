@@ -336,6 +336,7 @@ fn compact_outputs(heads: &ReviewHeads, elapsed: f32, sweep: &[f32]) -> Vec<f32>
 /// state) must agree with the scorer's within 5%: a missing or extra rounding
 /// step changes that effect.
 #[test]
+#[ignore = "full scorer regression: just test-rwkv-regressions"]
 fn rwkv_legacy_compact_state_matches_the_scorer() {
     let bytes = match std::env::var("ANKI_RWKV_COMPACT_BIG_VECTORS") {
         Ok(path) => fs::read(path).unwrap(),
@@ -370,6 +371,7 @@ fn rwkv_legacy_compact_state_matches_the_scorer() {
 /// and instant LogLoss (labelled query rows) within 3e-4 of the scorer's,
 /// and the mean signed difference within 1e-4.
 #[test]
+#[ignore = "full scorer regression: just test-rwkv-regressions"]
 fn rwkv_legacy_lowrank_state_matches_the_scorer() {
     let bytes = match std::env::var("ANKI_RWKV_LOWRANK_BIG_VECTORS") {
         Ok(path) => fs::read(path).unwrap(),

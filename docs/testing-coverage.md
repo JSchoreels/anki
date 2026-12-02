@@ -22,6 +22,7 @@ just test --coverage --html      # same + generate HTML reports under out/covera
 just test-rust                   # Rust only
 just test-rust --coverage
 just test-rust --coverage --html
+just test-rwkv-regressions       # optimized numerical regressions
 
 just test-py                     # Python (pylib + qt) only
 just test-py --coverage
@@ -33,6 +34,19 @@ just test-ts --coverage --html
 ```
 
 HTML reports are written under `out/coverage/` (gitignored).
+
+## RWKV numerical regressions
+
+The regular suite exercises both inference engines and all supported state
+precisions. It checks rank transitions, counter saturation, damaged states and
+seeded forecast bands with small fixtures. The Python bridge tests also load
+every supported model selection and roundtrip representative desktop checkpoints.
+
+`just test-rwkv-regressions` replays 20,000 reviews per model and pattern,
+compares compact predictions with the scorer fixtures, and checks every batched
+codec write in a 270-answer history. CI runs these tests in release mode on
+Linux x86-64 and Apple Silicon for engine, model, bridge or related build
+changes. Release-branch pushes and manual CI runs always include them.
 
 ## Coverage tools and thresholds
 

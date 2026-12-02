@@ -41,6 +41,8 @@ jobs:
 
   minilints:
     runs-on: ubuntu-24.04
+    outputs:
+      rwkv-changed: ${{ steps.rwkv-changes.outputs.any_modified }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v4
         with:
@@ -67,11 +69,57 @@ jobs:
             docs-site/**/*.svg
             docs-site/**/*.mp4
 
+      - name: Check for RWKV engine, model or test changes
+        id: rwkv-changes
+        if: github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/release/')
+        uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 #v47.0.6
+        with:
+          files: |
+            rslib/src/rwkv/**
+            qt/aqt/rwkv_inference/**
+            qt/tests/test_rwkv_inference_process.py
+            pylib/rsbridge/**
+            rslib/Cargo.toml
+            Cargo.toml
+            Cargo.lock
+            rust-toolchain.toml
+            .cargo/config.toml
+            justfile
+            .github/workflows/ci.yml
+
       - name: Run minilints
         if: steps.non-doc-changes.outputs.any_changed == 'true'
         run: cargo run -p minilints -- check /tmp/minilints.stamp
         env:
           CONTRIBUTORS_BYPASS_EMAILS: ${{ vars.CONTRIBUTORS_BYPASS_EMAILS }}
+
+  rwkv-regressions:
+    needs: minilints
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || startsWith(github.ref, 'refs/heads/release/')
+      || needs.minilints.outputs.rwkv-changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    name: RWKV numerical regressions (${{ matrix.runner }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v4
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 #v2.0.1
+        with:
+          cache-workspaces: ". -> out/rust"
+          build-warnings: allow
+
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 #v4
+
+      - name: Install n2
+        run: tools/install-n2
+
+      - name: Run numerical regressions
+        run: just test-rwkv-regressions
 
   # Lightweight formatting checks (no build outputs needed).
   # Uses individual tool installs instead of setup-anki to stay fast.

@@ -1951,6 +1951,23 @@ mod tests {
     /// inputs, past the 255-answer saturation.
     #[test]
     fn rwkv_state_lowrank_batched_codec_matches_one_write_at_a_time() {
+        // Include rank changes, each special input in synthetic_write(), the
+        // damaged block at 120, and consecutive writes through saturation.
+        let answers: Vec<_> = (1..=17)
+            .chain([
+                40, 50, 60, 70, 75, 80, 90, 120, 253, 254, 255, 256, 257, 258,
+            ])
+            .collect();
+        check_batched_codec(&answers);
+    }
+
+    #[test]
+    #[ignore = "full codec regression: just test-rwkv-regressions"]
+    fn rwkv_state_lowrank_batched_codec_full_history() {
+        check_batched_codec(&(1..=270).collect::<Vec<_>>());
+    }
+
+    fn check_batched_codec(answers: &[u32]) {
         type Write = (Vec<u8>, bool, Vec<f32>, Vec<f32>, Vec<u8>);
         fn previous(block: &[u8], unreadable: bool, factors: Factors) -> Previous<'_> {
             if unreadable && block.is_empty() {
@@ -1978,7 +1995,6 @@ mod tests {
             RankSchedule::uniform(3),
         ];
         let cards = 9_usize;
-        let answers = 270_u32;
         let mut writes = 0;
         for factors in [Factors::Int8, Factors::Int6] {
             for (index, &schedule) in schedules.iter().enumerate() {
@@ -1998,15 +2014,28 @@ mod tests {
                         .collect();
                     let mut blocks: Vec<Vec<u8>> = vec![Vec::new(); cards];
                     // Card c joins at step 3 c and leaves 2 c answers early.
-                    for step in 0..answers + 3 * cards as u32 {
+                    for step in 0..answers.len() + 3 * cards {
                         let mut batch: Vec<Write> = Vec::new();
                         let mut members = Vec::new();
                         for card in 0..cards {
-                            let first = 3 * card as u32;
-                            if step < first || step >= first + answers - 2 * card as u32 {
+                            let first = 3 * card;
+                            if step < first || step >= first + answers.len() - 2 * card {
                                 continue;
                             }
-                            let answer = step - first + 1;
+                            let index = step - first;
+                            let answer = answers[index];
+                            if index > 0 && answer > answers[index - 1] + 1 {
+                                // Keep factors from a real write. A card recovering from
+                                // damage must reach its next rank through real writes.
+                                let block = &mut blocks[card];
+                                let (count, rank) = header(block, factors).unwrap();
+                                let skipped =
+                                    u8::try_from(answer - answers[index - 1] - 1).unwrap();
+                                let count = count.saturating_add(skipped);
+                                if schedule.rank(count) == rank {
+                                    block[0] = count;
+                                }
+                            }
                             let (mut next, v) =
                                 synthetic_write(&matrices[card], &mut seeds[card], answer);
                             // Card 1's first write: the dense matrix itself.
@@ -2037,6 +2066,13 @@ mod tests {
                             let mut decoded = vec![1.0_f32; size];
                             decode_block(&many.4, factors, &mut decoded).unwrap();
                             assert_eq!(bits(&decoded), bits(&many.2));
+                            if card == 0 {
+                                let count = answers[step].min(u32::from(u8::MAX)) as u8;
+                                assert_eq!(
+                                    header(&many.4, factors).unwrap(),
+                                    (count, schedule.rank(count))
+                                );
+                            }
                             blocks[card] = many.4;
                             matrices[card] = many.2;
                             writes += 1;

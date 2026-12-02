@@ -81,6 +81,13 @@ coverage html='':
 test-rust coverage='' html='':
     just {{ if coverage == "--coverage" { "_coverage-rust " + html } else { "_test-rust" } }}
 
+# Run the optimized RWKV long-history, scorer and batched-codec regressions.
+test-rwkv-regressions:
+    {{ ninja }} protoc_binary ftl:repo
+    cargo test --locked --release --target-dir out/rust -p anki --lib -- --ignored \
+        rwkv_long_card_full rwkv_legacy_compact_state_matches_the_scorer \
+        rwkv_legacy_lowrank_state_matches_the_scorer rwkv_state_lowrank_batched_codec_full_history
+
 # Run Python tests (pylib + qt). Pass --coverage to enforce coverage, and --html to include HTML reports.
 [arg("coverage", long="coverage", value="--coverage")]
 [arg("html", long="html", value="--html")]

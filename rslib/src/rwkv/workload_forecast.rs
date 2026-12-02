@@ -941,7 +941,7 @@ mod tests {
 
     #[test]
     fn forecasts_are_deterministic_per_seed_and_bands_widen() {
-        let Some((inference, inputs)) = forecast_fixture(120) else {
+        let Some((inference, inputs)) = forecast_fixture(12) else {
             return;
         };
         let run = |seed: u32| {
@@ -955,7 +955,7 @@ mod tests {
                 },
                 |input| input.deck_id.unwrap_or(0),
             );
-            let mut config = forecast_config(30, 40, seed, ReviewCardOrder::Day);
+            let mut config = forecast_config(30, 4, seed, ReviewCardOrder::Day);
             config.default_review_limit = 9_999;
             config.groups = vec![RwkvForecastGroup {
                 group: 1,

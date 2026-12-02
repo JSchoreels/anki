@@ -1,6 +1,7 @@
 // Copyright: Anki Software, LLC and contributors
 // License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 
 use anki_proto::generic;
 use rayon::iter::IntoParallelIterator;
@@ -16,6 +17,8 @@ use crate::scheduler::fsrs::params::ignore_revlogs_before_date_to_ms;
 use crate::scheduler::fsrs::simulator::is_included_card;
 use crate::scheduler::fsrs::simulator::normalized_fsrs_parameters;
 use crate::scheduler::states::fuzz::StoredReviewFuzzConfig;
+
+const WORKLOAD_RETENTION_PERCENTAGES: RangeInclusive<u32> = 10..=99;
 
 impl crate::services::DeckConfigService for Collection {
     fn preview_study_session(
@@ -115,6 +118,16 @@ impl crate::services::DeckConfigService for Collection {
         &mut self,
         input: anki_proto::deck_config::GetRetentionWorkloadRequest,
     ) -> Result<anki_proto::deck_config::GetRetentionWorkloadResponse> {
+        self.retention_workload_for_range(&input, WORKLOAD_RETENTION_PERCENTAGES)
+    }
+}
+
+impl Collection {
+    fn retention_workload_for_range(
+        &mut self,
+        input: &anki_proto::deck_config::GetRetentionWorkloadRequest,
+        percentages: RangeInclusive<u32>,
+    ) -> Result<anki_proto::deck_config::GetRetentionWorkloadResponse> {
         let days_elapsed = self.timing_today().unwrap().days_elapsed as i32;
         let guard =
             self.search_cards_into_table(&input.search, crate::search::SortMode::NoOrder)?;
@@ -144,27 +157,24 @@ impl crate::services::DeckConfigService for Collection {
                     &model,
                 )
             })
-            .collect::<Vec<fsrs::Card>>();
+            .collect::<Vec<_>>();
 
         config.deck_size = guard.cards;
-
-        let costs = (10u32..=99u32)
-            .into_par_iter()
-            .map(|dr| {
-                Ok((
-                    dr,
-                    fsrs::expected_workload_with_existing_cards(
-                        &input.w,
-                        dr as f32 / 100.,
-                        &config,
-                        &cards,
-                    )?,
-                ))
-            })
-            .collect::<Result<HashMap<_, _>>>()?;
-
+        let costs = retention_workload_graph(percentages, |dr| {
+            fsrs::expected_workload_with_existing_cards(&input.w, dr, &config, &cards)
+        })?;
         Ok(anki_proto::deck_config::GetRetentionWorkloadResponse { costs })
     }
+}
+
+fn retention_workload_graph(
+    percentages: RangeInclusive<u32>,
+    cost: impl Fn(f32) -> fsrs::Result<f32> + Sync,
+) -> fsrs::Result<HashMap<u32, f32>> {
+    percentages
+        .into_par_iter()
+        .map(|percent| Ok((percent, cost(percent as f32 / 100.0)?)))
+        .collect()
 }
 
 impl From<DeckConfig> for anki_proto::deck_config::DeckConfig {
@@ -591,32 +601,14 @@ mod tests {
         assert_matches!(result, Err(AnkiError::InvalidInput { .. }));
     }
 
-    fn get_retention_workload(
-        col: &mut Collection,
-        w: Vec<f32>,
-        search: &str,
-    ) -> Result<anki_proto::deck_config::GetRetentionWorkloadResponse> {
-        DeckConfigService::get_retention_workload(
-            col,
-            anki_proto::deck_config::GetRetentionWorkloadRequest {
-                w,
-                search: search.into(),
-            },
-        )
-    }
-
     #[test]
-    fn get_retention_workload_returns_cost_for_each_retention_from_10_to_99() -> Result<()> {
-        let mut col = Collection::new();
-
-        let response = get_retention_workload(&mut col, DEFAULT_PARAMETERS.to_vec(), "")?;
-
-        let mut retentions: Vec<u32> = response.costs.into_keys().collect();
-        retentions.sort_unstable();
-        // The fork computes the workload graph from 10% (upstream starts at 70%).
-        assert_eq!(retentions, (10..=99).collect::<Vec<_>>());
-
-        Ok(())
+    fn get_retention_workload_returns_cost_for_each_retention_from_10_to_99() {
+        let costs =
+            retention_workload_graph(WORKLOAD_RETENTION_PERCENTAGES, |dr| Ok(2.0 * dr)).unwrap();
+        assert_eq!(costs.len(), 90);
+        for percent in 10..=99 {
+            assert_eq!(costs[&percent], 2.0 * (percent as f32 / 100.0));
+        }
     }
 
     #[test]
@@ -624,11 +616,16 @@ mod tests {
         let mut col = Collection::new();
         let mut card = add_reviewed_card(&mut col, &[(RevlogReviewKind::Learning, 1)]);
         card.interval = 10;
-
+        let request = anki_proto::deck_config::GetRetentionWorkloadRequest {
+            w: DEFAULT_PARAMETERS.to_vec(),
+            search: format!("cid:{}", card.id),
+        };
+        let cost_at_90 = |col: &mut Collection| -> Result<f32> {
+            Ok(col.retention_workload_for_range(&request, 90..=90)?.costs[&90])
+        };
         card.memory_state = None;
         col.storage.update_card(&card)?;
-        let without_memory_state =
-            get_retention_workload(&mut col, DEFAULT_PARAMETERS.to_vec(), "")?;
+        let without_memory = cost_at_90(&mut col)?;
 
         card.memory_state = Some(FsrsMemoryState {
             stability: 10.0,
@@ -637,9 +634,13 @@ mod tests {
             difficulty: 5.0,
         });
         col.storage.update_card(&card)?;
-        let with_memory_state = get_retention_workload(&mut col, DEFAULT_PARAMETERS.to_vec(), "")?;
+        let with_memory = cost_at_90(&mut col)?;
+        assert_ne!(without_memory, with_memory);
 
-        assert_ne!(without_memory_state.costs, with_memory_state.costs);
+        let mut other = add_reviewed_card(&mut col, &[]);
+        other.memory_state = card.memory_state;
+        col.storage.update_card(&other)?;
+        assert_eq!(cost_at_90(&mut col)?, with_memory);
 
         Ok(())
     }
@@ -648,7 +649,13 @@ mod tests {
     fn get_retention_workload_rejects_invalid_params() {
         let mut col = Collection::new();
 
-        let result = get_retention_workload(&mut col, vec![1.0; 5], "");
+        let result = DeckConfigService::get_retention_workload(
+            &mut col,
+            anki_proto::deck_config::GetRetentionWorkloadRequest {
+                w: vec![1.0; 5],
+                ..Default::default()
+            },
+        );
 
         // The fork validates the parameter count before building the model.
         assert_matches!(result, Err(AnkiError::InvalidInput { .. }));
