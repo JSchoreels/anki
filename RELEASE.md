@@ -42,9 +42,14 @@ Changes since [build 119](https://github.com/JSchoreels/anki/releases/tag/26.11b
 
 - **Optional public sharing of campaign data.** An unchecked-by-default checkbox in the campaign invitation lets you allow your shared data, including the fields you chose to share, to be published as an open dataset (private content in those fields would be published too). Withdraw in the same invitation or, for monthly donors, in Preferences → Syncing; it applies to uploads from then on. Both places show your campaign ID, so you can quote it when asking to withdraw or delete your data.
 
+#### Fixes
+
+- **FSRS memory states stay consistent across devices after sync.** When two devices change the same card, sync rebuilds its FSRS memory state from the combined review history, and the card keeps the interval and due date of its newest answer. Cards using RWKV are left as synced.
+
 <details>
 <summary><strong>Technical details</strong></summary>
 
+- **FSRS sync reconciliation:** normal sync flags locally modified cards whose downloaded row differs in S90, difficulty, desired retention, decay, last review time or schedule (stripped FSRS-7 traces alone do not count), and records cards that received a new rating review. After the whole download, before the FSRS-7 trace repair and the upload, each flagged card's merged review log is replayed with its resolved preset, and changed rows are saved as pending with a modification time newer than the merged row, so the result uploads in the same sync. Review cards take the interval recorded in the newest rating entry when they received a new rating review, or when the merged row's last review time is older than that entry (the winning device had not seen it). Suspended and (re)learning cards, and cards rescheduled or forgotten after that answer, keep their schedule. Dynamic DR presets keep the card's desired retention. RWKV presets, cards without review history and the server are skipped; a computation error logs a warning and the sync completes without reconciling. This replaces the earlier rule that sync keeps the winning card row exactly.
 - **Campaign uploads:** each upload sends `X-Campaign-Public-Sharing` (`yes`/`no`) and `X-Campaign-Consent-Text` (the version of the consent wording, currently `dx-consent-v1`) to the campaign service only; Dropbox never receives them.
 
 </details>
