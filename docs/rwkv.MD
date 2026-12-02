@@ -60,6 +60,10 @@ schedules preset steps and short model intervals in Review. A configured
 `10m` step makes the card due in ten minutes, even across rollover. The card
 continues through its preset steps and uses Review ordering and limits.
 Older clients can use the saved whole-day due date.
+When no preset steps remain, RWKV-Instant scores a learning or relearning card
+in its home deck's Review queue even if its saved step duration is missing.
+It appears in RWKV Stats and Browser searches and becomes eligible for review
+when its recall estimate reaches the deck's target.
 
 ## Bundled RWKV Models
 

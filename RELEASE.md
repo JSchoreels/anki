@@ -34,6 +34,38 @@ repeated here unless they materially affect a fork feature.
 
 ## Unreleased
 
+## 26.11b1+fsrs7.build.121 — 2026-12-02
+
+Changes since [build 118](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.118). This release replaces withdrawn builds 119 and 120.
+
+### User facing changes
+
+#### Fixes
+
+- **RWKV-Instant shows missing learning and relearning cards again.** With no preset steps remaining, cards in the Review queue reappear in Stats and Browser searches and return to the reviewer when their recall estimate reaches the target. Existing cards recover automatically on update.
+- RWKV reviews now advance without the progress bar flashing beneath the answer buttons. Session Preview still shows progress while it prepares review scores.
+- With **Precompute next card** enabled, the reviewer refreshes the answered card's score before choosing another card. A mistyped filtered-deck search now displays Anki's search error.
+- After two devices change the same FSRS card, sync reconciles its memory state from the combined review history and uses the newest review's schedule when needed.
+- The Tiny model displays answer predictions about 11% faster with identical results.
+
+#### New Features
+
+- **Session Preview** shows each card's RWKV and FSRS recall estimates, orders cards using fresh RWKV-Instant scores, and labels due dates that Instant ignores.
+- **Campaign uploads exclude card text and media.** Each upload has a separate, optional consent checkbox for including review history in a public dataset. Monthly donors can change future sharing in Preferences → Syncing and find their campaign ID there to request withdrawal of previous contributions.
+
+<details>
+<summary><strong>Technical details</strong></summary>
+
+- The native and Python RWKV scoring paths recognize generated steps in the home Review queue even when the saved step duration is missing. In a reproduction, RWKV Stats counted all 83 learning and relearning cards, up from 34, and the reviewer offered all 48 previously missing cards below target. Scoring uses the existing card data without a collection migration.
+- The reviewer still waits for fresh scores when the next card depends on them. The background task continues to send progress updates to Session Preview in Deck Options.
+- Configured steps continue to follow their timers. Instant uses the current recall estimate and desired retention for generated steps. The native feature builder also supports six session inputs for compatible model weights.
+- Normal sync replays conflicting FSRS cards after downloading all reviews. The newest rating can supply the schedule for a review card. Cards on RWKV presets keep the synced state.
+- Campaign exports clear note fields, sort data, checksums and card templates, replace note GUIDs, and identify the submitting build. Each upload carries consent version `dx-consent-v4` to the campaign service. Updated sharing choices can trigger the next monthly upload even without new reviews.
+
+</details>
+
+## 26.11b1+fsrs7.build.120 — 2026-12-02
+
 Changes since [build 119](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.119). Based on Anki 26.11b1.
 
 ### User facing changes
@@ -44,8 +76,6 @@ Changes since [build 119](https://github.com/JSchoreels/anki/releases/tag/26.11b
 - **Optional public sharing of campaign data.** An unticked checkbox in the campaign invitation lets you allow your review history and scheduling structure to be published in a public dataset under the MIT License; without it, uploads are used for training only. The published copy follows the campaign’s revlog-only rules: no card or field text, no deck, preset, note type, field or template names, and no media. Each upload carries its own answer: leaving the box unticked keeps that upload out of the public dataset without changing earlier uploads. Monthly donors can change it in Preferences → Syncing, which shows the full consent text. To withdraw uploads you already allowed, DM the campaign with your campaign ID, shown in the invitation and in Preferences. Ticks from earlier development builds don’t carry over.
 
 #### Fixes
-
-- Removed the progress bar that flashed between cards while RWKV prepared the next review. Session Preview still shows preparation progress.
 
 - **Campaign uploads share less.** They never attach `.netrc` logins. Changed sharing choices are uploaded the next month even without new reviews, and a due monthly upload waits for the deck list instead of being skipped.
 - **Precomputed reviews no longer repeat a card on its old score.** With **Precompute next card** on, RWKV-Instant updates the answered card's score before choosing the next card, so a delayed background refresh cannot bring it back using its pre-answer retrievability.
