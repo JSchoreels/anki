@@ -679,13 +679,16 @@ def test_note_types_can_be_excluded_and_bulk_toggled(tmp_path, monkeypatch):
         dialog.search.setText("")
         assert states(dialog.fields) == [checked, unchecked]
 
-        # Including a type with nothing selected selects all of it.
+        # A type with nothing selected shares its history only, and keeps that
+        # choice when it is excluded and included again.
         select_type(dialog, "Cloze")
         dialog.exclude_fields.click()
         dialog.templates.item(0).setCheckState(unchecked)
         type_item(dialog, "Cloze").setCheckState(unchecked)
         type_item(dialog, "Cloze").setCheckState(checked)
-        assert set(states(dialog.fields)) == set(states(dialog.templates)) == {checked}
+        assert (
+            set(states(dialog.fields)) == set(states(dialog.templates)) == {unchecked}
+        )
 
         dialog.exclude_types.click()
         assert set(states(dialog.types)) == {unchecked}
@@ -693,6 +696,9 @@ def test_note_types_can_be_excluded_and_bulk_toggled(tmp_path, monkeypatch):
         dialog.include_types.click()
         assert set(states(dialog.types)) == {checked}
         assert editable(dialog) == {True}
+        assert (
+            set(states(dialog.fields)) == set(states(dialog.templates)) == {unchecked}
+        )
         select_type(dialog, reversed_name)
         assert states(dialog.fields) == [unchecked, checked]
         select_type(dialog, "Basic")
@@ -717,6 +723,14 @@ def test_note_types_can_be_excluded_and_bulk_toggled(tmp_path, monkeypatch):
         assert states(dialog.fields) == [unchecked, checked]
         select_type(dialog, added["name"])
         assert editable(dialog) == {False}
+        assert set(states(dialog.fields)) == {unchecked}
+        # A type missing from the saved selection gets all of it when it is
+        # first included.
+        type_item(dialog, added["name"]).setCheckState(checked)
+        assert set(states(dialog.fields)) == set(states(dialog.templates)) == {checked}
+        dialog.exclude_fields.click()
+        type_item(dialog, added["name"]).setCheckState(unchecked)
+        type_item(dialog, added["name"]).setCheckState(checked)
         assert set(states(dialog.fields)) == {unchecked}
         dialog.reject()
     finally:
@@ -1437,3 +1451,169 @@ def test_preferences_show_the_campaign_id_only_for_monthly_donors_with_one(
         row.findChild(QPushButton, "campaignIdCopy").click()
         assert app.clipboard().text() == CAMPAIGN_ID
     assert mw.col.get_config(campaign.COLLECTION_ID, None) == stored
+
+
+def open_sharing(scheduled):
+    dialog = campaign.SharingDialog(scheduled.mw, scheduled.mw)
+    dialog.show()
+    scheduled.app.processEvents()
+    return dialog
+
+
+def save_sharing_dialog(dialog):
+    next(
+        b
+        for b in dialog.findChildren(campaign.QPushButton)
+        if b.text() == "Save preferences"
+    ).click()
+
+
+def test_changed_sharing_selection_resets_the_upload_checkpoint(scheduled):
+    from aqt.qt import Qt
+
+    newest = scheduled.col.db.scalar("select max(id) from revlog")
+    scheduled.profile[transfer.LAST_REVIEW] = newest
+    save_sharing_dialog(open_sharing(scheduled))
+    assert scheduled.profile[transfer.LAST_REVIEW] == newest
+    campaign.check_campaign(scheduled.mw)
+    assert not scheduled.exports
+
+    # Newly shared history can be older than the last uploaded review.
+    scheduled.profile[campaign.REMINDER] = 0
+    dialog = open_sharing(scheduled)
+    (basic,) = dialog.types.findItems("Basic", Qt.MatchFlag.MatchExactly)
+    dialog.types.setCurrentItem(basic)
+    dialog.fields.item(0).setCheckState(Qt.CheckState.Unchecked)
+    save_sharing_dialog(dialog)
+    assert transfer.LAST_REVIEW not in scheduled.profile
+    campaign.check_campaign(scheduled.mw)
+    assert len(scheduled.exports) == len(scheduled.uploads) == 1
+    assert scheduled.profile[transfer.LAST_REVIEW] == newest
+
+
+def test_selection_changed_during_upload_leaves_the_checkpoint_unset(scheduled):
+    from aqt.qt import Qt
+
+    scheduled.profile[transfer.LAST_REVIEW] = 1
+    scheduled.result = None
+    campaign.check_campaign(scheduled.mw)
+    (upload,) = scheduled.uploads
+    dialog = open_sharing(scheduled)
+    (deck,) = dialog.decks.findItems("Default", Qt.MatchFlag.MatchExactly)
+    deck.setCheckState(Qt.CheckState.Unchecked)
+    save_sharing_dialog(dialog)
+    upload.finish(True)
+    assert not transfer.busy()
+    scheduled.tip.assert_called_once()
+    assert transfer.LAST_REVIEW not in scheduled.profile
+
+
+@pytest.mark.parametrize("blocked_by", ["review", "disabled"])
+def test_due_scheduled_upload_waits_for_the_deck_browser(
+    scheduled, blocked_by, monkeypatch
+):
+    from aqt import gui_hooks
+
+    hooks = list(gui_hooks.state_did_change._hooks)
+    # A failed assertion must not leave the waiting hook for later tests.
+    monkeypatch.setattr(gui_hooks.state_did_change, "_hooks", list(hooks))
+    if blocked_by == "review":
+        scheduled.mw.state = "review"
+    else:
+        scheduled.mw.setEnabled(False)
+    campaign.check_campaign(scheduled.mw)
+    assert not scheduled.exports
+    gui_hooks.state_did_change("overview", "deckBrowser")
+    assert not scheduled.exports
+
+    scheduled.mw.state = "deckBrowser"
+    scheduled.mw.setEnabled(True)
+    gui_hooks.state_did_change("deckBrowser", "overview")
+    assert len(scheduled.exports) == len(scheduled.uploads) == 1
+    assert gui_hooks.state_did_change._hooks == hooks
+    gui_hooks.state_did_change("deckBrowser", "overview")
+    assert len(scheduled.exports) == 1
+
+
+def test_invitation_outside_the_deck_browser_waits_for_the_next_startup(
+    scheduled, monkeypatch
+):
+    from aqt import gui_hooks
+
+    invite = Mock()
+    monkeypatch.setattr(campaign, "_invite", invite)
+    scheduled.profile.pop(campaign.AUTO_UPLOAD)
+    hooks = list(gui_hooks.state_did_change._hooks)
+    monkeypatch.setattr(gui_hooks.state_did_change, "_hooks", list(hooks))
+    scheduled.mw.state = "review"
+    campaign.check_campaign(scheduled.mw)
+    assert gui_hooks.state_did_change._hooks == hooks
+    invite.assert_not_called()
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+def test_campaign_requests_ignore_netrc_logins_after_redirects(
+    tmp_path, monkeypatch, ignored
+):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    from anki.httpclient import HttpClient
+
+    monkeypatch.setenv("no_proxy", "*")
+    netrc = tmp_path / "netrc"
+    netrc.write_text(
+        "machine 127.0.0.1 login donor password private-netrc-8672\n"
+        "machine localhost login donor password private-netrc-8672\n"
+    )
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Authorization")))
+            if self.path.startswith("/redirect"):
+                self.send_response(302)
+                self.send_header("Location", self.path.split("to=", 1)[1])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_port
+    same_host = f"http://127.0.0.1:{port}/page"
+    other_host = f"http://localhost:{port}/page"
+    try:
+        with HttpClient() as client:
+            if ignored:
+                campaign.ignore_netrc(client.session)
+            get = client.session.get
+            get(f"http://127.0.0.1:{port}/redirect?to={same_host}").raise_for_status()
+            bearer = {"Authorization": "Bearer token"}
+            get(f"http://127.0.0.1:{port}/redirect?to={same_host}", headers=bearer)
+            get(f"http://127.0.0.1:{port}/redirect?to={other_host}", headers=bearer)
+    finally:
+        server.shutdown()
+        server.server_close()
+    if not ignored:
+        # The netrc file applies when nothing ignores it.
+        assert seen[0][1] is not None and seen[0][1].startswith("Basic ")
+        return
+    assert [auth for _, auth in seen] == [
+        None,
+        None,
+        "Bearer token",
+        "Bearer token",
+        "Bearer token",
+        # Requests still strips credentials sent to another host.
+        None,
+    ]

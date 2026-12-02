@@ -12,6 +12,9 @@ import pytest
 
 from aqt import donation_upload
 
+# A Dropbox content hash: 64 lowercase hexadecimal digits.
+CONTENT_HASH = "0123456789abcdef" * 4
+
 
 @pytest.mark.parametrize("chunked", [False, True])
 def test_stalled_first_address_uses_second_without_repeating_request(
@@ -33,7 +36,7 @@ def test_stalled_first_address_uses_second_without_repeating_request(
             elif self.path == "/upload-session":
                 self.wfile.write(b'{"session":"token","offset":0,"chunk_size":32}')
             else:
-                self.wfile.write(b'{"content-hash":"ab"}')
+                self.wfile.write(json.dumps({"content-hash": CONTENT_HASH}).encode())
 
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         origin = f"http://127.0.0.1:{server.server_port}"
@@ -186,7 +189,7 @@ def test_transient_failure_is_retried(tmp_path, monkeypatch, chunked, failure):
                         "chunk_size": 4,
                     }
                 else:
-                    reply = {"content-hash": "ab"}
+                    reply = {"content-hash": CONTENT_HASH}
             self.send_response(200)
             self.end_headers()
             self.wfile.write(json.dumps(reply).encode())
@@ -296,3 +299,125 @@ def test_cancel_during_retry_backoff_returns_promptly(tmp_path, monkeypatch):
         server.server_close()
     assert not worker.failed
     assert paths == ["/upload-session", "/upload-chunk"]
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_netrc_login_is_not_sent_to_broker_or_dropbox(tmp_path, monkeypatch, chunked):
+    monkeypatch.setenv("no_proxy", "*")
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine 127.0.0.1 login donor password private-netrc-8672\n")
+    netrc.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc))
+    archive = tmp_path / "test.colpkg"
+    archive.write_bytes(b"collection")
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            requests.append((self.path, self.headers.get("Authorization")))
+            if self.path == "/link":
+                reply = {"link": origin + "/archive"}
+            elif self.path == "/upload-session":
+                reply = {"session": "cursor", "offset": 0, "chunk_size": 32}
+            else:
+                reply = {"content-hash": CONTENT_HASH}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(reply).encode())
+
+    server, origin = serve(Handler)
+    monkeypatch.setattr(donation_upload, "DROPBOX_UPLOAD_PREFIX", origin + "/archive")
+    try:
+        assert asyncio.run(
+            donation_upload._send_archive(
+                archive, origin + "/link", {}, 4 if chunked else 100, lambda _: None
+            )
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert requests == (
+        [("/upload-session", None), ("/upload-chunk", "Bearer cursor")]
+        if chunked
+        else [("/link", None), ("/archive", None)]
+    )
+
+
+def test_environment_proxy_is_used(tmp_path, monkeypatch):
+    for name in ("no_proxy", "NO_PROXY", "REQUEST_METHOD", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    archive = tmp_path / "test.colpkg"
+    archive.write_bytes(b"collection")
+    paths = []
+
+    class Proxy(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            # A proxy receives the absolute URL of the upstream request.
+            paths.append(self.path)
+            if self.path.endswith("/link"):
+                reply = {"link": upstream + "/archive"}
+            else:
+                reply = {"content-hash": CONTENT_HASH}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(reply).encode())
+
+    server, origin = serve(Proxy)
+    for name in ("http_proxy", "HTTP_PROXY"):
+        monkeypatch.setenv(name, origin)
+    # Only the proxy can reach this host.
+    upstream = "http://campaign.invalid"
+    monkeypatch.setattr(donation_upload, "DROPBOX_UPLOAD_PREFIX", upstream + "/archive")
+    try:
+        assert asyncio.run(
+            donation_upload._send_archive(
+                archive, upstream + "/link", {}, 100, lambda _: None
+            )
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert paths == [upstream + "/link", upstream + "/archive"]
+
+
+@pytest.mark.parametrize(
+    "receipt", ["ab", CONTENT_HASH[:-1], CONTENT_HASH + "0", CONTENT_HASH.upper()]
+)
+def test_upload_without_full_content_hash_fails(tmp_path, monkeypatch, receipt):
+    monkeypatch.setenv("no_proxy", "*")
+    archive = tmp_path / "test.colpkg"
+    archive.write_bytes(b"collection")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/link":
+                reply = {"link": origin + "/archive"}
+            else:
+                reply = {"content-hash": receipt}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(reply).encode())
+
+    server, origin = serve(Handler)
+    monkeypatch.setattr(donation_upload, "DROPBOX_UPLOAD_PREFIX", origin + "/archive")
+    try:
+        assert not asyncio.run(
+            donation_upload._send_archive(
+                archive, origin + "/link", {}, 100, lambda _: None
+            )
+        )
+    finally:
+        server.shutdown()
+        server.server_close()

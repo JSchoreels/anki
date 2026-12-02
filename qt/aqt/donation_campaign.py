@@ -4,16 +4,19 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass
 from html import escape
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING
 
+import requests
 from requests.exceptions import RequestException
 
 from anki.httpclient import HttpClient
 from anki.utils import int_time
+from aqt import gui_hooks
 from aqt.donation_sharing import SharingDialog, describe_sharing
 from aqt.qt import (
     QApplication,
@@ -65,9 +68,35 @@ class Campaign:
     totals: tuple[int, int] | None
 
 
+def ignore_netrc(session: requests.Session) -> None:
+    """Keep logins from ~/.netrc (or $NETRC) out of campaign requests.
+
+    Requests adds one to any request without auth, and again after each
+    redirect. A no-op session auth stops the first; the redirect hook keeps
+    only Requests' removal of credentials sent to another host. Proxies and CA
+    bundles from the environment still apply, which `trust_env = False` would
+    drop."""
+
+    def keep_request(request: requests.PreparedRequest) -> requests.PreparedRequest:
+        return request
+
+    def rebuild_auth(
+        prepared_request: requests.PreparedRequest, response: requests.Response
+    ) -> None:
+        headers = prepared_request.headers
+        if "Authorization" in headers and session.should_strip_auth(
+            response.request.url, prepared_request.url
+        ):
+            del headers["Authorization"]
+
+    session.auth = keep_request
+    session.rebuild_auth = rebuild_auth  # type: ignore[method-assign]
+
+
 def _load_campaign() -> Campaign | None:
     with HttpClient() as client:
         client.timeout = 5
+        ignore_netrc(client.session)
         parser = DropboxRequestParser()
         try:
             with client.get(CAMPAIGN_PAGE) as page:
@@ -144,17 +173,22 @@ def check_campaign(
 
         def prompt() -> None:
             if (
-                mw.pm.profile is profile
-                and (manual or mw.state == "deckBrowser")
-                and mw.isEnabled()
-                and not mw._unload_profile_and_exit_pending
+                mw.pm.profile is not profile
+                or profile.get(REMINDER, 0) != due
+                or mw._unload_profile_and_exit_pending
             ):
-                if profile.get(REMINDER, 0) != due:
-                    return
-                if not manual and profile.get(AUTO_UPLOAD) is True:
-                    donation_transfer.prepare(mw, automatic=True, scheduled=True)
-                else:
-                    _invite(mw, campaign)
+                return
+            scheduled = not manual and profile.get(AUTO_UPLOAD) is True
+            if not mw.isEnabled() or not (manual or mw.state == "deckBrowser"):
+                # A background upload stays due until the deck browser is
+                # shown again; an invitation waits for the next startup.
+                if scheduled:
+                    _when_deck_browser_shown(mw, prompt)
+                return
+            if scheduled:
+                donation_transfer.prepare(mw, automatic=True, scheduled=True)
+            else:
+                _invite(mw, campaign)
 
         if profile_ready is None:
             mw.progress.single_shot(0, prompt)
@@ -211,6 +245,25 @@ def campaign_id_row(col: Collection) -> QWidget | None:
     help_text.setWordWrap(True)
     layout.addWidget(help_text)
     return row
+
+
+def _when_deck_browser_shown(mw: AnkiQt, callback: Callable[[], None]) -> None:
+    """Run `callback` once, the next time the deck browser is shown."""
+    pending = False
+
+    def on_state(new_state: str, _old_state: str) -> None:
+        nonlocal pending
+        if new_state == "deckBrowser" and not pending:
+            pending = True
+
+            # Removing a hook while Anki runs the hook list skips the next one.
+            def run() -> None:
+                gui_hooks.state_did_change.remove(on_state)
+                callback()
+
+            mw.progress.single_shot(0, run)
+
+    gui_hooks.state_did_change.append(on_state)
 
 
 class CampaignDialog(QDialog):
