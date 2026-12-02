@@ -34,6 +34,33 @@ repeated here unless they materially affect a fork feature.
 
 ## Unreleased
 
+Changes since the last published release, [build 118](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.118).
+
+### User facing changes
+
+#### Fixes
+
+- RWKV-Instant restores learning and relearning cards whose saved timer is missing. They appear in Stats and Browser searches and return to the reviewer when recall falls to the target.
+- RWKV reviews advance without a progress bar flashing beneath the answer buttons. With **Precompute next card** enabled, the reviewer refreshes the answered card’s score before choosing another card.
+- A mistyped filtered-deck search displays Anki’s search error.
+- When two devices review the same FSRS card, sync reconciles its memory state using the combined history and keeps the newest review’s schedule when needed.
+- The Tiny model displays answer predictions about 11% faster with identical results.
+
+#### New Features
+
+- **Session Preview** shows RWKV and FSRS recall estimates, orders cards using fresh RWKV-Instant scores, and labels due dates that Instant ignores.
+- **Campaign uploads exclude card text and media.** Each upload offers a separate choice to share review history in a public dataset. Monthly donors can change future sharing in Preferences → Syncing and find their campaign ID there to request withdrawal.
+
+<details>
+<summary><strong>Technical details</strong></summary>
+
+- The native and Python scoring paths recognize generated steps in the home Review queue. In a reproduction, RWKV Stats counted all 83 affected learning and relearning cards, up from 34. Existing cards recover on update using their stored data.
+- Session Preview continues to show scoring progress. The native feature builder also supports the six session inputs used by compatible model weights.
+- Normal sync replays conflicting FSRS histories after downloading reviews. Cards on RWKV presets keep their synced state.
+- Campaign exports clear note fields, sort data, checksums and card templates, replace note GUIDs, and identify the submitting build. Each upload carries consent version `dx-consent-v4` to the campaign service.
+
+</details>
+
 ## 26.11b1+fsrs7.build.121 — 2026-12-02
 
 Changes since [build 118](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.118). This release replaces withdrawn builds 119 and 120.
