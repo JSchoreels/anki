@@ -31,6 +31,9 @@ from aqt.qt import (
 )
 
 REQUEST_URL = "https://www.dropbox.com/request/Test123"
+# The consent wording donors tick now, and values stored by earlier builds.
+CONSENT_V4 = "dx-consent-v4"
+LEGACY_TICKS = [True, "dx-consent-v2", "dx-consent-v3"]
 
 
 class FakeUpload(QObject):
@@ -514,6 +517,7 @@ def test_monthly_upload_enrollment_and_due_startup(tmp_path, monkeypatch):
             form=SimpleNamespace(
                 campaign_monthly=checkbox,
                 campaign_public=campaign.QCheckBox(),
+                campaign_public_help=QLabel(),
                 campaign_id_layout=campaign.QVBoxLayout(),
             ),
             setup_network=Mock(),
@@ -854,12 +858,18 @@ def test_invitation_shows_the_current_sharing_state(tmp_path, monkeypatch):
     ("saved", "click", "button", "stored"),
     [
         (None, False, "Upload my collection", None),
-        (None, True, "Upload my collection", True),
-        (True, False, "Upload my collection", True),
-        (True, True, "Upload my collection", None),
+        (None, True, "Upload my collection", CONSENT_V4),
+        (CONSENT_V4, False, "Upload my collection", CONSENT_V4),
+        (CONSENT_V4, True, "Upload my collection", None),
         (None, True, "Later", None),
-        (True, True, "Later", True),
-        (True, True, "Don’t remind me", True),
+        (CONSENT_V4, True, "Later", CONSENT_V4),
+        (CONSENT_V4, True, "Don’t remind me", CONSENT_V4),
+        # A tick of an earlier wording shows unticked and is not kept.
+        *((legacy, False, "Upload my collection", None) for legacy in LEGACY_TICKS),
+        *(
+            (legacy, True, "Upload my collection", CONSENT_V4)
+            for legacy in LEGACY_TICKS
+        ),
     ],
 )
 def test_invitation_stores_the_public_sharing_choice_only_on_upload(
@@ -871,8 +881,8 @@ def test_invitation_stores_the_public_sharing_choice_only_on_upload(
     col = Collection(str(tmp_path / "public.anki2"))
     mw.col = col
     mw.pm = SimpleNamespace(profile={}, save=Mock())
-    if saved:
-        mw.pm.profile[campaign.PUBLIC_SHARING] = True
+    if saved is not None:
+        mw.pm.profile[campaign.PUBLIC_SHARING] = saved
     use_tr(monkeypatch, col)
     stored_at_prepare = []
 
@@ -902,9 +912,9 @@ def test_invitation_stores_the_public_sharing_choice_only_on_upload(
     try:
         QTimer.singleShot(0, answer)
         campaign._invite(mw, campaign.Campaign(REQUEST_URL, None))
-        # Never pre-checked for a donor who has not allowed it.
-        assert shown == [bool(saved)]
-        assert mw.pm.profile.get(campaign.PUBLIC_SHARING) is stored
+        # Never pre-checked for a donor who has not ticked the current wording.
+        assert shown == [saved == CONSENT_V4]
+        assert mw.pm.profile.get(campaign.PUBLIC_SHARING) == stored
         # The choice is already saved when the upload starts.
         assert stored_at_prepare == (
             [stored] if button == "Upload my collection" else []
@@ -917,39 +927,55 @@ def test_invitation_stores_the_public_sharing_choice_only_on_upload(
 @pytest.mark.parametrize(
     ("visible", "saved", "checked", "stored"),
     [
-        (True, True, True, True),
-        (True, True, False, None),
-        (True, None, True, True),
-        (False, True, False, True),
+        (True, CONSENT_V4, True, CONSENT_V4),
+        (True, CONSENT_V4, False, None),
+        (True, None, True, CONSENT_V4),
+        (False, CONSENT_V4, False, CONSENT_V4),
+        # A tick of an earlier wording shows unticked until the donor ticks again.
+        *((True, legacy, False, None) for legacy in LEGACY_TICKS),
+        *((True, legacy, True, CONSENT_V4) for legacy in LEGACY_TICKS),
     ],
 )
 def test_preferences_change_public_sharing_only_for_monthly_donors(
-    visible, saved, checked, stored
+    tmp_path, monkeypatch, qapp, visible, saved, checked, stored
 ):
+    from _aqt.forms import preferences_qt6
+
+    col = Collection(str(tmp_path / "prefs.anki2"))
+    monkeypatch.setattr(preferences_qt6, "tr", col.tr)
     profile = {campaign.AUTO_UPLOAD: True} if visible else {}
-    if saved:
-        profile[campaign.PUBLIC_SHARING] = True
-    monthly = campaign.QCheckBox()
-    public = campaign.QCheckBox()
+    if saved is not None:
+        profile[campaign.PUBLIC_SHARING] = saved
+    dialog = QDialog()
+    form = preferences_qt6.Ui_Preferences()
+    form.setupUi(dialog)
+    public = form.campaign_public
+    help_text = form.campaign_public_help
     prefs = SimpleNamespace(
         prof=profile,
         mw=SimpleNamespace(col=Mock(get_config=Mock(return_value=None))),
-        form=SimpleNamespace(
-            campaign_monthly=monthly,
-            campaign_public=public,
-            campaign_id_layout=campaign.QVBoxLayout(),
-        ),
+        form=form,
         setup_network=Mock(),
         update_network=Mock(),
     )
 
-    Preferences.setup_profile(prefs)
-    assert public.isHidden() is not visible
-    assert public.isChecked() == bool(saved)
-    public.setChecked(checked)
-    Preferences.update_profile(prefs)
+    try:
+        Preferences.setup_profile(prefs)
+        assert public.isHidden() is not visible
+        # The full consent text sits right under the checkbox, shown with it.
+        assert help_text.isHidden() is not visible
+        assert help_text.text() == col.tr.qt_misc_campaign_public_help()
+        assert help_text.wordWrap()
+        layout = form.verticalLayout_4
+        assert layout.indexOf(help_text) == layout.indexOf(public) + 1
+        assert public.isChecked() == (saved == CONSENT_V4)
+        public.setChecked(checked)
+        Preferences.update_profile(prefs)
+    finally:
+        col.close()
+        dialog.close()
 
-    assert profile.get(campaign.PUBLIC_SHARING) is stored
+    assert profile.get(campaign.PUBLIC_SHARING) == stored
     # Withdrawing consent leaves the monthly enrollment alone.
     assert profile.get(campaign.AUTO_UPLOAD) is (True if visible else None)
 
@@ -1173,11 +1199,12 @@ def test_profile_close_stops_a_background_transfer(scheduled):
     assert len(scheduled.uploads) == 1 and not path.parent.exists()
 
 
-@pytest.mark.parametrize("saved", [None, True])
+@pytest.mark.parametrize("saved", [None, CONSENT_V4, *LEGACY_TICKS])
 def test_every_upload_sends_the_saved_public_sharing_choice(scheduled, saved):
-    if saved:
-        scheduled.profile[campaign.PUBLIC_SHARING] = True
-    expected = bool(saved)
+    if saved is not None:
+        scheduled.profile[campaign.PUBLIC_SHARING] = saved
+    # Only a tick of the current wording allows publishing.
+    expected = saved == CONSENT_V4
 
     # Scheduled upload.
     campaign.check_campaign(scheduled.mw)
@@ -1205,7 +1232,8 @@ def test_upload_request_carries_the_public_sharing_header(
     transfer._upload(tmp_path / "collection.colpkg", "id", public_sharing)
 
     assert created["headers"]["X-Campaign-Public-Sharing"] == value
-    assert created["headers"]["X-Campaign-Consent-Text"] == "dx-consent-v2"
+    # Sent whether the box is ticked or not.
+    assert created["headers"]["X-Campaign-Consent-Text"] == CONSENT_V4
 
 
 CAMPAIGN_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -1332,6 +1360,7 @@ def test_preferences_show_the_campaign_id_only_for_monthly_donors_with_one(
         form=SimpleNamespace(
             campaign_monthly=campaign.QCheckBox(),
             campaign_public=campaign.QCheckBox(),
+            campaign_public_help=QLabel(),
             campaign_id_layout=layout,
         ),
         setup_network=Mock(),

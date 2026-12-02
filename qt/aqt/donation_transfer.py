@@ -22,10 +22,10 @@ from aqt.donation_campaign import (
     AUTO_UPLOAD,
     COLLECTION_ID,
     CONSENT_TEXT_VERSION,
-    PUBLIC_SHARING,
     RELAY_CONSENT,
     REMINDER,
     CampaignDialog,
+    public_sharing_allowed,
     valid_collection_id,
 )
 from aqt.donation_sharing import (
@@ -283,7 +283,7 @@ class Transfer:
                 self._close()
                 return
         self.upload = _upload(
-            self.path, self.collection_id, profile.get(PUBLIC_SHARING) is True
+            self.path, self.collection_id, public_sharing_allowed(profile)
         )
         if self.dialog is not None:
             self.dialog.show_progress(0)

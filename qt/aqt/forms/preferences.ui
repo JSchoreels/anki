@@ -812,6 +812,16 @@
         </widget>
        </item>
        <item>
+        <widget class="QLabel" name="campaign_public_help">
+         <property name="text">
+          <string>qt_misc_campaign_public_help</string>
+         </property>
+         <property name="wordWrap">
+          <bool>true</bool>
+         </property>
+        </widget>
+       </item>
+       <item>
         <layout class="QVBoxLayout" name="campaign_id_layout"/>
        </item>
        <item>

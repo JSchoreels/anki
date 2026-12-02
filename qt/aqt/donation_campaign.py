@@ -9,7 +9,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 from html import escape
 from html.parser import HTMLParser
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import requests
 from requests.exceptions import RequestException
@@ -43,14 +43,28 @@ if TYPE_CHECKING:
 CAMPAIGN_PAGE = "https://jschoreels.github.io/anki-rwkv/donations.html"
 STATUS_URL = "https://jschoreels.github.io/anki-rwkv/data/donations.json"
 AUTO_UPLOAD = "donationCampaignAutomaticUpload"
-# Opt-in: unset means the donor has not allowed republishing.
+# Opt-in: holds the consent wording version the donor ticked; unset means the
+# donor has not allowed republishing.
 PUBLIC_SHARING = "donationCampaignPublicSharing"
-# Sent with every upload to record which consent wording the donor saw. Bump it
-# whenever the public-sharing checkbox label or its help text changes.
-CONSENT_TEXT_VERSION = "dx-consent-v2"
+# Sent with every upload, ticked or not, to record which consent wording the
+# donor saw. Bump it whenever the public-sharing checkbox label or its help text
+# changes: a stored tick only counts for the current version.
+CONSENT_TEXT_VERSION = "dx-consent-v4"
 COLLECTION_ID = "donationCampaignCollectionId"
 RELAY_CONSENT = "donationCampaignLargeUploadConsent"
 REMINDER = "donationCampaignReminder"
+
+
+def public_sharing_allowed(profile: dict[str, Any]) -> bool:
+    "True only if the donor ticked the current consent wording."
+    return profile.get(PUBLIC_SHARING) == CONSENT_TEXT_VERSION
+
+
+def set_public_sharing(profile: dict[str, Any], allowed: bool) -> None:
+    if allowed:
+        profile[PUBLIC_SHARING] = CONSENT_TEXT_VERSION
+    else:
+        profile.pop(PUBLIC_SHARING, None)
 
 
 class DropboxRequestParser(HTMLParser):
@@ -412,7 +426,7 @@ def _invite(mw: AnkiQt, campaign: Campaign) -> None:
     public_help.setWordWrap(True)
     public_help.setContentsMargins(22, 0, 0, 0)
     dialog.content.addWidget(public_help)
-    public_sharing = mw.pm.profile.get(PUBLIC_SHARING) is True
+    public_sharing = public_sharing_allowed(mw.pm.profile)
     public.setChecked(public_sharing)
 
     def choose_public(checked: bool) -> None:
@@ -427,10 +441,7 @@ def _invite(mw: AnkiQt, campaign: Campaign) -> None:
             mw.pm.profile.pop(AUTO_UPLOAD, None)
             mw.pm.profile.pop(RELAY_CONSENT, None)
         # Stored before the upload, which sends the saved choice.
-        if public_sharing:
-            mw.pm.profile[PUBLIC_SHARING] = True
-        else:
-            mw.pm.profile.pop(PUBLIC_SHARING, None)
+        set_public_sharing(mw.pm.profile, public_sharing)
         from aqt import donation_transfer
 
         donation_transfer.prepare(mw, automatic=automatic)

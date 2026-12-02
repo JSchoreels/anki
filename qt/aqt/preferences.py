@@ -16,7 +16,12 @@ from anki.collection import OpChanges
 from anki.utils import is_mac
 from aqt import AnkiQt
 from aqt.ankihub import ankihub_login, ankihub_logout
-from aqt.donation_campaign import AUTO_UPLOAD, PUBLIC_SHARING, campaign_id_row
+from aqt.donation_campaign import (
+    AUTO_UPLOAD,
+    campaign_id_row,
+    public_sharing_allowed,
+    set_public_sharing,
+)
 from aqt.operations.collection import set_preferences
 from aqt.profiles import VideoDriver
 from aqt.qt import *
@@ -224,9 +229,12 @@ class Preferences(QDialog):
         assert self.prof is not None
         self.form.campaign_monthly.setVisible(self.prof.get(AUTO_UPLOAD) is True)
         self.form.campaign_monthly.setChecked(self.prof.get(AUTO_UPLOAD) is True)
-        # Monthly donors can change or withdraw consent here without a popup.
+        # Monthly donors can change their answer for later uploads here without
+        # a popup, always with the full consent text under the checkbox.
         self.form.campaign_public.setVisible(self.prof.get(AUTO_UPLOAD) is True)
-        self.form.campaign_public.setChecked(self.prof.get(PUBLIC_SHARING) is True)
+        self.form.campaign_public_help.setVisible(self.prof.get(AUTO_UPLOAD) is True)
+        self.form.campaign_public_help.setContentsMargins(22, 0, 0, 0)
+        self.form.campaign_public.setChecked(public_sharing_allowed(self.prof))
         if self.prof.get(AUTO_UPLOAD) is True and (
             id_row := campaign_id_row(self.mw.col)
         ):
@@ -237,10 +245,7 @@ class Preferences(QDialog):
         if self.prof is not None and not self.form.campaign_monthly.isChecked():
             self.prof.pop(AUTO_UPLOAD, None)
         if self.prof is not None and not self.form.campaign_public.isHidden():
-            if self.form.campaign_public.isChecked():
-                self.prof[PUBLIC_SHARING] = True
-            else:
-                self.prof.pop(PUBLIC_SHARING, None)
+            set_public_sharing(self.prof, self.form.campaign_public.isChecked())
 
     # Profile: network
     ######################################################################
