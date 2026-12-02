@@ -40,6 +40,7 @@ Changes since the last published release, [build 118](https://github.com/JSchore
 
 #### Fixes
 
+- JavaScript alerts and confirmation dialogs from shared decks now display HTML as plain text, so embedded links cannot be clicked.
 - RWKV-Instant restores learning and relearning cards whose saved timer is missing. They appear in Stats and Browser searches and return to the reviewer when recall falls to the target.
 - RWKV reviews advance without a progress bar flashing beneath the answer buttons. With **Precompute next card** enabled, the reviewer refreshes the answered card’s score before choosing another card.
 - A mistyped filtered-deck search displays Anki’s search error.
@@ -54,6 +55,7 @@ Changes since the last published release, [build 118](https://github.com/JSchore
 <details>
 <summary><strong>Technical details</strong></summary>
 
+- Backported the Qt dialog security fix and updated the core and desktop translations from [Anki 26.09.5](https://github.com/ankitects/anki/releases/tag/26.09.5).
 - The native and Python scoring paths recognize generated steps in the home Review queue. In a reproduction, RWKV Stats counted all 83 affected learning and relearning cards, up from 34. Existing cards recover on update using their stored data.
 - Session Preview continues to show scoring progress. The native feature builder also supports the six session inputs used by compatible model weights.
 - Normal sync replays conflicting FSRS histories after downloading reviews. Cards on RWKV presets keep their synced state.
