@@ -140,12 +140,11 @@ For an in-app contribution, open **Support → Sharing preferences**. Choose
 the home decks and note types to include. A card and its history must match
 both selections. Each subdeck has its own checkbox, and cards in filtered
 decks use their home deck. **Reviews included** shows how many graded reviews
-match as you change either selection. Choose which field values and card
-template layouts to include for each selected note type.
-All fields start selected, and the invitation shows what is currently
-selected. **Exclude all note fields** lets you contribute review history
-without note text. Tags, deck and preset names, deck descriptions, and media
-files are always left out. Save your choices, then choose **Support → Upload
+match as you change either selection, and the invitation shows what is
+currently selected. Uploads contain review history and scheduling data only:
+note fields (card text), card layouts, tags, deck and preset names, deck
+descriptions, and media files are always left out. Note type, field and card
+template names are kept. Save your choices, then choose **Support → Upload
 my collection**. Manual and monthly campaign uploads use the same settings for
 this profile.
 
@@ -177,10 +176,11 @@ We’ll release it in stages under the [MIT License](https://opensource.org/lice
 starting with anonymized review logs once we’re confident they protect
 contributors’ privacy.
 
-We also want to share richer data, including donated card text where possible.
-We’ll release that material only after checking for private information and
-copyright concerns, and confirming how contributors can request removal from
-future releases.
+Uploads from Anki's **Support** menu never include card text or card
+layouts. We also want to share richer data, including donated card text where
+possible. We’ll release that material only after checking for private
+information and copyright concerns, and confirming how contributors can request
+removal from future releases.
 
 Source: [Q9](#q9--public-release-of-the-donated-dataset).
 

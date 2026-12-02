@@ -6,31 +6,15 @@ qt-misc-campaign-invitation = The Anki-RWKV campaign uses shared collections to 
 qt-misc-campaign-status = { $donors-formatted } donors · { $reviews-formatted } unique reviews
 qt-misc-campaign-details = Campaign details and progress
 qt-misc-campaign-sharing = What you’ll share
-qt-misc-campaign-summary = This upload includes cards and review history that match both your deck and note type selections, along with the fields and layouts you choose. Tags, deck and preset names, and media files are left out.
-qt-misc-campaign-sharing-nothing = No note text is shared.
+qt-misc-campaign-summary = This upload includes the review history and scheduling data of cards that match both your deck and note type selections. Card text and card layouts are never included, nor are tags, deck and preset names, or media files.
 qt-misc-campaign-sharing-empty = No cards or review history are included.
 qt-misc-campaign-deck-count = Decks selected: { $selected } of { $total }.
+qt-misc-campaign-notetype-count = Note types selected: { $selected } of { $total }.
 qt-misc-campaign-counting-reviews = Counting reviews…
 qt-misc-campaign-reviews-included = Reviews included: { $count }
-qt-misc-campaign-sharing-all =
-    { $notetype-count ->
-        [one] Sharing all fields of { $notetype-count } note type.
-       *[other] Sharing all fields of { $notetype-count } note types.
-    }
-qt-misc-campaign-sharing-some =
-    { $notetype-count ->
-        [one] Sharing { $selected } of { $total } fields from { $included-count } of { $notetype-count } note type.
-       *[other] Sharing { $selected } of { $total } fields from { $included-count } of { $notetype-count } note types.
-    }
 qt-misc-campaign-preferences = Sharing preferences
 qt-misc-campaign-save = Save preferences
 qt-misc-campaign-note-types = Note types
-qt-misc-campaign-templates = Card templates
-qt-misc-campaign-template-help = Include the layout of each selected template.
-qt-misc-campaign-fields = Note fields
-qt-misc-campaign-field-help = Card text could help future schedulers learn which material is harder to remember.
-qt-misc-campaign-selected = { $selected } of { $total } selected
-qt-misc-campaign-find = Find a field
 qt-misc-campaign-include-all = Include all
 qt-misc-campaign-exclude-all = Exclude all
 qt-misc-campaign-saved = Choose each home deck and subdeck separately. A card and its review history are included when both its deck and note type are checked. Future manual and automatic uploads from this profile use your saved choices.
@@ -38,7 +22,7 @@ qt-misc-campaign-transfer = How uploads work
 qt-misc-campaign-consent = A random ID syncs with your collection so the campaign can group donations from your devices. Dropbox delivers the file to the campaign. For files over 150 MB, Anki sends the collection in chunks through the campaign’s Cloudflare service to Dropbox.
 qt-misc-campaign-monthly-help = Automatic uploads use your saved sharing preferences without asking for confirmation. If you upload manually and reminders are on, Anki reminds you when you next open this profile after a month. You can then review your sharing preferences and decide whether to upload again.
 qt-misc-campaign-public = Allow my shared data to be published as an open dataset
-qt-misc-campaign-public-help = Optional. If checked, the campaign may publish your uploaded data (cards, review history and the fields you chose to share) as an open dataset that anyone can download and reuse, including researchers. Uploads never include tags, deck or preset names, add-on data or media. Be careful with the fields you share: private conversations or personal information they contain would be published too. You can withdraw at any time: we then leave your data out of future releases, but copies others have already downloaded are outside our control.
+qt-misc-campaign-public-help = Optional. If checked, the campaign may publish your uploaded data (review history, scheduling data, and the names of your note types, fields and card templates) as an open dataset that anyone can download and reuse, including researchers. Uploads never include card text, card layouts, tags, deck or preset names, add-on data or media. You can withdraw at any time: we then leave your data out of future releases, but copies others have already downloaded are outside our control.
 qt-misc-campaign-id = Your campaign ID: { $id }
 qt-misc-campaign-id-help = Quote this ID if you ask the campaign to withdraw or delete your uploaded data. Contact details are on the campaign page.
 qt-misc-campaign-id-copy = Copy

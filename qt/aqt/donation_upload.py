@@ -7,6 +7,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
 from typing import BinaryIO
@@ -14,7 +15,9 @@ from urllib.parse import urljoin
 
 import aiohttp
 from aiohttp.abc import AbstractStreamWriter
+from aiohttp.helpers import get_env_proxy_for_url
 from aiohttp.payload import Payload
+from yarl import URL
 
 from aqt.qt import QDialog, QThread, pyqtSignal
 
@@ -58,14 +61,28 @@ async def _retry(
     return await attempt()
 
 
+async def _env_proxy(url: str) -> tuple[URL | None, aiohttp.BasicAuth | None]:
+    """The environment proxy for `url`, as aiohttp picks it with `trust_env`."""
+    with suppress(LookupError):
+        # Reading the system proxy settings can block.
+        return await asyncio.to_thread(get_env_proxy_for_url, URL(url))
+    return None, None
+
+
 async def _post(
     session: aiohttp.ClientSession,
     url: str,
     headers: dict[str, str],
     body: Payload | None = None,
 ) -> dict:
+    proxy, proxy_auth = await _env_proxy(url)
     async with session.post(
-        url, headers=headers, data=body, allow_redirects=False
+        url,
+        headers=headers,
+        data=body,
+        allow_redirects=False,
+        proxy=proxy,
+        proxy_auth=proxy_auth,
     ) as response:
         if response.status != 200:
             raise CampaignStatusError(response.status)
@@ -117,10 +134,13 @@ async def _send_archive(
     )
     # A stalled address must not delay other addresses for the same hostname.
     connector = aiohttp.TCPConnector(happy_eyeballs_delay=0.25)
+    # `trust_env` would also attach a ~/.netrc (or $NETRC) login to every
+    # request without auth, sending it to the broker and Dropbox, so `_post`
+    # applies the environment proxy itself.
     async with aiohttp.ClientSession(
         connector=connector,
         timeout=timeout,
-        trust_env=True,
+        trust_env=False,
         cookie_jar=aiohttp.DummyCookieJar(),
     ) as session:
         with path.open("rb") as file:
@@ -176,8 +196,9 @@ async def _send_archive(
                         ),
                         RETRY_DELAYS,
                     )
+        # Dropbox's content hash: 64 lowercase hexadecimal digits.
         receipt = data.get("content-hash")
-        return isinstance(receipt, str) and bool(re.fullmatch("[0-9a-f]+", receipt))
+        return isinstance(receipt, str) and bool(re.fullmatch("[0-9a-f]{64}", receipt))
 
 
 class CampaignUpload(QThread):

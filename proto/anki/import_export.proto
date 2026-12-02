@@ -37,19 +37,16 @@ service BackendImportExportService {
       returns (generic.Empty);
 }
 
-// Only the explicitly selected content is written to a campaign snapshot.
-message CampaignNotetypeSelection {
-  int64 notetype_id = 1;
-  // "id:<id>:<name>" keys, or "name:<name>" for legacy items without IDs.
-  repeated string fields = 2;
-  repeated string templates = 3;
-}
-
+// A campaign snapshot holds the review history and scheduling data of the
+// cards in the selected home decks and note types. Note fields and card
+// templates are always left blank.
 message ExportCampaignPackageRequest {
   string out_path = 1;
-  repeated CampaignNotetypeSelection selections = 2;
+  // Formerly per-note-type field and template selections.
+  reserved 2;
   string collection_id = 3;
   repeated int64 home_deck_ids = 4;
+  repeated int64 notetype_ids = 5;
 }
 
 message CampaignReviewCounts {

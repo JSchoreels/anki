@@ -529,7 +529,7 @@ class Collection(DeprecatedNamesMixin):
     def export_campaign_package(
         self,
         out_path: str,
-        selections: Sequence[import_export_pb2.CampaignNotetypeSelection],
+        notetype_ids: Sequence[int],
         collection_id: str,
         home_deck_ids: Sequence[int] | None = None,
     ) -> None:
@@ -539,7 +539,7 @@ class Collection(DeprecatedNamesMixin):
             ]
         self._backend.export_campaign_package(
             out_path=out_path,
-            selections=selections,
+            notetype_ids=notetype_ids,
             collection_id=collection_id,
             home_deck_ids=home_deck_ids,
         )
