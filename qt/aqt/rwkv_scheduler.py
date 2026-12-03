@@ -24424,6 +24424,14 @@ def _invalidate_rwkv_review_input_caches(mw: object) -> int:
     return generation
 
 
+def target_retentions_did_change(mw: object) -> None:
+    """Invalidate cached RWKV review targets and scores after the values a
+    rwkv_review_will_use_target_retentions filter returns have changed. Study
+    queues pick up the change at their next refresh."""
+
+    _invalidate_rwkv_review_input_caches(mw)
+
+
 def dynamic_desired_retention_did_change(mw: object) -> None:
     """Invalidate RWKV targets and refresh study queues after provider changes."""
 
@@ -24885,6 +24893,47 @@ def _dynamic_desired_retention_targets_for_inputs(
 
 
 def _dynamic_desired_retention_targets_for_current_retentions(
+    reviewer: object,
+    current_retentions: Iterable[tuple[int, float | None]],
+) -> dict[int, float]:
+    """Targets that replace the cards' own, by card id: a desired-retention
+    provider's, then those changed by rwkv_review_will_use_target_retentions
+    filters. Without a registered filter this is the provider's alone."""
+    from aqt import gui_hooks
+
+    target_filter = gui_hooks.rwkv_review_will_use_target_retentions
+    if not target_filter.count():
+        return _provider_target_retentions(reviewer, current_retentions)
+
+    current = {
+        card_id: target_retention
+        for card_id, target_retention in current_retentions
+        if target_retention is not None
+    }
+    provider_targets = _provider_target_retentions(reviewer, current.items())
+    resolved = {**current, **provider_targets}
+    try:
+        filtered = target_filter(dict(resolved))
+    except Exception:
+        logger.exception("RWKV target retention filter failed; ignoring it")
+        return provider_targets
+
+    targets = dict(provider_targets)
+    for card_id, target_retention in filtered.items():
+        resolved_target = resolved.get(card_id)
+        if (
+            resolved_target is not None
+            and _valid_probability(target_retention)
+            and 0 < target_retention < 1
+            and not math.isclose(
+                float(target_retention), resolved_target, rel_tol=0.0, abs_tol=1e-9
+            )
+        ):
+            targets[card_id] = float(target_retention)
+    return targets
+
+
+def _provider_target_retentions(
     reviewer: object,
     current_retentions: Iterable[tuple[int, float | None]],
 ) -> dict[int, float]:

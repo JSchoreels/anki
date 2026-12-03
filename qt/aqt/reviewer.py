@@ -1148,6 +1148,7 @@ class Reviewer:
             self, "_desired_retention_override_is_final", False
         )
         aqt.rwkv_scheduler.set_answer_rwkv_metadata(answer, self, self.card, ease)
+        answer = gui_hooks.reviewer_will_commit_answer(answer, self, self.card)
         logger.debug(
             "reviewer built answer: card_id=%s ease=%s build_elapsed_ms=%.1f elapsed_ms=%.1f",
             self.card.id,
