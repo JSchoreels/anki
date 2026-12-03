@@ -1,6 +1,7 @@
 # Copyright: Anki Software, LLC and contributors
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
+import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
@@ -165,6 +166,25 @@ RWKV_SIZE_MODELS = {
     ),
     RWKV_MODEL_TINY: RwkvSizeModels(RWKV_TINY_TWO_HEAD_MODEL, RWKV_TINY_INSTANT_MODEL),
 }
+# The next family's size mapping (release candidate, not the default):
+# `ANKI_RWKV_NEXT_FAMILY=1` runs each size on its next-family models, for
+# testing before a release decision. They have no answer-time heads yet, and
+# the Tiny pair has no instant ensemble (SM170 was fitted on the SM130 pair).
+# The model keys are part of the replay key, so switching rebuilds the state
+# once each way.
+RWKV_NEXT_FAMILY_SIZE_MODELS = {
+    RWKV_MODEL_BIG: RwkvSizeModels(
+        RWKV_NEXT_BIG_TWO_HEAD_MODEL, RWKV_NEXT_BIG_INSTANT_MODEL
+    ),
+    RWKV_MODEL_SMALL: RwkvSizeModels(
+        RWKV_NEXT_SMALL_TWO_HEAD_MODEL, RWKV_NEXT_SMALL_INSTANT_MODEL
+    ),
+    RWKV_MODEL_TINY: RwkvSizeModels(
+        RWKV_NEXT_TINY_TWO_HEAD_MODEL, RWKV_NEXT_TINY_INSTANT_MODEL
+    ),
+}
+if os.environ.get("ANKI_RWKV_NEXT_FAMILY") == "1":
+    RWKV_SIZE_MODELS = RWKV_NEXT_FAMILY_SIZE_MODELS
 # Profile opt-out (default off): with both schedulers, the size's two-head
 # model alone for both instead of the pair, about half the memory with
 # slightly worse RWKV-Instant predictions. Only matters when presets use both
