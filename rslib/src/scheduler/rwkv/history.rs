@@ -328,6 +328,74 @@ mod tests {
         Ok(())
     }
 
+    /// Timing (ignored): the native history builder and its protobuf
+    /// encoding, the part of a full RWKV replay before Python packs the rows
+    /// for the runtime. `ANKI_RWKV_HISTORY_BENCH_REVIEWS` (default 1,000,000)
+    /// reviews over 20,000 review cards, one deck.
+    ///
+    /// ```sh
+    /// cargo test --release -p anki --lib rwkv_history_builder_bench -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    fn rwkv_history_builder_bench() -> Result<()> {
+        use prost::Message;
+        let reviews: i64 = std::env::var("ANKI_RWKV_HISTORY_BENCH_REVIEWS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1_000_000);
+        let cards = 20_000_i64;
+        let mut col = Collection::new();
+        let mut ids = Vec::with_capacity(cards as usize);
+        for index in 0..cards {
+            let mut card = Card::new(NoteId(10 + index / 2), 0, DeckId(1), 0);
+            card.ctype = CardType::Review;
+            col.add_card(&mut card)?;
+            ids.push(card.id);
+        }
+        let start = 1_600_000_000_000_i64;
+        col.transact_no_undo(|col| {
+            for index in 0..reviews {
+                col.storage.add_revlog_entry(
+                    &RevlogEntry {
+                        id: RevlogId(start + index * 30_000),
+                        cid: ids[(index % cards) as usize],
+                        usn: Usn(0),
+                        button_chosen: (1 + index % 4) as u8,
+                        interval: 3,
+                        ease_factor: 2_500,
+                        taken_millis: (1_000 + index % 9_000) as u32,
+                        review_kind: if index < cards {
+                            RevlogReviewKind::Learning
+                        } else {
+                            RevlogReviewKind::Review
+                        },
+                        ..Default::default()
+                    },
+                    false,
+                )?;
+            }
+            Ok(())
+        })?;
+        for sample in 0..3 {
+            let started = std::time::Instant::now();
+            let output = col.rwkv_historical_review_inputs(Default::default())?;
+            let built = started.elapsed().as_secs_f64();
+            let started = std::time::Instant::now();
+            let bytes = output.encode_to_vec();
+            let encoded = started.elapsed().as_secs_f64();
+            println!(
+                "sample {sample}: {} rows, build {built:.3} s ({:.2} us/review), encode {encoded:.3} s                  ({:.2} us/review), {} bytes ({:.1} B/review)",
+                output.reviews.len(),
+                built / reviews as f64 * 1e6,
+                encoded / reviews as f64 * 1e6,
+                bytes.len(),
+                bytes.len() as f64 / reviews as f64
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn answer_time_history_features_follow_the_canonical_history() -> Result<()> {
         let mut col = Collection::new();
