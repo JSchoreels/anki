@@ -79,6 +79,27 @@ pub enum ModelKind {
     /// 2026-11 release candidate, in SM115's place; 346-input answer-time
     /// head (SM138).
     Sm130Io,
+    /// The next family (D-1203-03, D-1203-05): every model below was trained
+    /// with the six session inputs (SM179, 98 inputs) and needs show times.
+    /// Big two-head with session inputs (SM187): the show-time big model
+    /// (SM91s2)'s cool-down epoch with the session inputs; big engine.
+    Sm187,
+    /// Big Instant-Only with session inputs (SM188): the show-time
+    /// instant-only big model (SM99)'s two epochs with the session inputs;
+    /// big engine, instant-only.
+    Sm188,
+    /// Small two-head with session inputs (SM185) plus one extra training
+    /// pass (SM195 control, SM197): small plan.
+    Sm195Th,
+    /// Small Instant-Only with session inputs (SM185) plus one extra pass
+    /// (SM197): small plan, instant-only.
+    Sm197Sio,
+    /// Six-layer Tiny two-head with session inputs (SM183) plus one extra
+    /// pass (SM197): six-layer plan.
+    Sm197Tth,
+    /// Six-layer Tiny Instant-Only with session inputs (SM183) plus one
+    /// extra pass (SM189 control, SM197): six-layer plan, instant-only.
+    Sm189Tio,
 }
 
 impl ModelKind {
@@ -103,6 +124,12 @@ impl ModelKind {
             "sm115" => Ok(Self::Sm115),
             "sm130th" => Ok(Self::Sm130Th),
             "sm130io" => Ok(Self::Sm130Io),
+            "sm187" => Ok(Self::Sm187),
+            "sm188" => Ok(Self::Sm188),
+            "sm195th" => Ok(Self::Sm195Th),
+            "sm197sio" => Ok(Self::Sm197Sio),
+            "sm197tth" => Ok(Self::Sm197Tth),
+            "sm189tio" => Ok(Self::Sm189Tio),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "unknown RWKV model",
@@ -132,15 +159,22 @@ impl ModelKind {
                 | Self::Sm115
                 | Self::Sm130Th
                 | Self::Sm130Io
+                | Self::Sm187
+                | Self::Sm188
+                | Self::Sm195Th
+                | Self::Sm197Sio
+                | Self::Sm197Tth
+                | Self::Sm189Tio
         )
     }
 
     /// Checkpoints trained with the six session inputs (SM179,
     /// `session_inputs.rs`): 98 inputs instead of 92, read from show times
     /// ([`super::ReviewInput::show_millis`]). The weights must agree (the
-    /// width of their first layer), or the model is refused at load. No
-    /// released model has them yet; a model key added for one returns `true`
-    /// here.
+    /// width of their first layer), or the model is refused at load. The
+    /// next-family candidates (SM187, SM188, and the Small and Tiny models
+    /// after one extra pass) have them; no model of the 2026-11-28 release
+    /// does.
     pub fn session_inputs(self) -> bool {
         match self {
             Self::Legacy
@@ -162,6 +196,12 @@ impl ModelKind {
             | Self::Sm115
             | Self::Sm130Th
             | Self::Sm130Io => false,
+            Self::Sm187
+            | Self::Sm188
+            | Self::Sm195Th
+            | Self::Sm197Sio
+            | Self::Sm197Tth
+            | Self::Sm189Tio => true,
         }
     }
 
@@ -177,12 +217,16 @@ impl ModelKind {
                 | Self::Sm113
                 | Self::Sm115
                 | Self::Sm130Io
+                | Self::Sm188
+                | Self::Sm197Sio
+                | Self::Sm189Tio
         )
     }
 
-    /// The small architecture; `Legacy` and `Sm99` run on the big engine.
+    /// The small architecture; `Legacy`, `Sm99`, `Sm187` and `Sm188` run on
+    /// the big engine.
     fn small(self) -> bool {
-        !matches!(self, Self::Legacy | Self::Sm99)
+        !matches!(self, Self::Legacy | Self::Sm99 | Self::Sm187 | Self::Sm188)
     }
 
     /// Whether the model runs on the primary engine (`super::RwkvInference`)
@@ -197,9 +241,11 @@ impl ModelKind {
     /// refused, so a key never runs another size's weights.
     fn module_layers(self) -> Option<[usize; 5]> {
         match self {
-            Self::Legacy | Self::Sm99 => None,
+            Self::Legacy | Self::Sm99 | Self::Sm187 | Self::Sm188 => None,
             Self::Sm101 | Self::Sm106 | Self::Sm115 => Some([1, 4, 1, 3, 3]),
-            Self::Sm130Th | Self::Sm130Io => Some([1, 2, 1, 1, 1]),
+            Self::Sm130Th | Self::Sm130Io | Self::Sm197Tth | Self::Sm189Tio => {
+                Some([1, 2, 1, 1, 1])
+            }
             _ => Some([2, 4, 1, 3, 3]),
         }
     }
@@ -1590,6 +1636,12 @@ mod tests {
             ModelKind::Sm115 => "../qt/aqt/rwkv_inference/sm115/weights.f32.bin",
             ModelKind::Sm130Th => "../qt/aqt/rwkv_inference/sm130th/weights.f32.bin",
             ModelKind::Sm130Io => "../qt/aqt/rwkv_inference/sm130io/weights.f32.bin",
+            ModelKind::Sm187 => "../qt/aqt/rwkv_inference/sm187/weights.f32.bin",
+            ModelKind::Sm188 => "../qt/aqt/rwkv_inference/sm188/weights.f32.bin",
+            ModelKind::Sm195Th => "../qt/aqt/rwkv_inference/sm195th/weights.f32.bin",
+            ModelKind::Sm197Sio => "../qt/aqt/rwkv_inference/sm197sio/weights.f32.bin",
+            ModelKind::Sm197Tth => "../qt/aqt/rwkv_inference/sm197tth/weights.f32.bin",
+            ModelKind::Sm189Tio => "../qt/aqt/rwkv_inference/sm189tio/weights.f32.bin",
         });
         RwkvRuntime::load_with_precision(path, 0.9, 36_500, precision, model).unwrap()
     }

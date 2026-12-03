@@ -583,6 +583,33 @@ def test_tiny_instant_model_is_sm130io_and_instant_only():
     assert (root / "sm115" / "architecture.json").exists()
 
 
+def test_next_family_models_are_bundled_with_session_inputs():
+    # The next family (session inputs, SM179): bundled and loadable by key,
+    # never a profile's model key; the Instant-Only ones serve no curve.
+    # Each package says 98 inputs and "extra_inputs": "session".
+    root = Path(rwkv_scheduler.__file__).parent / "rwkv_inference"
+    two_head = ("sm187", "sm195th", "sm197tth")
+    instant = ("sm188", "sm197sio", "sm189tio")
+    layers = {
+        "sm195th": [2, 4, 1, 3, 3],
+        "sm197sio": [2, 4, 1, 3, 3],
+        "sm197tth": [1, 2, 1, 1, 1],
+        "sm189tio": [1, 2, 1, 1, 1],
+    }
+    for model in two_head + instant:
+        assert RWKV_MODEL_FILES[model] == Path(f"{model}/weights.f32.bin")
+        assert (root / RWKV_MODEL_FILES[model]).exists()
+        assert model not in RWKV_MODELS
+        assert (model in RWKV_INSTANT_ONLY_MODELS) == (model in instant)
+        spec = json.loads((root / model / "architecture.json").read_text())
+        assert spec["card_features"] == 98
+        assert spec["extra_inputs"] == "session"
+        if model in layers:
+            assert [s["n_layers"] for s in spec["streams"]] == layers[model]
+    for model in instant:
+        assert RwkvRuntimeModels(model).curve_model is None
+
+
 def test_tiny_two_head_model_is_sm130th_and_a_full_model():
     # The six-layer Tiny two-head model (SM130): bundled, never a profile's
     # model key, a full model (it serves the curve) on the six-layer plan,

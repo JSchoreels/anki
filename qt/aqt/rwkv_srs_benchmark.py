@@ -51,10 +51,13 @@ from aqt.rwkv_scheduler import (
 
 logger = logging.getLogger(__name__)
 
-_PACKED_PREDICTION_REQUEST_MAGIC = b"ARWKVPR2"
-_PACKED_WARM_UP_REVIEW_MAGIC = b"ARWKVWU2"
+# Version 3 rows end with the show time (presence bit 13) for models with
+# session inputs (SM179); the native runtime still reads version 2.
+_PACKED_PREDICTION_REQUEST_MAGIC = b"ARWKVPR3"
+_PACKED_WARM_UP_REVIEW_MAGIC = b"ARWKVWU3"
 _PACKED_PREDICTION_REQUEST_HEADER = struct.Struct("<8sI")
-_PACKED_PREDICTION_REQUEST_ROW = struct.Struct("<IqqqqBBqqqqqffffB")
+_PACKED_PREDICTION_REQUEST_ROW = struct.Struct("<IqqqqBBqqqqqffffBq")
+_PACKED_SHOW_MILLIS_PRESENT = 1 << 13
 _RUST_WARMUP_CHUNK_SIZE = 16_384
 _RUST_STATE_ONLY_WARMUP_CHUNK_SIZE = 16_384
 
@@ -1794,6 +1797,7 @@ def _packed_review_input_row(
         day_offset_value = review_input.day_offset
         current_elapsed_days_value = review_input.current_elapsed_days
         current_elapsed_seconds_value = review_input.current_elapsed_seconds
+        show_millis_value = review_input.show_millis
     else:
         if review_input.day_offset is None:
             raise ValueError("RWKV Memorised query input has no review day")
@@ -1804,6 +1808,8 @@ def _packed_review_input_row(
         day_offset_value = query_day
         current_elapsed_days_value = elapsed_days
         current_elapsed_seconds_value = elapsed_days * 86_400
+        # A hypothetical query on a scheduler day has no show time of its own.
+        show_millis_value = None
 
     ease = optional_i64(ease_value, 3)
     duration_millis = optional_i64(duration_millis_value, 4)
@@ -1815,6 +1821,7 @@ def _packed_review_input_row(
     target_retention_hard = optional_f32(review_input.target_retentions[1], 10)
     target_retention_good = optional_f32(review_input.target_retentions[2], 11)
     target_retention_easy = optional_f32(review_input.target_retentions[3], 12)
+    show_millis = optional_i64(show_millis_value, 13)
 
     return _PACKED_PREDICTION_REQUEST_ROW.pack(
         presence,
@@ -1834,6 +1841,7 @@ def _packed_review_input_row(
         target_retention_good,
         target_retention_easy,
         1 if review_input.enforce_grade_order else 0,
+        show_millis,
     )
 
 
@@ -1846,12 +1854,14 @@ def _packed_warm_up_reviews(reviews: Sequence[RwkvReviewInput]) -> bytes:
     )
     if isinstance(reviews, NativeReviewInputs):
         # Canonical answers carry every optional integer (bits 0–8), including
-        # the -1 elapsed sentinel for a first review, and no retention targets.
+        # the -1 elapsed sentinel for a first review, no retention targets,
+        # and the show time Rust computed from the revlog (bit 13).
         pack = _PACKED_PREDICTION_REQUEST_ROW.pack
+        presence = 0x1FF | _PACKED_SHOW_MILLIS_PRESENT
         for row in reviews.rows:
             payload.extend(
                 pack(
-                    0x1FF,
+                    presence,
                     row.card_id,
                     row.note_id,
                     row.deck_id,
@@ -1868,6 +1878,7 @@ def _packed_warm_up_reviews(reviews: Sequence[RwkvReviewInput]) -> bytes:
                     0.0,
                     0.0,
                     True,
+                    row.show_millis,
                 )
             )
     else:

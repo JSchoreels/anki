@@ -52,6 +52,9 @@ impl Collection {
                     day_offset: review.day_offset,
                     elapsed_days: review.elapsed_days,
                     elapsed_seconds: review.elapsed_seconds,
+                    // Session inputs (SM179): shown at the answer time minus
+                    // the raw revlog duration, as in training.
+                    show_millis: row.review_id - row.duration_millis,
                 });
                 metadata
                     .previous_review_id_by_card
@@ -366,6 +369,11 @@ mod tests {
         // The same rows the warm-up replays, pushed in order.
         let canonical = col.rwkv_historical_review_inputs(Default::default())?;
         assert_eq!(canonical.reviews.len(), 4);
+        // Session inputs (SM179): each row is shown at its id minus its
+        // revlog duration.
+        for (review, (_, offset, _, millis)) in canonical.reviews.iter().zip(reviews) {
+            assert_eq!(review.show_millis, start + offset * day - i64::from(millis));
+        }
         let mut expected = crate::rwkv::AnswerTimeHistory::new();
         for review in &canonical.reviews {
             expected.push(review.card_id, review.ease, review.duration_millis);

@@ -177,6 +177,7 @@ impl RwkvInference {
         for request in requests.try_iter()? {
             parsed_requests.push(parse_rwkv_prediction_request(&request?)?);
         }
+        fill_live_request_show_times(&mut parsed_requests);
         let history = history
             .into_iter()
             .map(|row| {
@@ -383,7 +384,7 @@ impl RwkvInference {
                         target_retention_easy,
                     ],
                     enforce_grade_order,
-                    show_millis: None,
+                    show_millis: live_show_millis(is_query, duration_millis, rwkv_now_millis()),
                 },
                 rwkv::ReviewState {
                     card: card_state.map(|state| state.as_bytes()),
@@ -429,6 +430,7 @@ impl RwkvInference {
         for request in requests.try_iter()? {
             parsed_requests.push(parse_rwkv_prediction_request(&request?)?);
         }
+        fill_live_request_show_times(&mut parsed_requests);
 
         self.inner
             .predict_many(parsed_requests)
@@ -536,6 +538,7 @@ impl RwkvInference {
         for request in requests.try_iter()? {
             parsed_requests.push(parse_rwkv_prediction_request(&request?)?);
         }
+        fill_live_request_show_times(&mut parsed_requests);
 
         self.inner
             .predict_retrievability_many(parsed_requests)
@@ -551,6 +554,7 @@ impl RwkvInference {
         for input in inputs.try_iter()? {
             parsed_inputs.push(parse_rwkv_review_input(&input?)?);
         }
+        fill_live_show_times(&mut parsed_inputs);
 
         py.detach(|| {
             self.inner
@@ -564,7 +568,8 @@ impl RwkvInference {
         py: Python<'_>,
         inputs: &Bound<'_, PyBytes>,
     ) -> PyResult<Py<PyBytes>> {
-        let parsed_inputs = parse_packed_rwkv_review_inputs(inputs.as_bytes())?;
+        let mut parsed_inputs = parse_packed_rwkv_review_inputs(inputs.as_bytes())?;
+        fill_live_show_times(&mut parsed_inputs);
         let outputs = py
             .detach(|| {
                 self.inner
@@ -583,11 +588,11 @@ impl RwkvInference {
         requests: &Bound<'_, PyBytes>,
         state_columns: &Bound<'_, PyAny>,
     ) -> PyResult<Vec<f32>> {
+        let mut parsed_requests =
+            parse_packed_rwkv_prediction_requests(requests.as_bytes(), state_columns)?;
+        fill_live_request_show_times(&mut parsed_requests);
         self.inner
-            .predict_retrievability_many(parse_packed_rwkv_prediction_requests(
-                requests.as_bytes(),
-                state_columns,
-            )?)
+            .predict_retrievability_many(parsed_requests)
             .map_err(|err| PyException::new_err(err.to_string()))
     }
 
@@ -597,11 +602,13 @@ impl RwkvInference {
         query_inputs: &Bound<'_, PyAny>,
         snapshot: &Bound<'_, PyAny>,
     ) -> PyResult<Vec<f32>> {
-        let answer = parse_rwkv_review_input(answer)?;
+        let mut answer = parse_rwkv_review_input(answer)?;
         let mut parsed_query_inputs = Vec::new();
         for query_input in query_inputs.try_iter()? {
             parsed_query_inputs.push(parse_rwkv_review_input(&query_input?)?);
         }
+        fill_live_show_times(std::slice::from_mut(&mut answer));
+        fill_live_show_times(&mut parsed_query_inputs);
         let snapshot = parse_rwkv_workload_snapshot(snapshot)?;
 
         self.inner
@@ -623,6 +630,8 @@ impl RwkvInference {
         for query_input in query_inputs.try_iter()? {
             parsed_query_inputs.push(parse_rwkv_review_input(&query_input?)?);
         }
+        fill_live_show_times(&mut parsed_answers);
+        fill_live_show_times(&mut parsed_query_inputs);
         let snapshot = parse_rwkv_workload_snapshot(snapshot)?;
 
         self.inner
@@ -648,6 +657,8 @@ impl RwkvInference {
         for query_input in query_inputs.try_iter()? {
             parsed_query_inputs.push(parse_rwkv_review_input(&query_input?)?);
         }
+        fill_live_show_times(&mut parsed_answers);
+        fill_live_show_times(&mut parsed_query_inputs);
 
         py.detach(|| {
             self.inner
@@ -1487,6 +1498,9 @@ fn parse_rwkv_prediction_request(
 }
 
 const PACKED_PREDICTION_REQUEST_MAGIC: &[u8; 8] = b"ARWKVPR2";
+/// Version 3 rows end with the show time (presence bit 13), for models with
+/// session inputs (SM179).
+const PACKED_PREDICTION_REQUEST_MAGIC_V3: &[u8; 8] = b"ARWKVPR3";
 
 fn parse_packed_rwkv_prediction_requests(
     requests: &[u8],
@@ -1494,16 +1508,20 @@ fn parse_packed_rwkv_prediction_requests(
 ) -> PyResult<Vec<rwkv::ReviewPredictionRequest>> {
     let mut cursor = PackedPredictionRequestCursor::new(requests);
     let magic = cursor.read_array::<8>()?;
-    if &magic != PACKED_PREDICTION_REQUEST_MAGIC {
+    let with_show = if &magic == PACKED_PREDICTION_REQUEST_MAGIC_V3 {
+        true
+    } else if &magic == PACKED_PREDICTION_REQUEST_MAGIC {
+        false
+    } else {
         return Err(PyException::new_err("invalid RWKV packed request header"));
-    }
+    };
 
     let request_count = cursor.read_u32()? as usize;
     let states = parse_packed_prediction_request_states(state_columns, request_count)?;
     let mut parsed_requests = Vec::with_capacity(request_count);
     for state in states {
         parsed_requests.push(rwkv::ReviewPredictionRequest {
-            input: read_packed_rwkv_review_input(&mut cursor)?,
+            input: read_packed_rwkv_review_input(&mut cursor, with_show)?,
             state,
         });
     }
@@ -1518,20 +1536,26 @@ fn parse_packed_rwkv_prediction_requests(
 }
 
 const PACKED_WARM_UP_REVIEW_MAGIC: &[u8; 8] = b"ARWKVWU2";
+/// Version 3 rows end with the show time (presence bit 13).
+const PACKED_WARM_UP_REVIEW_MAGIC_V3: &[u8; 8] = b"ARWKVWU3";
 
 fn parse_packed_rwkv_review_inputs(reviews: &[u8]) -> PyResult<Vec<rwkv::ReviewInput>> {
     let mut cursor = PackedPredictionRequestCursor::new(reviews);
     let magic = cursor.read_array::<8>()?;
-    if &magic != PACKED_WARM_UP_REVIEW_MAGIC {
+    let with_show = if &magic == PACKED_WARM_UP_REVIEW_MAGIC_V3 {
+        true
+    } else if &magic == PACKED_WARM_UP_REVIEW_MAGIC {
+        false
+    } else {
         return Err(PyException::new_err(
             "invalid RWKV packed warm-up review header",
         ));
-    }
+    };
 
     let review_count = cursor.read_u32()? as usize;
     let mut parsed_reviews = Vec::with_capacity(review_count);
     for _ in 0..review_count {
-        parsed_reviews.push(read_packed_rwkv_review_input(&mut cursor)?);
+        parsed_reviews.push(read_packed_rwkv_review_input(&mut cursor, with_show)?);
     }
 
     if !cursor.is_finished() {
@@ -1545,6 +1569,7 @@ fn parse_packed_rwkv_review_inputs(reviews: &[u8]) -> PyResult<Vec<rwkv::ReviewI
 
 fn read_packed_rwkv_review_input(
     cursor: &mut PackedPredictionRequestCursor<'_>,
+    with_show: bool,
 ) -> PyResult<rwkv::ReviewInput> {
     let presence = cursor.read_u32()?;
     let card_id = cursor.read_i64()?;
@@ -1563,6 +1588,11 @@ fn read_packed_rwkv_review_input(
     let target_retention_good = cursor.read_f32()?;
     let target_retention_easy = cursor.read_f32()?;
     let enforce_grade_order = cursor.read_bool()?;
+    let show_millis = if with_show {
+        optional_i64(presence, 13, cursor.read_i64()?)
+    } else {
+        None
+    };
 
     Ok(rwkv::ReviewInput {
         card_id,
@@ -1583,8 +1613,49 @@ fn read_packed_rwkv_review_input(
             optional_f32(presence, 12, target_retention_easy),
         ],
         enforce_grade_order,
-        show_millis: None,
+        show_millis,
     })
+}
+
+/// The current wall-clock time in Unix milliseconds: the show time of a card
+/// asked about now.
+fn rwkv_now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+/// The show time of a live input without one: a query is shown now; an answer
+/// given now was shown its duration earlier (the history replay's
+/// `review id - duration`). Models without session inputs never read it.
+fn live_show_millis(is_query: bool, duration_millis: Option<i64>, now: i64) -> Option<i64> {
+    if is_query {
+        Some(now)
+    } else {
+        duration_millis.map(|duration| now - duration)
+    }
+}
+
+/// Fills the show time of live inputs (the reviewer, queue and stats scoring,
+/// Card Info) that do not carry one. Replay and historical paths keep theirs:
+/// their rows carry the revlog's show times.
+fn fill_live_show_times(inputs: &mut [rwkv::ReviewInput]) {
+    let now = rwkv_now_millis();
+    for input in inputs {
+        if input.show_millis.is_none() {
+            input.show_millis = live_show_millis(input.is_query, input.duration_millis, now);
+        }
+    }
+}
+
+fn fill_live_request_show_times(requests: &mut [rwkv::ReviewPredictionRequest]) {
+    let now = rwkv_now_millis();
+    for request in requests {
+        let input = &mut request.input;
+        if input.show_millis.is_none() {
+            input.show_millis = live_show_millis(input.is_query, input.duration_millis, now);
+        }
+    }
 }
 
 fn parse_packed_prediction_request_states(

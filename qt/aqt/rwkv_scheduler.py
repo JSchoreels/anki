@@ -489,6 +489,11 @@ class RwkvReviewInput:
     remaining_steps: int | None = None
     in_filtered_deck: bool = False
     review_step_due_secs: int | None = None
+    # Show time in Unix milliseconds for models with session inputs (SM179):
+    # the review id minus the revlog duration for replayed answers. Live
+    # queries and answers leave it unset; the native runtime then uses the
+    # current time (minus the duration for an answer).
+    show_millis: int | None = None
 
 
 @dataclass(frozen=True)
@@ -22396,6 +22401,13 @@ def _read_rwkv_delta_records(
             raise ValueError("invalid RWKV state cache delta checksum")
         review_id, review_input = _decode_rwkv_delta_record(payload)
         if after_review_id < review_id <= until_review_id:
+            # The record format (and the history hash over it) predates show
+            # times; an answer's show time is its id minus its duration.
+            if review_input.duration_millis is not None:
+                review_input = replace(
+                    review_input,
+                    show_millis=review_id - review_input.duration_millis,
+                )
             records.append((review_id, review_input))
     return records
 
@@ -23015,6 +23027,9 @@ def _historical_rwkv_review_inputs(  # noqa: PLR0913
             current_normal_state_kind=normal_state_kind,
             current_elapsed_days=elapsed_days,
             current_elapsed_seconds=elapsed_seconds,
+            show_millis=(
+                review_id - duration_millis if duration_millis is not None else None
+            ),
         )
         review_ids.append(review_id)
         reviews.append(review_input)

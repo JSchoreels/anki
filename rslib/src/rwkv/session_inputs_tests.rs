@@ -306,8 +306,9 @@ fn write_weights(weights: &WeightMap, path: &std::path::Path) {
 }
 
 /// The runtime refuses weights whose width does not match the model key's
-/// session-input flag; no released model key has session inputs, and every
-/// bundled model (weights and architecture.json) has 92 inputs.
+/// session-input flag; no model key of the 2026-11-28 release has session
+/// inputs, and every bundled model (weights and architecture.json) has 92
+/// inputs except the next family's, which have 98 and say so.
 #[test]
 fn rwkv_runtime_checks_session_inputs_of_model_keys() {
     let kind = if SMALL_MODEL {
@@ -344,14 +345,21 @@ fn rwkv_runtime_checks_session_inputs_of_model_keys() {
         }
         let json: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&architecture).unwrap()).unwrap();
-        assert_eq!(json["card_features"], CARD_FEATURES, "{}", dir.display());
-        assert!(json.get("extra_inputs").is_none(), "{}", dir.display());
+        let key = dir.file_name().unwrap().to_str().unwrap();
+        let session = ModelKind::parse(key).is_ok_and(ModelKind::session_inputs);
+        let width = if session { 98 } else { CARD_FEATURES };
+        assert_eq!(json["card_features"], width, "{}", dir.display());
+        if session {
+            assert_eq!(json["extra_inputs"], "session", "{}", dir.display());
+        } else {
+            assert!(json.get("extra_inputs").is_none(), "{}", dir.display());
+        }
         for weights in ["weights.f32.bin", "weights.int8.bin"] {
             let path = dir.join(weights);
             if path.exists() {
                 assert_eq!(
                     WeightMap::load(&path).unwrap().card_features().unwrap(),
-                    CARD_FEATURES,
+                    width,
                     "{}",
                     path.display()
                 );

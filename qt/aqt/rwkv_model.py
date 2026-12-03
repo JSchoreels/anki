@@ -126,6 +126,15 @@ RWKV_TINY_INSTANT_MODEL_SM101 = "sm101"
 # profile stores "legacy", which is also the show-time big model (SM91s2)'s
 # model key).
 RWKV_BIG_INSTANT_MODEL = "sm99"
+# The next family (session inputs, SM179; D-1203-03 and D-1203-05): each
+# model needs every review's show time. Bundled and loadable by key; the
+# sizes switch to them only in the release candidate.
+RWKV_NEXT_BIG_TWO_HEAD_MODEL = "sm187"
+RWKV_NEXT_BIG_INSTANT_MODEL = "sm188"
+RWKV_NEXT_SMALL_TWO_HEAD_MODEL = "sm195th"
+RWKV_NEXT_SMALL_INSTANT_MODEL = "sm197sio"
+RWKV_NEXT_TINY_TWO_HEAD_MODEL = "sm197tth"
+RWKV_NEXT_TINY_INSTANT_MODEL = "sm189tio"
 # Models whose curve head is untrained: they serve RWKV-Instant only.
 RWKV_INSTANT_ONLY_MODELS = (
     RWKV_INSTANT_ONLY_MODEL,
@@ -135,6 +144,9 @@ RWKV_INSTANT_ONLY_MODELS = (
     RWKV_SMALL_INSTANT_MODEL_SM98,
     RWKV_TINY_INSTANT_MODEL_SM101,
     RWKV_TINY_INSTANT_MODEL_SM115,
+    RWKV_NEXT_BIG_INSTANT_MODEL,
+    RWKV_NEXT_SMALL_INSTANT_MODEL,
+    RWKV_NEXT_TINY_INSTANT_MODEL,
 )
 
 
@@ -181,6 +193,12 @@ RWKV_MODEL_FILES = {
     RWKV_BIG_INSTANT_MODEL: Path("sm99/weights.f32.bin"),
     RWKV_TINY_TWO_HEAD_MODEL: Path("sm130th/weights.f32.bin"),
     RWKV_TINY_TWO_HEAD_MODEL_SM106: Path("sm106/weights.f32.bin"),
+    RWKV_NEXT_BIG_TWO_HEAD_MODEL: Path("sm187/weights.f32.bin"),
+    RWKV_NEXT_BIG_INSTANT_MODEL: Path("sm188/weights.f32.bin"),
+    RWKV_NEXT_SMALL_TWO_HEAD_MODEL: Path("sm195th/weights.f32.bin"),
+    RWKV_NEXT_SMALL_INSTANT_MODEL: Path("sm197sio/weights.f32.bin"),
+    RWKV_NEXT_TINY_TWO_HEAD_MODEL: Path("sm197tth/weights.f32.bin"),
+    RWKV_NEXT_TINY_INSTANT_MODEL: Path("sm189tio/weights.f32.bin"),
 }
 
 

@@ -25083,6 +25083,7 @@ def test_embedded_rust_runtime_prefers_packed_warm_up_reviews() -> None:
             0.0,
             0.0,
             1,
+            0,
         ),
         header
         + _PACKED_PREDICTION_REQUEST_ROW.pack(
@@ -25103,10 +25104,57 @@ def test_embedded_rust_runtime_prefers_packed_warm_up_reviews() -> None:
             0.0,
             0.0,
             1,
+            0,
         ),
     ]
     header_size = struct.calcsize("<8sI")
     assert len(process.payloads[0]) == header_size + _PACKED_PREDICTION_REQUEST_ROW.size
+
+
+def test_packed_review_rows_carry_show_times() -> None:
+    """Session-input models (SM179) read each answer's show time: bit 13 and
+    the trailing i64 of a version-3 row; an unset show time packs as absent."""
+    from aqt.rwkv_srs_benchmark import (
+        _PACKED_PREDICTION_REQUEST_ROW,
+        _PACKED_WARM_UP_REVIEW_MAGIC,
+        _packed_review_input_row,
+        _packed_warm_up_reviews,
+    )
+
+    assert _PACKED_WARM_UP_REVIEW_MAGIC == b"ARWKVWU3"
+    review = replace(
+        _warm_up_review_input(card_id=1, note_id=10, ease=2),
+        show_millis=1_700_000_000_000 - 1234,
+    )
+    fields = _PACKED_PREDICTION_REQUEST_ROW.unpack(_packed_review_input_row(review))
+    assert fields[0] & (1 << 13)
+    assert fields[-1] == 1_700_000_000_000 - 1234
+    unset = _PACKED_PREDICTION_REQUEST_ROW.unpack(
+        _packed_review_input_row(_warm_up_review_input(card_id=1, note_id=10, ease=2))
+    )
+    assert not unset[0] & (1 << 13)
+    assert unset[-1] == 0
+    payload = _packed_warm_up_reviews([review])
+    assert payload.startswith(b"ARWKVWU3")
+
+
+def test_rwkv_delta_records_derive_show_times(tmp_path) -> None:
+    """Delta records predate show times: an answer's show time is its review
+    id minus its duration, as the full replay computes it."""
+    from aqt.rwkv_scheduler import (
+        _append_rwkv_delta_records,
+        _read_rwkv_delta_records,
+    )
+
+    path = tmp_path / "deltas.bin"
+    review = _warm_up_review_input(card_id=1, note_id=10, ease=3)
+    _append_rwkv_delta_records(path, [5_000_000], [review])
+    [(review_id, read)] = _read_rwkv_delta_records(
+        path, after_review_id=0, until_review_id=10_000_000
+    )
+    assert review_id == 5_000_000
+    assert read.show_millis == 5_000_000 - 1234
+    assert read.identity.card_id == 1
 
 
 def test_embedded_rust_runtime_packs_memorised_day_queries() -> None:
@@ -25180,6 +25228,7 @@ def test_embedded_rust_runtime_packs_memorised_day_queries() -> None:
             0.0,
             0.0,
             1,
+            0,
         )
         + _PACKED_PREDICTION_REQUEST_ROW.pack(
             presence,
@@ -25199,6 +25248,7 @@ def test_embedded_rust_runtime_packs_memorised_day_queries() -> None:
             0.0,
             0.0,
             1,
+            0,
         )
     ]
 
