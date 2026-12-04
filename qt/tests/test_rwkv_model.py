@@ -596,6 +596,8 @@ def test_next_family_models_are_bundled_with_session_inputs():
         "sm197tth": [1, 2, 1, 1, 1],
         "sm189tio": [1, 2, 1, 1, 1],
     }
+    head_inputs = {"sm187": 1306, "sm188": 1306, "sm195th": 474, "sm197sio": 474}
+    head_inputs |= {"sm197tth": 346, "sm189tio": 346}
     for model in two_head + instant:
         assert RWKV_MODEL_FILES[model] == Path(f"{model}/weights.f32.bin")
         assert (root / RWKV_MODEL_FILES[model]).exists()
@@ -606,6 +608,13 @@ def test_next_family_models_are_bundled_with_session_inputs():
         assert spec["extra_inputs"] == "session"
         if model in layers:
             assert [s["n_layers"] for s in spec["streams"]] == layers[model]
+        # Answer-time head (SM200) beside the weights, format 2.
+        for name in ("time_head.f32.bin", "time_head.int8.bin", "time_head.json"):
+            assert (root / model / name).exists()
+        head = json.loads((root / model / "time_head.json").read_text())
+        assert head["format_version"] == 2
+        hidden = head["weights"]["tensors"]["time_mlps.0.hidden.weight"]
+        assert hidden == [128, head_inputs[model]]
     for model in instant:
         assert RwkvRuntimeModels(model).curve_model is None
 

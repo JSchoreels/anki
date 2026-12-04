@@ -1972,8 +1972,20 @@ mod tests {
             (ModelKind::Sm106, "sm106/weights.f32.bin", true),
             (ModelKind::Sm130Th, "sm130th/weights.f32.bin", true),
             (ModelKind::Legacy, "RWKV_trained_on_5000_10000.bin", true),
+            // The next family's two-head models (session inputs, heads from
+            // SM200).
+            (ModelKind::Sm187, "sm187/weights.f32.bin", true),
+            (ModelKind::Sm195Th, "sm195th/weights.f32.bin", true),
+            (ModelKind::Sm197Tth, "sm197tth/weights.f32.bin", true),
         ] {
             check_answer_time_head_is_optional(model, file, same_day);
+        }
+        // The next family's Instant-Only models have heads too (SM200).
+        for model in [ModelKind::Sm188, ModelKind::Sm197Sio, ModelKind::Sm189Tio] {
+            assert!(
+                load(model, StatePrecision::F32).has_answer_time_head(),
+                "{model:?}"
+            );
         }
         // Instant-only models with a head of their own (SM99) answer alone;
         // the older ones (SM57, SM98, SM101) have none (small instant-only

@@ -14,11 +14,20 @@
 //! - `<key>-lowrank-vectors.json.gz`: the training repository scorer's outputs
 //!   at float32 state and at the size's shipped state format (Big and Small
 //!   `w8+lr2.16.4q6x8`, `t24_q6`; Tiny `w8+lr2.16.4q8x8`, `t24`).
+//! - `<key>-time-vectors.json.gz`: the answer-time head (SM200) of each model
+//!   at the rows of `<key>-vectors.json.gz` with a time label (not a card's
+//!   first review, duration > 0; same-day reviews included): the 26 history
+//!   features, the PyTorch head logits (float32 trunk + float32 head; int8 =
+//!   the int8 trunk + int8 head for Small and Tiny, the float32 trunk + int8
+//!   head for Big, which ships float32 weights only) and the revlog prefix the
+//!   history features come from.
 
 use std::io::Read;
 
 use super::*;
+use crate::rwkv::AnswerTimeHistory;
 use crate::rwkv::ModelKind;
+use crate::rwkv::ANSWER_TIME_BINS;
 
 #[derive(serde::Deserialize)]
 struct Row {
@@ -425,6 +434,230 @@ fn rwkv_next_family_state_matches_the_scorer() {
                     model.key
                 );
             }
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct AnswerTimeVectors {
+    /// The row of `<key>-vectors.json.gz` each time row is.
+    rows: Vec<usize>,
+    review_th: Vec<usize>,
+    explicit: Vec<Vec<f32>>,
+    fp32: Vec<Vec<f32>>,
+    int8: Vec<Vec<f32>>,
+    /// card id, grade, duration ms, elapsed days of each review
+    revlog: [Vec<i64>; 4],
+}
+
+#[derive(serde::Deserialize)]
+struct AnswerTimeUser {
+    name: String,
+    time: AnswerTimeVectors,
+}
+
+fn answer_time_fixture(key: &str) -> Vec<AnswerTimeUser> {
+    let bytes: &[u8] = match key {
+        "sm187" => include_bytes!("testdata/sm187-time-vectors.json.gz"),
+        "sm188" => include_bytes!("testdata/sm188-time-vectors.json.gz"),
+        "sm195th" => include_bytes!("testdata/sm195th-time-vectors.json.gz"),
+        "sm197sio" => include_bytes!("testdata/sm197sio-time-vectors.json.gz"),
+        "sm197tth" => include_bytes!("testdata/sm197tth-time-vectors.json.gz"),
+        "sm189tio" => include_bytes!("testdata/sm189tio-time-vectors.json.gz"),
+        _ => unreachable!(),
+    };
+    let mut data = Vec::new();
+    flate2::read::GzDecoder::new(bytes)
+        .read_to_end(&mut data)
+        .unwrap();
+    serde_json::from_slice(&data).unwrap()
+}
+
+fn package_dir(model: &Model) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../qt/aqt/rwkv_inference")
+        .join(model.key)
+}
+
+fn grade_softmax(logits: &[f32]) -> Vec<f64> {
+    (0..logits.len() / ANSWER_TIME_BINS)
+        .map(|grade| &logits[grade * ANSWER_TIME_BINS..(grade + 1) * ANSWER_TIME_BINS])
+        .flat_map(|grade| {
+            let max = grade.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+            let exp: Vec<f64> = grade.iter().map(|&v| (v as f64 - max).exp()).collect();
+            let sum: f64 = exp.iter().sum();
+            exp.into_iter().map(move |v| v / sum)
+        })
+        .collect()
+}
+
+/// Every next-family model has its answer-time head (SM200) beside its
+/// weights, format 2 (same-day queries answered), as wide as its layer plan
+/// gives (six-layer Tiny 346, Small 474, Big 1,306), and the engine loads it
+/// with the model (so Card Info, recall within S seconds and the rolling
+/// recalibration run for these models as for the 2026-11-28 heads).
+#[test]
+fn rwkv_next_family_answer_time_heads_load_beside_the_weights() {
+    for model in this_engine() {
+        let dir = package_dir(model);
+        let formats: &[&str] = if model.big {
+            &["f32"]
+        } else {
+            &["f32", "int8"]
+        };
+        for format in formats {
+            let weights = dir.join(format!("weights.{format}.bin"));
+            let inputs = answer_time_inputs(load(model, format).layer_plan);
+            let expected = match model.key {
+                "sm197tth" | "sm189tio" => 346,
+                "sm195th" | "sm197sio" => 474,
+                _ => 1306,
+            };
+            assert_eq!(inputs, expected, "{}", model.key);
+            let head = AnswerTimeHead::load_beside(&weights, inputs)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{} {format}: no answer-time head", model.key));
+            assert_eq!(head.inputs, inputs, "{} {format}", model.key);
+            assert!(head.same_day, "{} {format}", model.key);
+            let engine = RwkvInference::load(weights, 0.9, 36_500).unwrap();
+            assert!(engine.has_answer_time_head(), "{} {format}", model.key);
+            assert!(engine.session_inputs(), "{} {format}", model.key);
+        }
+    }
+}
+
+/// The 26 history features recomputed from each synthetic user's revlog equal
+/// the Python reference's at every published query, same-day ones included.
+#[test]
+fn rwkv_next_family_answer_time_history_matches_published_features() {
+    for model in this_engine() {
+        let mut maximum = 0.0_f32;
+        for user in answer_time_fixture(model.key) {
+            let [cards, grades, durations, elapsed] = &user.time.revlog;
+            let wanted: HashMap<usize, usize> = user
+                .time
+                .review_th
+                .iter()
+                .enumerate()
+                .map(|(index, &review_th)| (review_th, index))
+                .collect();
+            let mut history = AnswerTimeHistory::new();
+            let mut checked = 0;
+            for review in 0..cards.len() {
+                if let Some(&index) = wanted.get(&(review + 1)) {
+                    let actual = history.features(cards[review], elapsed[review]);
+                    for (feature, (&a, &b)) in
+                        actual.iter().zip(&user.time.explicit[index]).enumerate()
+                    {
+                        maximum = maximum.max((a - b).abs());
+                        assert!(
+                            (a - b).abs() <= 1e-6,
+                            "{} {} review {} feature {feature}: {a} != {b}",
+                            model.key,
+                            user.name,
+                            review + 1
+                        );
+                    }
+                    checked += 1;
+                }
+                history.push(cards[review], grades[review], durations[review]);
+            }
+            assert_eq!(checked, user.time.rows.len(), "{} {}", model.key, user.name);
+        }
+        println!(
+            "{} answer-time history features: maximum absolute error {maximum}",
+            model.key
+        );
+    }
+}
+
+/// The engine's answer-time inputs (the frozen trunk on the 98 published
+/// inputs, session inputs included) and the head reproduce the PyTorch head's
+/// grade-bin probabilities within 1e-5 at every time row, for both head
+/// formats (int8 = the int8 trunk + int8 head for Small and Tiny, the float32
+/// trunk + int8 head for Big), and the head's trunk pass gives the grade
+/// path's button probabilities bit for bit.
+#[test]
+fn rwkv_next_family_answer_time_head_matches_published_vectors() {
+    for model in this_engine() {
+        let vectors = fixture(model.key, "vectors");
+        let times = answer_time_fixture(model.key);
+        for format in ["f32", "int8"] {
+            let loaded = load(model, if model.big { "f32" } else { format });
+            let head =
+                AnswerTimeHead::load(&package_dir(model).join(format!("time_head.{format}.bin")))
+                    .unwrap();
+            assert_eq!(head.inputs, answer_time_inputs(loaded.layer_plan));
+            let (mut maximum, mut logit_maximum, mut checked) = (0.0_f64, 0.0_f32, 0);
+            for user in &times {
+                let rows = &vectors
+                    .iter()
+                    .find(|other| other.name == user.name)
+                    .unwrap()
+                    .rows;
+                let time_rows: HashMap<usize, usize> = user
+                    .time
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &row)| (row, index))
+                    .collect();
+                assert!(time_rows
+                    .keys()
+                    .all(|&row| row < rows.len() && rows[row].skip));
+                let mut states = ReviewStateMaps::default();
+                for (index, row) in rows.iter().enumerate() {
+                    let input = input(row);
+                    let heads = loaded.review(&row.features, states.state_ref(&input));
+                    if let Some(&time) = time_rows.get(&index) {
+                        let (frozen, buttons) =
+                            loaded.answer_time_inputs(&row.features, states.state_ref(&input));
+                        assert_eq!(
+                            buttons, heads.button_probabilities,
+                            "{} {} row {index}",
+                            model.key, user.name
+                        );
+                        let logits = head.logits(&frozen, &user.time.explicit[time]);
+                        let expected = if format == "f32" {
+                            &user.time.fp32[time]
+                        } else {
+                            &user.time.int8[time]
+                        };
+                        assert_eq!(logits.len(), 4 * ANSWER_TIME_BINS);
+                        for (&a, &b) in logits.iter().zip(expected) {
+                            logit_maximum = logit_maximum.max((a - b).abs());
+                        }
+                        for (bin, (a, b)) in grade_softmax(&logits)
+                            .into_iter()
+                            .zip(grade_softmax(expected))
+                            .enumerate()
+                        {
+                            maximum = maximum.max((a - b).abs());
+                            assert!(
+                                (a - b).abs() <= 1e-5,
+                                "{} {format} {} row {index} bin {bin}: {a} != {b}",
+                                model.key,
+                                user.name
+                            );
+                        }
+                        checked += 1;
+                    }
+                    if !row.skip {
+                        states.store(&input, heads.next_state);
+                    }
+                }
+            }
+            assert_eq!(
+                checked,
+                times.iter().map(|user| user.time.rows.len()).sum::<usize>(),
+                "{} {format}",
+                model.key
+            );
+            assert!(checked > 0);
+            println!(
+                "{} {format} answer-time head: {checked} queries, maximum absolute bin probability error {maximum:.2e}, logit error {logit_maximum:.2e}",
+                model.key
+            );
         }
     }
 }

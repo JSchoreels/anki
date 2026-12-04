@@ -89,8 +89,8 @@ decisive, both Big models; fix proposed, NOT applied), Tiny ensemble weight 0.72
      switching back without the variable.
    - Only then: merge `next-family` into fork `main` (fetch + merge origin/main first; other agents push campaign work
      there), run the Rust lib tests again, push.
-3. **User decisions (not the agent's):** (a) answer-time heads for the six new models before release, or ship without
-   (Card Info loses answer-time estimates); (b) apply the Big ahead-residual fix (changes the released Big curve too;
+3. **User decisions (not the agent's):** (a) (done 12-04: answer-time heads trained in SM200 and bundled, see the
+   report's "Answer-time heads" section); (b) apply the Big ahead-residual fix (changes the released Big curve too;
    +0.15% to +0.24% curve LogLoss recovered); (c) release build / tags / GitHub release / HF upload.
 
 ## Decisions taken (by the agent)
@@ -104,8 +104,7 @@ decisive, both Big models; fix proposed, NOT applied), Tiny ensemble weight 0.72
 
 ## Open questions for the user
 
-1. Answer-time heads for the six new models (GPU training, like SM119/SM138) before release, or ship without
-   answer-time estimates?
+1. (answered 12-04: heads trained in SM200, all six pass; bundled on fork main with tests.)
 2. (answered 12-04: Big F6 rows existed in SM198; see COMPARISON.md.)
 3. (12-04: weight refit, 0.72; 732-set go check queued.)
 4. Big ahead residual: measured 12-04 (+0.23% curve LogLoss at F6, 732 set); apply the proposed runtime fix?

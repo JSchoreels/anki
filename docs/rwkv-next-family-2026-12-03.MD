@@ -12,8 +12,9 @@ models. No release build, tag or package was made.
 
 Same architectures, layer plans, state sizes and state formats as the 2026-11-28 models of the same size; each takes
 98 inputs (the six session inputs of [the session-input builder](rwkv-session-inputs-2026-11-30.MD) at 24..29).
-`ModelKind::session_inputs()` is true for these keys only. Not yet available for them: answer-time heads (none was
-trained; open question for the user). The next Tiny pair has its own instant-ensemble weight, 0.72 (see below).
+`ModelKind::session_inputs()` is true for these keys only. Each has its own answer-time head since 2026-12-04 (the
+answer-time heads for the next family (SM200), see below). The next Tiny pair has its own instant-ensemble weight,
+0.72 (see below).
 
 ## Show times end to end
 
@@ -43,6 +44,37 @@ trained; open question for the user). The next Tiny pair has its own instant-ens
   "session").
 - `cargo test -p anki --lib`: 1,817 passed with default features and with `--no-default-features` (Windows, cargo
   1.99); clippy 1.97.1 adds no warning; rustfmt clean. Python edits compile; the Python suites run on the Mac.
+
+## Answer-time heads (SM200, 2026-12-04)
+
+One head per model, trained on its frozen trunk (session inputs included) with the recipe of the 2026-11-28 heads:
+`qt/aqt/rwkv_inference/<key>/time_head.f32.bin` (bundled by the build), `time_head.int8.bin` (tests and packages),
+`time_head.json` (format 2: show-time inputs, same-day reviews answered). Inputs: 346 for the six-layer Tiny, 474 for
+Small, 1,306 for Big. The engine loads a head beside its weights, so Card Info answer times, "recall within S
+seconds" and the rolling recalibration (SM175) work for these keys exactly as for the 2026-11-28 heads; no runtime
+code changed (only the build's copy list and tests). Live answer-time queries get their show time from the bridge
+(`fill_live_request_show_times`); the recalibration replay uses the history rows' show times.
+
+| Key | Head LogLoss (held-out) | vs user median | 2026-11-28 head of the same size and role |
+| --- | --- | --- | --- |
+| `sm187` | 1.8837 (710 users) | -21.5% | -18.2% (SM91s2) |
+| `sm188` | 1.8742 (710 users) | -21.9% | -18.3% (SM99) |
+| `sm195th` | 1.8845 (722 users) | -21.0% | -17.4% (SM118) |
+| `sm197sio` | 1.8770 (722 users) | -21.3% | -17.8% (SM113) |
+| `sm197tth` | 1.9123 (722 users) | -19.8% | -16.4% (SM130) |
+| `sm189tio` | 1.9056 (722 users) | -20.1% | -16.6% (SM130) |
+
+All six pass the gate (grade outputs unchanged bit for bit; better than the card's last time and the user's running
+median, confidence interval clear of zero) and the recalibration go rules. The Big heads trained on 1,922 of 1,991
+users (69 skipped for GPU memory) and are scored on 710 users. Packager: anki-rwkv branch `sm200`,
+`artifacts/small-model/sm200/time_heads_package.py` (trunk = the fork's `weights.f32.bin` bit for bit).
+
+Tests (`next_family_tests`, synthetic users 900001 / 900002 only; fixtures `<key>-time-vectors.json.gz` hold the time
+part, their rows are those of `<key>-vectors.json.gz` with the session raw values): the heads load beside the
+weights with the plan's width (f32 and int8 weights); the 26 history features equal the reference exactly; the
+native frozen inputs plus head reproduce the PyTorch head's grade-bin probabilities within 1.24e-6 (logits within
+1.14e-5) at f32 and int8 on 461 time rows per model, with button probabilities bit for bit;
+`rwkv_runtime_answer_time_head_is_optional_and_leaves_grades_unchanged` covers the three two-head keys.
 
 ## Parity on public benchmark users (local, not bundled)
 

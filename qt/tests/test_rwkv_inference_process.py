@@ -1172,6 +1172,13 @@ def test_rsbridge_rwkv_answer_time_head_is_optional() -> None:
         ("sm130io/weights.f32.bin", "sm130io"),
         ("RWKV_trained_on_5000_10000.bin", "legacy"),
         ("sm99/weights.f32.bin", "sm99"),
+        # The next family (session inputs): heads from SM200.
+        ("sm187/weights.f32.bin", "sm187"),
+        ("sm188/weights.f32.bin", "sm188"),
+        ("sm195th/weights.f32.bin", "sm195th"),
+        ("sm197sio/weights.f32.bin", "sm197sio"),
+        ("sm197tth/weights.f32.bin", "sm197tth"),
+        ("sm189tio/weights.f32.bin", "sm189tio"),
     ):
         assert load(filename, model).has_answer_time_head(), model
     assert not without_head.has_answer_time_head()

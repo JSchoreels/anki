@@ -124,7 +124,7 @@ fn build_generated_sources(build: &mut Build) -> Result<()> {
     for model in [
         "sm40v2", "sm36", "sm55", "sm56", "sm72", "sm72e20", "sm72e25", "sm92", "sm57", "sm98",
         "sm101", "sm99", "sm106", "sm113", "sm115", "sm118", "sm130th", "sm130io",
-        // The next family (session inputs, SM179): no answer-time heads yet.
+        // The next family (session inputs, SM179).
         "sm187", "sm188", "sm195th", "sm197sio", "sm197tth", "sm189tio",
     ] {
         build.add_action(
@@ -150,9 +150,11 @@ fn build_generated_sources(build: &mut Build) -> Result<()> {
     // show-time instant-only big model (SM99), and the heads of the longer
     // Small and Tiny Instant-Only models (SM113, SM115) and the show-time
     // two-head cool-down for Small (SM118) from the SM119 run, the six-layer
-    // Tiny (SM130) heads from the SM138 run).
+    // Tiny (SM130) heads from the SM138 run, and the next family's six heads
+    // from the SM200 run).
     for model in [
         "sm72e25", "sm92", "sm106", "sm99", "sm113", "sm115", "sm118", "sm130th", "sm130io",
+        "sm187", "sm188", "sm195th", "sm197sio", "sm197tth", "sm189tio",
     ] {
         for name in ["time_head.f32.bin", "time_head.json"] {
             let output = format!("qt/_aqt/rwkv_inference/{model}/{name}");
