@@ -22,6 +22,7 @@ from aqt.donation_campaign import (
     AUTO_UPLOAD,
     COLLECTION_ID,
     CONSENT_TEXT_VERSION,
+    DONATED,
     RELAY_CONSENT,
     REMINDER,
     CampaignDialog,
@@ -90,6 +91,18 @@ def _collection_id(col: Collection) -> str:
     value = str(uuid4())
     col.set_config(COLLECTION_ID, value)
     return value
+
+
+def _invite_to_research(mw: AnkiQt) -> bool:
+    """After a donation made from a dialog, a donor who has never been invited to randomized review research is
+    invited in place of the thanks message, which the invitation opens with. True if shown."""
+    try:
+        from aqt.research import ui as research_ui
+
+        return research_ui.invite(mw, after_donation=True)
+    except Exception:
+        logger.exception("research invitation failed")
+        return False
 
 
 def prepare(mw: AnkiQt, *, automatic: bool, scheduled: bool = False) -> None:
@@ -317,9 +330,10 @@ class Transfer:
                 profile[LAST_REVIEW] = self.newest_review
             profile.pop(FAILED_UPLOADS, None)
             self.mw.pm.save()
+            self.mw.col.set_config(DONATED, int_time())
             if self.scheduled:
                 tooltip(tr.qt_misc_campaign_thanks(), period=8000, parent=self.mw)
-            else:
+            elif not _invite_to_research(self.mw):
                 show_info(tr.qt_misc_campaign_thanks(), parent=self.mw)
             return
         if not self.scheduled:

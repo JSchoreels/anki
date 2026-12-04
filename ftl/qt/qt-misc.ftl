@@ -135,3 +135,230 @@ qt-misc-review-public-log-attachment =
     After you click OK, drag anki-execution.log from the folder Anki opens into the GitHub issue description.
 qt-misc-log-export-failed = Could not export the execution log. { $reason }
 qt-misc-choose-another-log-file = Choose a destination outside the files Anki uses for logging.
+
+## RR01 randomized research reviews (experimental)
+
+qt-misc-research-title = Randomized review research
+qt-misc-research-section = Randomized reviews (experimental)
+qt-misc-research-section-help = Optionally, let Anki randomize the timing of a small share of your reviews, adding deliberate variation to your review history for memory model research. The answer buttons are not affected.
+qt-misc-research-settings = Research settings…
+qt-misc-research-settings-title = Research settings
+qt-misc-research-join = Take part
+qt-misc-research-heading = Help improve future memory models
+qt-misc-research-purpose = Memory models such as FSRS and RWKV learn from review histories. Reviewing a few cards a little earlier or later than usual makes those histories more varied, which may help train better models.
+qt-misc-research-changes-title = What changes
+qt-misc-research-change-interval = After you answer, a small share of eligible reviews get a random next interval, between half and double the usual one.
+qt-misc-research-change-instant = On RWKV-Instant, the card’s target retention is also adjusted until its next review.
+qt-misc-research-change-buttons = The answer buttons are unchanged. Card Info shows the adjustment after you answer.
+qt-misc-research-change-cost = Earlier reviews add a little work; later ones are a little more likely to be forgotten.
+qt-misc-research-data-title = Your data
+qt-misc-research-data-record = A small history of which reviews were randomized, and how, is kept on your devices. With media sync on, it is uploaded to your sync server with your other media, so your devices share it. It is never part of exported decks.
+qt-misc-research-data-donations = Campaign donations include no additional information: your review history is shared as before, randomized reviews included, without marking which ones were randomized.
+qt-misc-research-current = Current participation settings
+qt-misc-research-current-on = { $percent }%
+qt-misc-research-current-off = Off
+qt-misc-research-current-help = You can change these settings, exclude cards, pause or leave at any time in Sharing preferences.
+qt-misc-research-details-button = Research details…
+qt-misc-research-details = Research details
+qt-misc-research-details-tab-eligibility = Eligibility
+qt-misc-research-details-tab-limits = Limits
+qt-misc-research-details-tab-schedulers = Schedulers
+qt-misc-research-details-tab-impact = Expected impact
+qt-misc-research-details-tab-exclusions = Exclusions
+qt-misc-research-details-tab-data = Your data
+qt-misc-research-elig-reviews = <b>Reviews</b>: Hard, Good or Easy answers to cards in review. On when you take part.
+qt-misc-research-elig-learn = <b>Newly learned cards</b>: the answer that ends a new card's learning steps, on RWKV-Instant always, elsewhere when the interval that follows is 2 days or more. Off unless you turn it on.
+qt-misc-research-elig-relearn = <b>Relearned cards</b>: the answer that ends a card's relearning steps after a lapse, on RWKV-Instant always, elsewhere when the interval that follows is 2 days or more. Off unless you turn it on.
+qt-misc-research-elig-steps = Learning and relearning steps themselves are never changed, only the interval that follows them.
+qt-misc-research-elig-never = Never randomized: Again answers, filtered decks, SM-2 decks and excluded cards.
+qt-misc-research-elig-share = Each kind has its own share in Research settings: the chance that an eligible answer is randomized.
+qt-misc-research-limits-usual = Usual interval
+qt-misc-research-limits-randomized = Randomized interval
+qt-misc-research-limits-1 = 1 day
+qt-misc-research-limits-1-to = 1 or 2 days
+qt-misc-research-limits-2 = 2 days
+qt-misc-research-limits-2-to = 1 to 4 days
+qt-misc-research-limits-3 = 3 days
+qt-misc-research-limits-3-to = 1 to 6 days
+qt-misc-research-limits-4 = 4 days or more
+qt-misc-research-limits-4-to = Half to double; never more than 180 days longer (the range narrows on both sides)
+qt-misc-research-limits-bounds = Randomized intervals stay within your maximum interval, your minimum interval after a lapse, and any limits set by scheduling add-ons such as Dynamic Desired Retention.
+qt-misc-research-limits-room = When the limits leave too little room, or the card's custom data is nearly full (it is shared with custom scheduling and add-ons), the answer is not randomized.
+qt-misc-research-limits-target = On RWKV-Instant, a randomized target retention stays between 50% and 99%. At either end it can only move inward, and a target you have set outside that range is never changed.
+qt-misc-research-sched-scheduler = Scheduler
+qt-misc-research-sched-changes = What is randomized
+qt-misc-research-sched-interval = FSRS, RWKV-Curve
+qt-misc-research-sched-interval-what = The next interval
+qt-misc-research-sched-instant = RWKV-Instant
+qt-misc-research-sched-instant-what = The target retention for the card's next review
+qt-misc-research-sched-rule = RWKV-Instant, target from a Dynamic Desired Retention rule
+qt-misc-research-sched-rule-what = The rule's current target, adjusted until the card's next review (the rule is not changed)
+qt-misc-research-sched-none = SM-2, filtered decks
+qt-misc-research-sched-none-what = Nothing
+qt-misc-research-sched-ends = The change ends at the card's next review, on any of your devices.
+qt-misc-research-sched-instant-note = On typical forgetting curves, a changed target moves the time until the card reaches it by at most the same half-to-double factor. Instant still decides when to show the card, using its own predictions, daily limits and order, so the actual review can come earlier or later.
+qt-misc-research-impact-what = Randomized
+qt-misc-research-impact-extra = Extra forgotten cards (simulation estimate)
+qt-misc-research-impact-reviews = Reviews, per 1% share
+qt-misc-research-impact-reviews-value = About one every 400 days at 100 reviews a day; in proportion to how much you review
+qt-misc-research-impact-learn = Newly learned and relearned cards, per 1% share
+qt-misc-research-impact-learn-value = About one every four years for a typical learner; one or two a year for very heavy learners
+qt-misc-research-impact-yours =
+    { $reviews ->
+        [0] <b>Estimate for you</b>: no reviews in the last 30 days to estimate from.
+       *[other] <b>Estimate for you</b>, from model simulations, not a measurement: at { $percent }% of reviews and your { $reviews } reviews a day (last 30 days), about { $extra } extra forgotten cards a year.
+    }
+qt-misc-research-impact-total = The total number of reviews stays about the same: earlier reviews add some, later ones save some.
+qt-misc-research-impact-caveat = These are estimates from model simulations and past review data, not measured results, and your experience can differ. Measuring the real effect is the purpose of the study.
+qt-misc-research-excl-search = An Anki search in Research settings, such as deck:Exams or tag:leech.
+qt-misc-research-excl-tag = The tag research::exclude on notes. In the Browser: Cards → Randomized review research → Exclude Selected Notes from Randomization.
+qt-misc-research-excl-normal = Excluded cards are still studied, recorded and shared normally. Exclusions apply to future reviews only.
+qt-misc-research-excl-cancel = To undo a pending randomization: Browser → Cards → Randomized review research → Cancel Pending Randomization of Selected Cards. The card returns to its usual schedule if nothing has changed it since.
+qt-misc-research-data-files = Which reviews were randomized, and how, is kept on the device that randomized them and copied to small files in your media folder (named _rrh-…). With media sync on, these are uploaded to your sync server like other media, so your other devices see the history and it outlives this device. Automatic backups contain only your collection, not these files.
+qt-misc-research-data-settings = Your research settings are synced with your collection, so a new or reinstalled device takes part automatically. A pending randomization is saved on its card, in the card's custom data, and ends at the card's next review on any device.
+qt-misc-research-data-shared = The history is never in exported decks or campaign donations. A full collection export with media (.colpkg) contains it.
+qt-misc-research-data-lost = If the history files are lost, your reviews stay ordinary review history; only which of them were randomized becomes unknown. Pending randomizations do not depend on these files.
+qt-misc-research-data-pause = Pausing (untick “Take part” in Sharing preferences): no new randomization on any device; pending ones run their course; the history is kept.
+qt-misc-research-data-leave = Leaving (Research settings → Leave the study…): ends participation on all your devices. You can keep or delete the history.
+qt-misc-research-tech-draw = Which answers are randomized, and by how much, is decided by a random draw tied to the card and its previous review, so undoing and redoing an answer gives the same result.
+qt-misc-research-tech-early = Rescheduling, Set Due Date, resetting a card or reviewing it on another device ends a pending randomization early. Recomputing memory states without rescheduling does not.
+qt-misc-research-tech-rounding = Randomized intervals are rounded up or down to whole days at random, so that the average change stays neutral on a logarithmic scale. A randomized target retention is not rounded: it is used only while the card waits, and never saved as the card's own target.
+qt-misc-research-tech-fallback = For newly learned and relearned cards, eligibility depends on the stored interval, which RWKV-Instant does not use to decide when to show a card.
+qt-misc-research-enable = Take part
+qt-misc-research-scope-reviews = Reviews
+qt-misc-research-scope-learn = Newly learned cards
+qt-misc-research-scope-relearn = Relearned cards
+qt-misc-research-scope-help = The share of each kind of eligible answer that is randomized. Newly learned and relearned cards (after a lapse): only the first interval after the learning or relearning steps.
+qt-misc-research-participation = Participation
+qt-misc-research-exclusions = Exclusions
+qt-misc-research-share-rate = { $percent }% of eligible answers
+qt-misc-research-leave-tip = Ends participation on all your devices. You can keep or delete the history.
+qt-misc-research-status-off = Not participating
+qt-misc-research-state-on = Participating
+qt-misc-research-state-paused = Paused
+qt-misc-research-status = { $state } · { $randomized } randomized · { $pending } pending
+qt-misc-research-leave = Leave the study…
+qt-misc-research-leave-title = Leave the study
+qt-misc-research-leave-body = No more reviews will be randomized on any of your devices. The history made so far is kept unless you delete it. To stop for a while instead, cancel and untick “Take part” in Sharing preferences.
+qt-misc-research-leave-effects = Pending randomized reviews keep their due dates, and each card is scheduled normally from its next review. On RWKV-Instant, a randomized target retention lasts until the card's next review, unless you delete the history.
+qt-misc-research-delete-help = Deleting removes the history from this device and your media folder, and from each of your other devices when it next syncs. It can't remove copies in backups or exports made earlier, or on a device that doesn't sync again. It also ends pending randomized target retentions; due dates already given stay. It does not change your review history.
+qt-misc-research-leave-keep = Leave and keep the history
+qt-misc-research-delete = Leave and delete the history
+qt-misc-research-unavailable = Randomized reviews need a profile collection stored on disk.
+qt-misc-research-card-record = Research
+qt-misc-research-card-excluded = excluded from future randomization
+qt-misc-research-card-change = Randomized review { $number }
+qt-misc-research-card-change-active = Randomized review { $number } (pending)
+qt-misc-research-card-earlier-label = Earlier randomized reviews
+qt-misc-research-card-earlier = { $count } more, in the randomized review history
+qt-misc-research-card-interval =
+    { $assigned ->
+        [one] { $date } · { $kind }, { $grade }: usual interval { $base } → { $assigned } day (×{ $multiplier })
+       *[other] { $date } · { $kind }, { $grade }: usual interval { $base } → { $assigned } days (×{ $multiplier })
+    }
+qt-misc-research-card-target = { $date } · { $kind }, { $grade }: usual target retention { $base } → { $assigned } (time ×{ $multiplier })
+# A randomized review under RWKV-Instant: the target retention it is shown at changes (primary), and the stored
+# interval other devices and schedulers use changes with it.
+qt-misc-research-card-fallback =
+    { $days ->
+        [one] stored interval for other schedulers and devices { $daysStart } → { $days } day
+       *[other] stored interval for other schedulers and devices { $daysStart } → { $days } days
+    }
+qt-misc-research-card-target-now = Target retention now
+qt-misc-research-card-target-now-value = { $rule } from your settings → { $current } for this randomized review, until the card's next answer
+qt-misc-research-kind-review = Review
+qt-misc-research-kind-learn = Newly learned card
+qt-misc-research-kind-relearn = Relearned card
+qt-misc-research-card-waiting = waiting for the next review
+qt-misc-research-card-outcome =
+    { $days ->
+        [one] next review { $date }: { $grade } after { $days } day
+       *[other] next review { $date }: { $grade } after { $days } days
+    }
+qt-misc-research-card-cancelled-restored = cancelled { $date }, usual schedule restored
+qt-misc-research-card-cancelled-left = cancelled { $date }, left as it was (changed since)
+qt-misc-research-card-ended = ended without a review
+qt-misc-research-card-hidden-label = Research
+qt-misc-research-card-hidden = Shown after you answer
+qt-misc-research-browser-menu = Randomized review research
+qt-misc-research-browser-active = Find Cards with Pending Randomization
+qt-misc-research-browser-all = Find All Randomized Cards
+qt-misc-research-browser-exclude = Exclude Selected Notes from Randomization
+qt-misc-research-browser-include = Allow Randomization of Selected Notes
+qt-misc-research-browser-cancel = Cancel Pending Randomization of Selected Cards…
+qt-misc-research-browser-none = No cards found.
+qt-misc-research-browser-cancel-confirm =
+    { $count ->
+        [one] Cancel the pending randomization of { $count } card? It returns to the schedule its answer would have given, unless it has changed since. The randomized review stays in the history, marked as cancelled.
+       *[other] Cancel the pending randomization of { $count } cards? Each returns to the schedule its answer would have given, unless it has changed since. The randomized reviews stay in the history, marked as cancelled.
+    }
+qt-misc-research-browser-cancelled =
+    { $count ->
+        [one] { $count } randomization cancelled.
+       *[other] { $count } randomizations cancelled.
+    }
+qt-misc-research-exclude-label = Exclude cards matching:
+qt-misc-research-exclude-help = An Anki search, such as deck:Exams or tag:leech. Notes tagged research::exclude are always excluded. Applies to future reviews only.
+qt-misc-research-exclude-invalid = This exclusion search does not work, so no reviews will be randomized until it is fixed:
+qt-misc-research-statistics = History…
+qt-misc-research-stats-title = Randomized review history
+qt-misc-research-stats-intro = Randomized reviews from this device and from your other devices whose history has synced.
+qt-misc-research-stats-randomized = Randomized
+qt-misc-research-stats-pending = Pending
+qt-misc-research-stats-completed = Completed
+qt-misc-research-stats-cancelled = Cancelled
+qt-misc-research-stats-ended = Ended early
+qt-misc-research-stats-none = No randomized reviews yet.
+qt-misc-research-stats-kind = Category
+qt-misc-research-stats-total = Total
+qt-misc-research-stats-click-hint = Counts are answers: a card answered several times is counted each time. Click a number to show its cards in the Browser.
+qt-misc-research-stats-show-cards =
+    { $count ->
+        [one] 1 answer
+       *[other] { $count } answers
+    } on { $cards ->
+        [one] 1 card. Click to show it in the Browser.
+       *[other] { $cards } cards. Click to show them in the Browser.
+    }
+qt-misc-research-stats-list = Randomized reviews
+qt-misc-research-stats-list-help = Target retention and intervals are as assigned when you answered. On RWKV-Instant, a card comes back when its predicted recall falls to the target; the interval is only a fallback. Double-click a review to open its Card Info.
+qt-misc-research-stats-date = Date
+qt-misc-research-stats-card = Card
+# A randomized review's usual and assigned interval, in the list of randomized reviews.
+qt-misc-research-stats-days =
+    { $daysEnd ->
+        [one] { $daysStart } → { $daysEnd } day
+       *[other] { $daysStart } → { $daysEnd } days
+    }
+qt-misc-research-stats-answer = Answer
+qt-misc-research-stats-factor = Factor
+qt-misc-research-stats-factor-help = The random factor applied to the usual interval.
+qt-misc-research-stats-target-help = The target retention when you answered: usual → adjusted. Adjusted only on RWKV-Instant.
+qt-misc-research-stats-interval-help = The interval when you answered: usual → assigned. On RWKV-Instant, it is a fallback: the card comes back when its predicted recall falls to the target.
+qt-misc-research-stats-target-column = Target retention
+qt-misc-research-stats-interval-column = Interval
+qt-misc-research-stats-status = Status
+qt-misc-research-stats-next = Next review
+# The answer at the next review and how long after the randomized one, e.g. "Good · 3 days" or "Again · Same day".
+qt-misc-research-stats-outcome-done =
+    { $days ->
+        [0] { $grade } · Same day
+        [one] { $grade } · { $days } day
+       *[other] { $grade } · { $days } days
+    }
+qt-misc-research-stats-card-info = Card Info
+qt-misc-research-stats-browse = Show in Browser
+qt-misc-research-stats-deleted = (deleted card)
+qt-misc-research-browser-stats = History…
+qt-misc-research-reconsent-intro = The terms have changed since you agreed to take part. Please review them and confirm to keep taking part; otherwise participation is paused.
+qt-misc-research-joined = Randomized reviews are on for this collection, so this device now takes part too. You can change this in Sharing preferences.
+qt-misc-research-invite-intro = Thank you for supporting the data donation campaign. You can also help by taking part in a research experiment.
+qt-misc-research-invite-after-donation = Thank you for sharing your collection! You can also help by taking part in a research experiment.
+qt-misc-research-invite-body = Randomizing the timing of a few reviews makes review histories more varied, which may help train better memory models.
+qt-misc-research-invite-include = Randomize
+qt-misc-research-invite-changes = You can change these choices, pause or leave at any time in Sharing preferences.
+qt-misc-research-invite-learn-more = Learn more…
+qt-misc-research-invite-decline = No thanks
+qt-misc-research-invite-join = Opt in
+qt-misc-research-invite-joined = Randomized review research is on. You can change it at any time in Sharing preferences.
+qt-misc-research-synced-consent-paused = Randomized review research is paused. You can take part again in Sharing preferences.

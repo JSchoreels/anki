@@ -1543,3 +1543,62 @@ def test_campaign_requests_ignore_netrc_logins_after_redirects(
         # Requests still strips credentials sent to another host.
         None,
     ]
+
+
+def test_a_donation_from_a_dialog_invites_once_to_research_in_place_of_the_thanks(
+    scheduled, tmp_path, monkeypatch
+):
+    """A donor who has never been invited to randomized review research is invited after the upload, in one dialog
+    that opens with the thanks; the next donation shows the plain thanks. Background uploads never invite."""
+    from aqt.qt import QDialog
+    from aqt.research import hooks as research_hooks
+    from aqt.research import synced
+    from aqt.research import ui as research_ui
+
+    tr = scheduled.col.tr
+    scheduled.mw.pm.profileFolder = lambda: str(tmp_path)
+    scheduled.mw.safeMode = False
+    shown = []
+
+    def exec_(dialog):
+        shown.append(dialog.scope_boxes and dialog.windowTitle())
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(research_ui.ConsentDialog, "exec", exec_)
+    research_hooks.close_store()
+    try:
+        # a failed upload leaves the campaign ID but is no donation: no invitation, and none at startup
+        scheduled.result = False
+        transfer.prepare(scheduled.mw, automatic=False)  # fails at once
+        scheduled.notify.assert_called_once_with(
+            tr.qt_misc_campaign_upload_failed(), parent=scheduled.mw
+        )
+        scheduled.notify.reset_mock()
+        assert campaign.valid_collection_id(
+            scheduled.col.get_config(campaign.COLLECTION_ID)
+        )
+        assert scheduled.col.get_config(campaign.DONATED, None) is None and shown == []
+        del scheduled.profile[campaign.AUTO_UPLOAD]
+        assert not research_ui.invitation_due(scheduled.mw)
+        scheduled.profile[campaign.AUTO_UPLOAD] = True
+        scheduled.result = True
+        # a background (monthly) upload: the thanks tooltip only, and the donation is recorded
+        transfer.prepare(scheduled.mw, automatic=True, scheduled=True)
+        scheduled.uploads[-1].finish(True)
+        assert shown == [] and scheduled.col.get_config(campaign.DONATED) == 12345
+        # a donation made from the dialog
+        transfer.prepare(scheduled.mw, automatic=False)
+        scheduled.uploads[-1].finish(True)
+        assert shown == [tr.qt_misc_research_title()]
+        assert scheduled.notify.call_count == 0
+        value = scheduled.col.get_config(synced.INVITATION_KEY)
+        assert (value["decision"], value["after_donation"]) == ("dismissed", True)
+        assert research_hooks.current_store(scheduled.mw) is None
+        transfer.prepare(scheduled.mw, automatic=False)
+        scheduled.uploads[-1].finish(True)
+        assert len(shown) == 1
+        scheduled.notify.assert_called_once_with(
+            tr.qt_misc_campaign_thanks(), parent=scheduled.mw
+        )
+    finally:
+        research_hooks.close_store()
