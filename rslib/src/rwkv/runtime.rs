@@ -1980,12 +1980,18 @@ mod tests {
         ] {
             check_answer_time_head_is_optional(model, file, same_day);
         }
-        // The next family's Instant-Only models have heads too (SM200).
-        for model in [ModelKind::Sm188, ModelKind::Sm197Sio, ModelKind::Sm189Tio] {
-            assert!(
-                load(model, StatePrecision::F32).has_answer_time_head(),
-                "{model:?}"
-            );
+        // The next family's Instant-Only models have heads too (SM200). The
+        // Big one (SM188) runs on the big engine of either build; the Small
+        // and Tiny ones load only with the small-model feature, as the older
+        // small instant-only models below.
+        assert!(load(ModelKind::Sm188, StatePrecision::F32).has_answer_time_head());
+        if super::super::SMALL_MODEL {
+            for model in [ModelKind::Sm197Sio, ModelKind::Sm189Tio] {
+                assert!(
+                    load(model, StatePrecision::F32).has_answer_time_head(),
+                    "{model:?}"
+                );
+            }
         }
         // Instant-only models with a head of their own (SM99) answer alone;
         // the older ones (SM57, SM98, SM101) have none (small instant-only
