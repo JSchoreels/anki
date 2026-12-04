@@ -1715,9 +1715,9 @@ title="{}" {}>{}</button>""".format(
         qconnect(m.action_open_backup.triggered, self.onOpenBackup)
         qconnect(m.actionExit.triggered, self.close)
 
-        from aqt.donation_campaign import setup_support_menu
+        from aqt.donation_campaign import setup_campaign_menu
 
-        setup_support_menu(self)
+        setup_campaign_menu(self)
 
         # Help
         qconnect(m.actionDocumentation.triggered, self.onDocumentation)

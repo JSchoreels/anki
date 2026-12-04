@@ -133,10 +133,10 @@ def _load_campaign() -> Campaign | None:
         return Campaign(parser.url, totals)
 
 
-def setup_support_menu(mw: AnkiQt) -> None:
+def setup_campaign_menu(mw: AnkiQt) -> None:
     menu = mw.form
-    sharing = menu.menuSupport.addAction(tr.qt_misc_campaign_preferences())
-    menu.menuSupport.insertAction(menu.actionCampaignDetails, sharing)
+    sharing = menu.menuCampaign.addAction(tr.qt_misc_campaign_preferences())
+    menu.menuCampaign.insertAction(menu.actionCampaignDetails, sharing)
     qconnect(sharing.triggered, lambda: SharingDialog(mw, mw).exec())
 
     def update() -> None:
@@ -154,7 +154,7 @@ def setup_support_menu(mw: AnkiQt) -> None:
             profile.pop(RELAY_CONSENT, None)
             mw.pm.save()
 
-    qconnect(menu.menuSupport.aboutToShow, update)
+    qconnect(menu.menuCampaign.aboutToShow, update)
     qconnect(
         menu.actionCampaignUpload.triggered, lambda: check_campaign(mw, manual=True)
     )
