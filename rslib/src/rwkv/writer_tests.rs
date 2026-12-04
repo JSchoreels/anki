@@ -285,6 +285,54 @@ fn rwkv_shared_writer_replay_matches_per_review_path() {
     }
 }
 
+/// The workload simulation's background replay
+/// (`bulk::replay_simulation_background`) advances its private states as
+/// the per-review path does, bit for bit, on one thread and on several.
+#[test]
+fn rwkv_shared_writer_simulation_replay_matches_per_review_path() {
+    if !SMALL_MODEL {
+        return;
+    }
+    let inputs: Vec<ReviewInput> = writer_parity_reviews(300)
+        .into_iter()
+        .filter(|input| input.ease.is_some())
+        .collect();
+    let precision = FORMATS[2].1;
+    let load = || {
+        RwkvInference::load_with_precision(weights_path(), 0.9, 36_500, precision)
+            .unwrap()
+            .with_leak_free_inputs()
+            .unwrap()
+    };
+    let mut reference = load();
+    let mut expected = ReviewStateMaps::default();
+    for input in &inputs {
+        let features = reference.features.features_for(input);
+        reference.features.store_review(input);
+        let heads = reference.model.review(&features, expected.state_ref(input));
+        expected.store(input, heads.next_state);
+    }
+    let bytes = |states: &ReviewStateMaps| {
+        let mut out: Vec<(i64, Vec<u8>)> = serialize_state_map(&states.card);
+        out.extend(serialize_state_map(&states.note));
+        out.extend(serialize_state_map(&states.deck));
+        out.sort();
+        (out, states.global.as_ref().map(serialize_module_state))
+    };
+    for threads in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let mut inference = load();
+        let mut actual = ReviewStateMaps::default();
+        pool.install(|| {
+            bulk::replay_simulation_background(&mut inference, &mut actual, &inputs).unwrap()
+        });
+        assert_eq!(bytes(&expected), bytes(&actual), "{threads} threads");
+    }
+}
+
 /// Answers over 60 cards on 30 notes in 3 decks and 2 presets, with
 /// repeated cards close together (learning steps), skipped queries and a
 /// few missing note / deck / preset ids.
