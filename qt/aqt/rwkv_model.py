@@ -168,8 +168,8 @@ RWKV_SIZE_MODELS = {
 }
 # The next family's size mapping (release candidate, not the default):
 # `ANKI_RWKV_NEXT_FAMILY=1` runs each size on its next-family models, for
-# testing before a release decision. They have no answer-time heads yet, and
-# the Tiny pair has no instant ensemble (SM170 was fitted on the SM130 pair).
+# testing before a release decision. They have no answer-time heads yet; the
+# Tiny pair's instant ensemble uses its own refit weight (0.72, native runtime).
 # The model keys are part of the replay key, so switching rebuilds the state
 # once each way.
 RWKV_NEXT_FAMILY_SIZE_MODELS = {

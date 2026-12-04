@@ -265,17 +265,29 @@ impl ModelKind {
 /// 1,385 users in the decisive check (SM169).
 pub(crate) const TINY_INSTANT_ENSEMBLE_WEIGHT: f64 = 0.69;
 
+/// The next family's Tiny instant ensemble: the weight of the six-layer Tiny
+/// Instant-Only model with session inputs (SM183) + one extra pass
+/// (`sm189tio`)'s logit beside the six-layer Tiny two-head model with session
+/// inputs (SM183) + one extra pass (`sm197tth`)'s instant head. Fitted exactly
+/// as SM160 fitted [`TINY_INSTANT_ENSEMBLE_WEIGHT`] (grid 0.00..1.00, T24, the
+/// same 100 held-out training users, 4,050,530 reviews): -0.066% instant
+/// LogLoss against the Instant-Only model alone on those users. The 732-set
+/// check of SM160's go rule was pending when this was set (2026-12-04).
+pub(crate) const NEXT_TINY_INSTANT_ENSEMBLE_WEIGHT: f64 = 0.72;
+
 /// Probabilities are clipped to `[ENSEMBLE_CLIP, 1 - ENSEMBLE_CLIP]` before
 /// the logit, as in the ensemble test (SM160, `sm160_report.py`).
 const ENSEMBLE_CLIP: f64 = 1e-7;
 
 /// The weight of the Instant-Only model's logit in a pair's instant
 /// prediction, per size: only the Tiny pair (the six-layer Tiny two-head and
-/// Instant-Only models (SM130)) has one (SM170). Big and Small show their
+/// Instant-Only models (SM130)) has one (SM170), and the next family's Tiny
+/// pair (`sm197tth` + `sm189tio`) its own refit. Big and Small show their
 /// Instant-Only model alone: their ensembles gained less than 0.05% (SM160).
 pub(crate) fn instant_ensemble_weight(release: ModelKind, instant: ModelKind) -> Option<f64> {
     match (release, instant) {
         (ModelKind::Sm130Th, ModelKind::Sm130Io) => Some(TINY_INSTANT_ENSEMBLE_WEIGHT),
+        (ModelKind::Sm197Tth, ModelKind::Sm189Tio) => Some(NEXT_TINY_INSTANT_ENSEMBLE_WEIGHT),
         _ => None,
     }
 }
@@ -3520,6 +3532,46 @@ mod tests {
         );
     }
 
+    /// The next family's Tiny pair has its own ensemble weight (0.72, refit
+    /// on the SM160 training users); the other next-family pairs, mixed pairs
+    /// across families and the old weight's pair keep their own values.
+    #[test]
+    fn rwkv_next_tiny_instant_ensemble_weight() {
+        assert_eq!(NEXT_TINY_INSTANT_ENSEMBLE_WEIGHT, 0.72);
+        assert_eq!(
+            instant_ensemble_weight(ModelKind::Sm197Tth, ModelKind::Sm189Tio),
+            Some(0.72)
+        );
+        assert_eq!(
+            instant_ensemble_weight(ModelKind::Sm130Th, ModelKind::Sm130Io),
+            Some(0.69)
+        );
+        for (release, instant) in [
+            (ModelKind::Sm187, ModelKind::Sm188),
+            (ModelKind::Sm195Th, ModelKind::Sm197Sio),
+            (ModelKind::Sm130Th, ModelKind::Sm189Tio),
+            (ModelKind::Sm197Tth, ModelKind::Sm130Io),
+            (ModelKind::Sm189Tio, ModelKind::Sm197Tth),
+        ] {
+            assert_eq!(instant_ensemble_weight(release, instant), None);
+        }
+        // The combination is the same formula as the released Tiny pair's.
+        let (io, th) = (0.9_f32, 0.6_f32);
+        let expected = {
+            let logit = |p: f32| {
+                let p = f64::from(p);
+                (p / (1.0 - p)).ln()
+            };
+            let z = 0.72 * logit(io) + 0.28 * logit(th);
+            1.0 / (1.0 + (-z).exp())
+        };
+        let value = ensemble_instant(NEXT_TINY_INSTANT_ENSEMBLE_WEIGHT, io, th);
+        assert!(
+            (f64::from(value) - expected).abs() < 1e-6,
+            "{value} vs {expected}"
+        );
+    }
+
     /// Only the Tiny size's default two-model mode shows the Tiny instant
     /// ensemble (SM170): the six-layer Tiny two-head model (SM130) beside
     /// the six-layer Tiny Instant-Only model (SM130). Big, Small, the older
@@ -3571,6 +3623,16 @@ mod tests {
             (ModelKind::Sm130Io, "sm130io"),
         );
         assert_eq!(tiny.instant_ensemble_weight(), Some(0.69));
+        let next_tiny = family_pair(
+            (ModelKind::Sm197Tth, "sm197tth"),
+            (ModelKind::Sm189Tio, "sm189tio"),
+        );
+        assert_eq!(next_tiny.instant_ensemble_weight(), Some(0.72));
+        let next_small = family_pair(
+            (ModelKind::Sm195Th, "sm195th"),
+            (ModelKind::Sm197Sio, "sm197sio"),
+        );
+        assert_eq!(next_small.instant_ensemble_weight(), None);
         let mut two_head = load(ModelKind::Sm130Th, precision);
         let mut instant_only = load(ModelKind::Sm130Io, precision);
         assert_eq!(two_head.instant_ensemble_weight(), None);

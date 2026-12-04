@@ -13,8 +13,7 @@ models. No release build, tag or package was made.
 Same architectures, layer plans, state sizes and state formats as the 2026-11-28 models of the same size; each takes
 98 inputs (the six session inputs of [the session-input builder](rwkv-session-inputs-2026-11-30.MD) at 24..29).
 `ModelKind::session_inputs()` is true for these keys only. Not yet available for them: answer-time heads (none was
-trained) and the Tiny instant ensemble (SM170 was fitted on the SM130 pair; the next Tiny pair shows its
-Instant-Only model alone).
+trained; open question for the user). The next Tiny pair has its own instant-ensemble weight, 0.72 (see below).
 
 ## Show times end to end
 
@@ -58,10 +57,124 @@ On six users of the 732 held-out set (50,350 reviews, 91,309 rows with the show-
   within 8.8e-6 without the Big ahead residual); against the scorer as it runs (its own random ID encodings and its
   deleted-card note collapse) the fork's instant LogLoss is 0.015% to 0.131% lower.
 
-The Big models' ahead-logit residual: the runtime's curve leaves it out (as for the 2026-11-28 Big model); the
-reference and the scorer include it, and on real users the curves then differ by up to 0.48. Its LogLoss cost is not
-measured.
+## Tiny instant ensemble for the next pair (weight 0.72)
+
+The released Tiny pair shows a logit average of its two instant predictions, weight 0.69 on the Instant-Only model
+(SM170, fitted in SM160 on the SM130 pair). The next pair got its own weight, fitted exactly the same way: SM160's
+own report code (`sm160_report.py`, imported unedited), the shipped Tiny format T24, the same 100 training users
+(validation users of the 8k split with id >= 5000; none is in any training tier of the Tiny models, the 732 set or
+the final-test list: checked), grid 0.00..1.00 in steps of 0.01, minimum summed per-review LogLoss of
+`sigmoid(w logit p_IO + (1 - w) logit p_TH)`. Those users were scored with the same scorer and flags as SM197
+(`wt/sm195-run`), on the CPU (`--device cpu`; SM160 used the GPU); the dumps reproduce their rows within 5e-7.
+
+- Fitted weight: **0.72** (probability average 0.73), on 4,050,530 reviews. On those users the ensemble is -0.066%
+  instant LogLoss against the Instant-Only model alone (the two-head model's instant head alone is +0.374%).
+- In the fork: `NEXT_TINY_INSTANT_ENSEMBLE_WEIGHT` in `rslib/src/rwkv/runtime.rs`, used for the pair
+  (`sm197tth`, `sm189tio`) only; tests `rwkv_next_tiny_instant_ensemble_weight` and the loaded-pair check in
+  `rwkv_tiny_instant_ensemble_runs_only_in_tiny_default_mode`.
+- Pending: SM160's go rule on the 732 set (at least 0.05% better with the CI upper bound below 0, 715+ users), GPU,
+  queued after SM199 (`rc-next-family/work/ens/launch-ens-gpu.sh`, read-out `ens-result.json`). If it fails, remove
+  the match arm (the pair then shows the Instant-Only model alone, as before this change).
+
+## The Big curve's "ahead" residual (measured 2026-12-04; app behaviour NOT changed)
+
+The Big two-head models add a residual to the curve's logit: 128 "ahead" logits from the model, interpolated at the
+elapsed time (`interp` in the training code). The runtime computes those logits and even keeps them in the state
+cache (`ReviewCurve::ahead_logits`), but `predict_curve` leaves them out, for the 2026-11-28 Big model and for the new
+one alike. The scorer, the published accuracy numbers and the reference vectors include the residual. Small and Tiny
+have no residual, so their app curve is the scored one.
+
+Cost of leaving it out, curve LogLoss, app curve vs the scored curve (paired user bootstrap, 2,000 draws):
+
+| Model | Set, format | Users | Scored (with residual) | App (without) | Cost | 95% CI |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2026-11-28 Big two-head (SM91s2) | 732 set, F6 (shipped) | 718 | 0.299325 | 0.300025 | +0.234% | [+0.152, +0.341] |
+| next Big two-head (SM187) | 732 set, F6 (shipped) | 718 | 0.299253 | 0.299957 | +0.235% | [+0.153, +0.345] |
+| 2026-11-28 Big two-head (SM91s2) | decisive 765 users, REF | 765 | 0.309249 | 0.309705 | +0.147% | [+0.089, +0.207] |
+| next Big two-head (SM187) | decisive 765 users, REF | 765 | 0.309153 | 0.309621 | +0.151% | [+0.091, +0.214] |
+
+- Source: the committed scorer rows already carry both values (`curve_log_loss` with the residual,
+  `curve_raw_log_loss` without), over all curve labels of each user; no new GPU scoring. At REF the 732-set cost is
+  the same (+0.237% / +0.245%). About 71% of users lose.
+- Benchmark subset (the reviews behind the published curve numbers), CPU check on 50 random 732-set users with at
+  most 120,000 reviews (1.1M benchmark reviews), scorer unedited with the residual set to 0: +0.218% [+0.067, +0.397]
+  for the 2026-11-28 Big model, +0.213% [+0.069, +0.381] for the new one; the same users over all labels give
+  +0.224% / +0.219%, so the all-label figures above stand for the benchmark too. Checks: the patched rows' all-label
+  curve equals the GPU rows' `curve_raw_log_loss` within 3.3e-5 and their instant LogLoss is unchanged (1.5e-5).
+- Consequence: in the app the Big curve is about 0.15% to 0.24% worse than published, and the new Big model's gain
+  over the old one stays (-0.022% [-0.057, +0.013] with both curves without the residual). Without the residual the
+  Big curve is no better than the Small two-head curve over all labels (new models, F6: Small vs Big app +0.057%
+  [-0.093, +0.199]), so most of Big's curve advantage over Small in the app is the residual it leaves out.
+- **Recommendation: fix it in the app (needs the user's OK; it changes the released Big curve too).** The fix is
+  small: in `predict_curve`, for models whose `architecture.json` has `ahead_residual: true` (the Big two-head models),
+  add `1e-5 + (1 - 2e-5) * lerp(ahead_logits, t)` to the curve's logit, with the training code's 128 log-spaced points
+  (`point_spread` 18.5, `max_e` 21.0, elapsed time clamped to at least 1 s). The logits are already computed and
+  cached, so there is no extra model work, no state or cache format change and no rebuild. About 30 lines plus tests:
+  the existing reference vectors already contain the residual curve (they would become an exact parity test), the
+  test `predict_curve_ignores_ahead_logits_and_is_monotonic` must change, and the interval and grade-order code must
+  be checked with a curve that can rise slightly (the interval search takes the first crossing on a grid and grade
+  order goes through PAVA, so both should already cope). Measurement scripts: `rc-next-family/work/ahead/`.
 
 ## State building speed
 
-SPEED: see the benchmark section of the RC package.
+Benchmark `rwkv_model_size_benchmark` (ignored test, release build, Windows, 16 logical CPUs, 2026-12-03 23:57 to
+12-04 00:31, with SM199's GPU job and its CPU workers running beside it; runtimes interleaved, warm-up run dropped).
+Synthetic history: 20,000 cards on 10,000 notes, 24 rounds = 480,000 answers (4 rayon threads, 3 samples) and
+32,000 answers (1 thread, 5 samples); profile default state format (Big and Small `w8+lr2.16.4q6x8`, Tiny
+`w8+lr2.16.4q8x8`). "Pair" is what each size runs by default: the two-head model and the Instant-Only model on
+every answer. Reviews per second, release (2026-11-28 models) -> next family:
+
+| Model | 4 threads, 480k answers | 1 thread, 32k answers |
+| --- | --- | --- |
+| Big pair | 7,484 -> 7,416 | 2,741 -> 2,690 |
+| Big Instant-Only | 14,710 -> 15,304 | 5,500 -> 5,684 |
+| Small pair | 29,552 -> 29,117 | 10,544 -> 10,179 |
+| Small Instant-Only | 52,271 -> 49,480 | 20,109 -> 20,944 |
+| Tiny pair | 51,119 -> 51,103 | 19,531 -> 18,905 |
+| Tiny Instant-Only | 84,662 -> 89,909 | 38,725 -> 40,362 |
+
+- The next pairs run at -3.5% to 0% of the release pairs, the Instant-Only models alone at -5.3% to +6.2%, in both
+  directions: inside the run-to-run spread (the slowest and fastest sample of one runtime differ by 3% to 39%). The
+  rule was to optimise only if a next runtime is more than 10% slower; none is, so nothing was optimised.
+- The session inputs themselves (next pair with show times vs the same pair without them, `-noshow`) cost 0% to 2%
+  at 1 thread (Big 1.8%, Small 1.8%, Tiny 0%) and nothing measurable at 4 threads.
+- State size per card and note is unchanged (Big pair 11,174 bytes, Small 3,546, Tiny 3,002 at 480k answers).
+- Peak working set of the benchmark process: 3.1 GB (480k answers, 4 threads, all 15 runtimes loaded), 1.3 GB
+  (32k answers, 1 thread).
+
+Rebuild time of the next pair (all states from the full history), from these rates; the replay is linear in the
+number of answers. The 1-thread rates come from the small 32k history, whose states stay in cache, so the 1-thread
+times for large collections are a lower bound.
+
+| Size | 100k reviews, 1 / 4 threads | 1M reviews, 1 / 4 threads | 3M reviews, 1 / 4 threads |
+| --- | --- | --- | --- |
+| Big | 37 s / 13 s | 6.2 min / 2.2 min | 18.6 min / 6.7 min |
+| Small | 10 s / 3 s | 1.6 min / 34 s | 4.9 min / 1.7 min |
+| Tiny | 5 s / 2 s | 53 s / 20 s | 2.6 min / 59 s |
+
+Native history builder (`rwkv_history_builder_bench`, ignored test, 1M synthetic reviews on 20,000 cards, release
+build, 3 samples): 0.65 us per review to build the rows (with the show times), 0.06 us per review to encode the
+response proto, 48.6 bytes per review on the wire.
+
+## Moving the state rebuild from Python to Rust: proposal (not done)
+
+Today a rebuild crosses the bridge per review: Rust builds the history rows and sends them to Python as one proto
+(`RwkvHistoricalReviewInputs`); Python decodes them, keeps the review ids, packs version-3 rows and sends them back in
+16,384-row chunks (`warm_up_reviews_packed`); the optional per-review prediction recorder (Build Cache, calibration)
+calls back into Python and SQLite; Rust writes the snapshot itself. The show time is already computed in Rust.
+
+Measured (emulation with protobuf 7.36 upb and the exact packing code, `rc-next-family/bench/pyoverhead/`): Python
+spends about 0.8 us per replayed review (0.09 us decode, 0.10 us review id list, 0.59 us packing, of which 0.04 us
+is the show time), and holds about 252 bytes per review while the replay runs (62 MiB serialized, 139 MiB parsed and
+39 MiB of ids per 1M reviews).
+
+- **Speed:** the engine spends 20 us (Tiny pair, 4 threads) to 372 us (Big pair, 1 thread) per review. A rebuild in
+  Rust would save the 0.8 us of Python plus the 0.06 us proto encode, so it is at most about 0.2% (Big) to 4% (Tiny,
+  4 threads) faster. Not worth doing for speed.
+- **Memory:** the real gain is the transient Python memory: about 0.7 GB at 3M reviews (plus the 146 MB proto on the
+  Rust side), freed when the replay ends.
+- **Shape:** one runtime method that runs the history builder and feeds the engine in Rust chunks, returning only
+  the review ids and metadata Python needs. Large change: checkpoints, progress, cancellation, the calibration
+  recorder and the Python fallback builder all live in Python today and would move or need a Rust path.
+- **Recommendation:** keep it a proposal; worth doing only if the memory peak on 3M+ review collections becomes a
+  user-visible problem.

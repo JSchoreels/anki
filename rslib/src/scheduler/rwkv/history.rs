@@ -385,7 +385,7 @@ mod tests {
             let bytes = output.encode_to_vec();
             let encoded = started.elapsed().as_secs_f64();
             println!(
-                "sample {sample}: {} rows, build {built:.3} s ({:.2} us/review), encode {encoded:.3} s                  ({:.2} us/review), {} bytes ({:.1} B/review)",
+                "sample {sample}: {} rows, build {built:.3} s ({:.2} us/review), encode {encoded:.3} s ({:.2} us/review), {} bytes ({:.1} B/review)",
                 output.reviews.len(),
                 built / reviews as f64 * 1e6,
                 encoded / reviews as f64 * 1e6,

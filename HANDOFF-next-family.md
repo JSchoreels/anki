@@ -41,55 +41,57 @@ use), `target-parity/`, `target-clippy/` (ignored via .git/info/exclude, never c
 - `parity/RESULT.md`: real-user parity (6 users of the 732 set, 50,350 reviews): replay inputs 0 rows differ, session
   inputs bit-identical, predictions vs NumPy reference within 3.8e-6 for all six models. Row files only in
   `parity/work/` (dataset-derived, never commit).
-- `COMPARISON.md`: released vs candidate (732 set, shipped format for Small/Tiny, REF for Big): instant -0.61% to
-  -0.81%, curve -0.02% to -0.05%; gaps: Big never scored at F6; Small/Tiny shipped format only on the 732 set; no
-  Tiny ensemble score.
-- `RELEASE-NOTES-draft.md` (SPEED placeholder). `logs/` (test logs). `bench/` (benchmarks, below).
-- Still to add: `SHA256SUMS` of the six packages (`cd models && sha256sum */weights.*.bin */architecture.json
-  */manifest.json > ../SHA256SUMS`), benchmark table.
+- `COMPARISON.md`: released vs candidate (732 set, shipped format for every size since 12-04): instant -0.60% to
+  -0.81%, curve -0.02% to -0.05%; gaps: shipped format only on the 732 set (not the decisive users); no Tiny
+  ensemble score yet (queued).
+- `RELEASE-NOTES-draft.md` (speed filled 12-04; OPEN items marked). `logs/` (test logs). `bench/` (benchmarks, below).
+- `SHA256SUMS` (added 12-04), benchmark table (in the fork report and the draft notes). `work/f6/`, `work/ahead/`,
+  `work/ens/`: 12-04 scripts and outputs (rows and dumps there are dataset-derived: never commit).
 
-## Running now (detached, WMI ShowWindow=0)
+## Update 2026-12-04 ~01:45 (second agent)
 
-- Benchmark chain `C:/Users/jonat/workspace/rc-next-family/bench/run_all.sh` (bash pid 19432 at launch; test binary
-  `anki-090f13cc68d39931.exe`, pid 42680 at start, ~2-3 GB), started 23:57:41:
-  1. `bench/t4-480k.log`: 4 rayon threads, 480,000 answers (20,000 cards x 24 rounds), 3 samples + 1 warm-up,
-     interleaved, `compact_lowrank` (profile default), 15 runtimes (release vs next pairs, instant-alone, and
-     `-noshow` next pairs = session-input overhead). ETA ~40-60 min.
-  2. `bench/t1-32k.log`: 1 thread, 32,000 answers, 5 samples, same runtimes. ETA ~20-30 min after (1).
-  3. `bench/ALL-DONE` written at the end. Results print only at the end of each log (lines `<runtime>:
-     warm_up_ms=... reviews_per_s=... min/max ... per_card_and_note=...` and `peak_working_set_mib`).
-- SM199 (GPU) and its CPU workers run beside it: CPU ~25% busy at launch; the interleaving spreads that noise.
-- Wait one-liner (background): `until [ -f /c/Users/jonat/workspace/rc-next-family/bench/ALL-DONE ]; do sleep 30; done`
+Done (this commit): speed sections (fork report + `RELEASE-NOTES-draft.md`; no optimisation needed: next pairs -3.5%
+to 0% vs release, inside noise), history-builder timing (`rc-next-family/bench/history-builder.log`: 0.65 us/review
+build + 0.06 us encode, 48.6 B/review), Python -> Rust proposal (report; gain <= ~0.2-4% speed, ~0.7 GB transient
+Python memory at 3M reviews; kept a proposal), `rc-next-family/SHA256SUMS` (30 files: weights, architecture,
+manifest, WEIGHTS-NOTICE of the six packages; the 22 bundled in `qt/aqt/rwkv_inference/` match), Big F6 rows in
+`COMPARISON.md` (from SM198's `start-sm187` / `start-sm188` rows, no GPU: two-head instant -0.604% [-0.742, -0.490],
+curve -0.020%; Instant-Only instant -0.775% [-0.948, -0.628]; own F6 cost +0.068% / +0.074% instant, +0.044% curve,
+Big bar holds), Big ahead-residual measurement (report section; +0.23% curve LogLoss at F6 on the 732 set, +0.15%
+decisive, both Big models; fix proposed, NOT applied), Tiny ensemble weight 0.72 for (`sm197tth`, `sm189tio`) in
+`rslib/src/rwkv/runtime.rs` + tests.
+
+### Running (detached, WMI ShowWindow=0)
+
+- `C:/Users/jonat/workspace/rc-next-family/work/ens/launch-ens-gpu.sh` (log `work/ens/launch-ens-gpu.log`, stdout
+  `.nohup`): waits for a NEW `SM199 DONE`/`SM199 STOP` line in SM199's launcher log (SM199 ETA ~05:30-07:00, 11:19 if
+  its arm c runs), then one r01_queue GPU ticket (owner `rc-next-family`, cap 0.8, quiet windows respected, at most 4
+  passes): both next Tiny models x the 732 fit list at T24 with the per-review dump (~25-40 min), then
+  `ens_report.py report` -> `work/ens/ens-result.json`. Last log line `ENS DONE` or `ENS STOP: cause`.
+  Stop: `touch C:/Users/jonat/workspace/rc-next-family/work/ens/STOP`.
+- Wait (background): `L=C:/Users/jonat/workspace/rc-next-family/work/ens/launch-ens-gpu.log; until grep -qE 'ENS (DONE|STOP)' $L; do sleep 300; done; tail -5 $L`
 
 ## Remaining steps
 
-1. **Benchmark read-out** (after ALL-DONE): table per size: reviews/s release vs next (pair and instant alone),
-   spread (min/max), session overhead (`*-next-pair` vs `*-next-pair-noshow`), state bytes per card+note, peak
-   working set; extrapolate total rebuild time for 100k / 1M / 3M reviews from the 4-thread reviews/s (replay is
-   linear in reviews; optionally confirm one size at 1M: `run_size_bench.sh t4-1m 4 40000 25 2 small-pair,small-next-pair`).
-   Optimize ONLY if a next runtime is >10% slower than its release runtime (expected: ~same; the SM179 builder cost
-   was +90 ns/review). Fill SPEED in `docs/rwkv-next-family-2026-12-03.MD` and `RELEASE-NOTES-draft.md`.
-2. **History builder timing** (Python -> Rust): `cargo test --release -j 8 -p anki --lib rwkv_history_builder_bench
-   -- --ignored --nocapture` with `CARGO_TARGET_DIR=$PWD/target-parity` (after the benchmark, so it does not
-   disturb it): Rust build + proto encode us/review for 1M reviews.
-3. **Python -> Rust write-up** (report section). Measured (emulation with protobuf 7.36 upb and the exact packing
-   code, `rc-next-family/bench/pyoverhead/measure.py`, `memory2.py`): per replayed review Python spends 0.09 us
-   proto decode + 0.10 us `review_ids` list + 0.59 us packing v3 rows (+0.04 us for the show time vs v2) = ~0.8 us,
-   and holds ~252 B/review during the replay (62 MiB serialized + 139 MiB parsed + 39 MiB ids per 1M reviews, so
-   ~0.7 GiB transient at 3M). Crossings in state building: `RwkvHistoricalReviewInputs` (1 per rebuild, all rows,
-   Rust -> Python proto), Python pack loop (per review), `warm_up_reviews_packed` (per 16,384-row chunk), optional
-   per-review prediction recorder (Build Cache / calibration: Python callback + SQLite), snapshot written by Rust
-   (`append_warm_up_snapshot_binary`). Show time is already computed in Rust (no Python logic). Proposal (not done,
-   large: checkpoints, progress, cancellation, calibration recorder, Python fallback all live in Python): a runtime
-   method that runs the history builder and feeds the engine in Rust chunks, returning only review ids/metadata;
-   saves ~0.8 us/review CPU plus the Rust encode, and ~250 B/review peak Python memory. Compare with the engine
-   us/review from the benchmark to state the % gain.
-4. **Mac** (Python/TS, not runnable here): `git fetch && git switch next-family && just build && just
-   test-py-target qt/tests/test_rwkv_model.py qt/tests/test_rwkv_scheduler.py qt/tests/test_rwkv_inference_process.py
-   qt/tests/test_rwkv_srs_benchmark.py && just check-local`; then try `ANKI_RWKV_NEXT_FAMILY=1 just run` on a
-   collection copy (state rebuild once per switch). Only after that: merge `next-family` into fork main
-   (fetch + merge origin/main first; other agents push campaign work there) and push.
-5. **RC package**: add SHA256SUMS + benchmark table; final report.
+1. **Ensemble read-out** (after `ENS DONE`; Sonnet medium is enough): read `work/ens/ens-result.json`. `valid` needs
+   the rows reproduced (new 732 rows = SM197 `tth-ctl` / SM189 `b-ctl` T24 rows within 1.5e-6), dumps = rows, 715+
+   users. Go (SM160 rule) = `e732.go` (D_fit <= -0.05% and CI upper < 0). Report w 0.72, D_fit with CI, oracle w,
+   `logloss` (IO alone vs ensemble), `D_old_w_069`. If GO: fill the 732 number into the doc comment of
+   `NEXT_TINY_INSTANT_ENSEMBLE_WEIGHT`, the fork report section, `RELEASE-NOTES-draft.md` and `COMPARISON.md`
+   (section 3 note), commit + push on `next-family`. If NO GO: remove the `(Sm197Tth, Sm189Tio)` match arm and the
+   test's 0.72 assertions (expect None), restore the comment in `qt/aqt/rwkv_model.py`, same docs.
+2. **Mac** (Python/TS, not runnable on this PC):
+   - `git fetch && git switch next-family && git pull --ff-only && just build`
+   - `just test-py-target qt/tests/test_rwkv_model.py qt/tests/test_rwkv_scheduler.py
+     qt/tests/test_rwkv_inference_process.py qt/tests/test_rwkv_srs_benchmark.py && just check-local`
+   - `ANKI_RWKV_NEXT_FAMILY=1 just run` on a COPY of a collection (never the live profile): each size rebuilds its
+     state once per switch; check Card Info (curve, instant, no answer-time estimate expected), the reviewer, and
+     switching back without the variable.
+   - Only then: merge `next-family` into fork `main` (fetch + merge origin/main first; other agents push campaign work
+     there), run the Rust lib tests again, push.
+3. **User decisions (not the agent's):** (a) answer-time heads for the six new models before release, or ship without
+   (Card Info loses answer-time estimates); (b) apply the Big ahead-residual fix (changes the released Big curve too;
+   +0.15% to +0.24% curve LogLoss recovered); (c) release build / tags / GitHub release / HF upload.
 
 ## Decisions taken (by the agent)
 
@@ -104,9 +106,8 @@ use), `target-parity/`, `target-clippy/` (ignored via .git/info/exclude, never c
 
 1. Answer-time heads for the six new models (GPU training, like SM119/SM138) before release, or ship without
    answer-time estimates?
-2. Score Big two-head (SM187) and Big Instant-Only (SM188) at F6 on the 732 set (GPU, ~1 h) before release?
-3. Tiny instant ensemble for the new pair: fit a weight (like SM160/SM169) or ship the Instant-Only model alone?
-4. The Big curve in the runtime leaves out the "ahead" logit residual (as for the released Big model); the scorer
-   includes it, and on real users the curves differ by up to 0.48. Measure its LogLoss cost?
+2. (answered 12-04: Big F6 rows existed in SM198; see COMPARISON.md.)
+3. (12-04: weight refit, 0.72; 732-set go check queued.)
+4. Big ahead residual: measured 12-04 (+0.23% curve LogLoss at F6, 732 set); apply the proposed runtime fix?
 5. Known live-path drift from SM161 (Learning cards shown on a later day get whole days) still shows in the emulated
    reviewer rule: 4.9% of queries, about +0.01% instant LogLoss.
