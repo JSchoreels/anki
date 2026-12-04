@@ -95,3 +95,48 @@ sleep 300; done`
 4. Untested: the macOS/ARM64 paths compile the same code (no platform-specific writer kernel), not run on the Mac.
 5. Python side of the fork (rsbridge / `qt/aqt`): nothing changed; a writer model needs a `ModelKind` and package
    before the app can select it.
+
+## Full speed and size matrix (MATRIX DONE, 12-04)
+
+Synthetic collections, x86_64, GPU jobs' CPU workers running (about 10% noise). Reviews/s during the full state rebuild; scoring = show-time scoring of all review cards.
+
+| size | format | threads | shape | off | naive on | optimised on | on/off | spread (min-max ms, on) | scoring ms off / on |
+|---|---|---|---|---:|---:|---:|---:|---|---|
+| 100k | T24 | 1 | Instant-Only | 27,316 | 20,019 | 20,144 | 0.74 | 4892-5417 | 773 / 720 |
+| 100k | T24 | 1 | pair | 14,539 | 9,924 | 9,867 | 0.68 | 9876-10215 | 1452 / 1470 |
+| 100k | T24 | 4 | Instant-Only | 61,915 | 19,915 | 31,460 | 0.51 | 3150-3522 | 207 / 204 |
+| 100k | T24 | 4 | pair | 42,734 | 19,244 | 27,097 | 0.63 | 3433-3714 | 400 / 410 |
+| 100k | REF | 1 | Instant-Only | 26,324 | - | 20,263 | 0.77 | 4740-5010 | 719 / 767 |
+| 100k | REF | 1 | pair | 13,015 | - | 10,028 | 0.77 | 9881-10095 | 1471 / 1459 |
+| 100k | REF | 4 | Instant-Only | 57,566 | - | 29,180 | 0.51 | 3220-3524 | 209 / 214 |
+| 100k | REF | 4 | pair | 37,334 | - | 28,400 | 0.76 | 3514-3869 | 407 / 411 |
+| 1M | T24 | 1 | Instant-Only | 27,190 | 18,327 | 18,772 | 0.69 | 53083-53456 | 1805 / 1757 |
+| 1M | T24 | 1 | pair | 13,487 | 9,163 | 9,300 | 0.69 | 106545-108507 | 3714 / 3493 |
+| 1M | T24 | 4 | Instant-Only | 61,033 | 18,095 | 28,123 | 0.46 | 34442-36673 | 509 / 598 |
+| 1M | T24 | 4 | pair | 38,939 | 17,998 | 26,222 | 0.67 | 37844-38428 | 1027 / 955 |
+| 1M | REF | 1 | Instant-Only | 27,038 | - | 21,047 | 0.78 | 47421-47605 | 1753 / 1765 |
+| 1M | REF | 1 | pair | 13,824 | - | 10,451 | 0.76 | 95627-95748 | 3556 / 3532 |
+| 1M | REF | 4 | Instant-Only | 57,492 | - | 31,865 | 0.55 | 30961-31804 | 505 / 505 |
+| 1M | REF | 4 | pair | 40,359 | - | 28,762 | 0.71 | 34515-35022 | 936 / 947 |
+| 3M | T24 | 1 | Instant-Only | 25,921 | - | 18,041 | 0.70 | 166287-166287 | 3407 / 3621 |
+| 3M | T24 | 1 | pair | 12,686 | - | 8,896 | 0.70 | 337225-337225 | 7034 / 7238 |
+| 3M | T24 | 4 | Instant-Only | 55,688 | - | 27,321 | 0.49 | 109807-109807 | 1063 / 1096 |
+| 3M | T24 | 4 | pair | 37,176 | - | 24,842 | 0.67 | 120764-120764 | 2065 / 1840 |
+
+| size | format | shape | card state bytes off / on | note state bytes off / on | per card and note |
+|---|---|---|---|---|---|
+| 100k | T24 | Instant-Only | 9,060,000 / 9,060,000 | 4,530,000 / 4,530,000 | 906 / 906 |
+| 100k | T24 | pair | 18,500,000 / 18,500,000 | 9,250,000 / 9,250,000 | 1,850 / 1,850 |
+| 100k | REF | Instant-Only | 26,300,000 / 26,300,000 | 13,150,000 / 13,150,000 | 2,630 / 2,630 |
+| 100k | REF | pair | 52,980,000 / 52,980,000 | 26,490,000 / 26,490,000 | 5,298 / 5,298 |
+| 1M | T24 | Instant-Only | 37,050,000 / 37,050,000 | 18,525,000 / 18,525,000 | 1,482 / 1,482 |
+| 1M | T24 | pair | 75,050,000 / 75,050,000 | 37,525,000 / 37,525,000 | 3,002 / 3,002 |
+| 1M | REF | Instant-Only | 65,750,000 / 65,750,000 | 32,875,000 / 32,875,000 | 2,630 / 2,630 |
+| 1M | REF | pair | 132,450,000 / 132,450,000 | 66,225,000 / 66,225,000 | 5,298 / 5,298 |
+| 3M | T24 | Instant-Only | 74,100,000 / 74,100,000 | 37,050,000 / 37,050,000 | 1,482 / 1,482 |
+| 3M | T24 | pair | 150,100,000 / 150,100,000 | 75,050,000 / 75,050,000 | 3,002 / 3,002 |
+
+mem-m-tiny-writer-off-pair.log: peak working set 1126 MiB
+mem-m-tiny-writer-off.log: peak working set 762 MiB
+mem-m-tiny-writer-pair.log: peak working set 1094 MiB
+mem-m-tiny-writer.log: peak working set 750 MiB
