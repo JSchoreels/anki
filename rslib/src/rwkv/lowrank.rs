@@ -184,9 +184,10 @@ fn invalid(what: &str) -> io::Error {
 }
 
 /// The largest basis of a write's solve: the previous write's left vectors
-/// (at most `MAX_RANK`) and the new value vector.
-const MAX_BASIS: usize = MAX_RANK + 1;
-const _: () = assert!(MAX_BASIS == 9, "eigh_block dispatches n = 1..=9");
+/// (at most `MAX_RANK`), the new value vector and, after a shared-writer
+/// write-back (`writer.rs`), the write's value vector.
+const MAX_BASIS: usize = MAX_RANK + 2;
+const _: () = assert!(MAX_BASIS == 10, "eigh_block dispatches n = 1..=10");
 
 /// One factor vector of this engine's head size.
 type Vector = [f32; HEAD_SIZE];
@@ -331,6 +332,7 @@ pub(super) fn encode_layer(
             matrix,
             previous,
             v,
+            v2: None,
             out,
         }],
         schedule,
@@ -345,6 +347,10 @@ pub(super) struct LayerWrite<'a> {
     pub(super) matrix: &'a mut [f32],
     pub(super) previous: Previous<'a>,
     pub(super) v: &'a [f32],
+    /// The shared writer's value vector when the stored state is the one
+    /// after the answer AND the write-back (`writer.rs`): the columns then
+    /// lie in span(L, v, v2), the scorer's `encode_with_write`.
+    pub(super) v2: Option<&'a [f32]>,
     pub(super) out: &'a mut Vec<u8>,
 }
 
@@ -496,6 +502,12 @@ fn encode_batch_impl<const L: usize>(
                 value.copy_from_slice(&write.v[head * HEAD_SIZE..(head + 1) * HEAD_SIZE]);
                 sanitize(value);
                 m0[lane] = previous_rank + 1;
+                if let Some(v2) = write.v2 {
+                    let value = &mut vectors[previous_rank + 1];
+                    value.copy_from_slice(&v2[head * HEAD_SIZE..(head + 1) * HEAD_SIZE]);
+                    sanitize(value);
+                    m0[lane] = previous_rank + 2;
+                }
                 solve_rank[lane] = rank;
             }
         }
@@ -925,7 +937,7 @@ fn eigh_block(
             }
         };
     }
-    sizes!(2 3 4 5 6 7 8 9);
+    sizes!(2 3 4 5 6 7 8 9 10);
 }
 
 /// `eigh`'s cyclic Jacobi rotations on each active lane's `N x N` problem
@@ -1966,6 +1978,7 @@ mod tests {
                     previous: previous(block, *unreadable, factors),
                     matrix,
                     v,
+                    v2: None,
                     out,
                 })
                 .collect();
@@ -2435,6 +2448,7 @@ mod tests {
                                     Previous::Block(previous, factors)
                                 },
                                 v,
+                                v2: None,
                                 out,
                             }
                         })

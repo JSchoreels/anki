@@ -30,6 +30,10 @@ use std::sync::Mutex;
 
 use super::*;
 
+#[path = "writer_replay.rs"]
+mod writer_replay;
+use writer_replay::run_writer_sweep;
+
 /// Default limit for an internal chunk of replay scratch buffers.
 const BULK_CHUNK_ROWS: usize = 8_192;
 
@@ -102,7 +106,9 @@ pub(super) fn replay_simulation_background(
     }
     let model = inference.model.clone();
     let mut x = feature_mlp_rows(&model, &features, inputs.len());
-    if SMALL_MODEL {
+    if model.writer.is_some() {
+        run_writer_sweep(&model, inputs, states, &mut x, BULK_CHUNK_ROWS)
+    } else if SMALL_MODEL {
         run_interleaved(
             &model,
             inputs,
@@ -276,6 +282,23 @@ fn warm_up_reviews_bulk_impl(
 
     let model = inference.model.clone();
 
+    // A shared writer (`writer.rs`) makes every answer's state depend on
+    // the previous answers' full trunk: the query lane takes the per-review
+    // replay; state-only replays run the trunk up to the writer's source row
+    // by row (`run_writer_sweep`).
+    if model.writer.is_some() && (record_predictions || !SMALL_MODEL) {
+        let query_features = record_predictions.then_some(query_features.as_slice());
+        return writer::replay(
+            inference,
+            &model,
+            &inputs,
+            &original_indices,
+            &answer_features,
+            query_features,
+            query_recurrence.after(),
+        );
+    }
+
     // Trunk activations for every row: answer lane, plus a query lane that
     // reads the same pre-review states but never advances them.
     #[cfg(test)]
@@ -285,7 +308,15 @@ fn warm_up_reviews_bulk_impl(
     #[cfg(test)]
     rwkv_warmup_profile_record(RwkvWarmupProfileBucket::FeatureMlp, profile_started);
 
-    if SMALL_MODEL {
+    if model.writer.is_some() {
+        run_writer_sweep(
+            &model,
+            &inputs,
+            &mut inference.warm_up_states,
+            &mut x,
+            chunk_size,
+        )?;
+    } else if SMALL_MODEL {
         run_interleaved(
             &model,
             &inputs,
@@ -1274,6 +1305,7 @@ fn finish_layer_time_stage(output: LayerTimeStageOutput<'_>) {
                             values: &mut sweep.matrix,
                             packed: &mut sweep.packed_matrix,
                             previous: &sweep.next_matrix,
+                            v2: None,
                         })
                         .collect();
                     plan.precision.round_written_matrices(&mut writes);

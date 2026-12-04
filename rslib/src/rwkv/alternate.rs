@@ -15,3 +15,6 @@ mod next_family_tests;
 #[cfg(all(test, not(feature = "rwkv-sm40")))]
 #[path = "sm40_tests.rs"]
 mod sm40_tests;
+#[cfg(test)]
+#[path = "writer_tests.rs"]
+mod writer_tests;

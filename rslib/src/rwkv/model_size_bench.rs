@@ -24,7 +24,8 @@
 //! apart, a few hours between sessions), which the next family's session
 //! inputs (SM179) read; the `-noshow` runtimes replay the same answers without
 //! them (six neutral session inputs and no session state), which isolates the
-//! session inputs' cost. `ANKI_RWKV_SIZE_BENCH_INTERLEAVE=1` runs the samples
+//! session inputs' cost. `ANKI_RWKV_SIZE_BENCH_CHUNK` replays in calls of
+//! that many answers. `ANKI_RWKV_SIZE_BENCH_INTERLEAVE=1` runs the samples
 //! round-robin over the selected runtimes (sample-major), so a busy machine
 //! affects every runtime alike; the spread (min / max of the samples) is
 //! printed with the median.
@@ -54,6 +55,13 @@ fn shape() -> (i64, i64) {
 }
 
 fn weights(folder: &str) -> PathBuf {
+    // Shared-writer screen packages (`writer.rs`), outside the repository:
+    // `w:<folder>` under `ANKI_RWKV_WRITER_BENCH_DIR`.
+    if let Some(folder) = folder.strip_prefix("w:") {
+        return PathBuf::from(std::env::var("ANKI_RWKV_WRITER_BENCH_DIR").unwrap_or_default())
+            .join(folder)
+            .join("weights.f32.bin");
+    }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../qt/aqt/rwkv_inference");
     if folder == "legacy" {
         root.join("RWKV_trained_on_5000_10000.bin")
@@ -69,7 +77,11 @@ fn weights(folder: &str) -> PathBuf {
 /// Tiny runtimes (the Tiny two-head model (SM106), the longer cool-down for
 /// Tiny (SM115)) stay for comparison.
 /// The next family (session inputs, SM179): `*-next` runtimes.
-const RUNTIMES: [(&str, &str, Option<&str>); 22] = [
+/// The shared writer (SM199, suggested by Logic, Anki RWKV Discord):
+/// `tiny-writer*` run the six-layer Tiny + shared writer screen model (arm c,
+/// seed 2025), `tiny-writer-off*` the same trunk with its writer removed
+/// (packages under `ANKI_RWKV_WRITER_BENCH_DIR`, kinds of the next Tiny pair).
+const RUNTIMES: [(&str, &str, Option<&str>); 26] = [
     ("big", "legacy", None),
     ("big-pair", "legacy", Some("sm99")),
     ("big-instant", "sm99", None),
@@ -92,6 +104,14 @@ const RUNTIMES: [(&str, &str, Option<&str>); 22] = [
     ("tiny-next", "sm197tth", None),
     ("tiny-next-pair", "sm197tth", Some("sm189tio")),
     ("tiny-next-instant", "sm189tio", None),
+    ("tiny-writer-off", "w:sm199c25-off", None),
+    ("tiny-writer", "w:sm199c25", None),
+    (
+        "tiny-writer-off-pair",
+        "w:sm199c25-off",
+        Some("w:sm199c25-off"),
+    ),
+    ("tiny-writer-pair", "w:sm199c25", Some("w:sm199c25")),
 ];
 
 /// A runtime name, optionally with `-noshow`: the same runtime replaying the
@@ -112,7 +132,23 @@ fn load(main: &str, instant: Option<&str>) -> Option<RwkvRuntime> {
         &std::env::var("ANKI_RWKV_SIZE_BENCH_PRECISION").unwrap_or("compact_cards_int8".into()),
     )
     .unwrap();
-    let main_kind = ModelKind::parse(main).ok()?;
+    // A writer screen package runs as the next Tiny pair's kinds.
+    let kind = |name: &str, writer: ModelKind| {
+        if name.starts_with("w:") {
+            Ok(writer)
+        } else {
+            ModelKind::parse(name)
+        }
+    };
+    let main_kind = kind(
+        main,
+        if instant.is_some() {
+            ModelKind::Sm197Tth
+        } else {
+            ModelKind::Sm189Tio
+        },
+    )
+    .ok()?;
     Some(match instant {
         None => RwkvRuntime::load_with_precision(weights(main), 0.9, 36_500, precision, main_kind)
             .unwrap(),
@@ -123,7 +159,7 @@ fn load(main: &str, instant: Option<&str>) -> Option<RwkvRuntime> {
             36_500,
             precision,
             main_kind,
-            ModelKind::parse(instant).ok()?,
+            kind(instant, ModelKind::Sm189Tio).ok()?,
         )
         .unwrap(),
     })
@@ -312,8 +348,17 @@ fn rwkv_model_size_benchmark() {
         } else {
             (&no_show, &no_show_queries)
         };
+        // `ANKI_RWKV_SIZE_BENCH_CHUNK`: replay in calls of that many answers,
+        // as the desktop bridge does (16,384); default one call.
+        let chunk = std::env::var("ANKI_RWKV_SIZE_BENCH_CHUNK")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|&chunk| chunk > 0)
+            .unwrap_or(answers.len());
         let started = Instant::now();
-        runtime.warm_up_reviews(answers.clone(), false).unwrap();
+        for part in answers.chunks(chunk) {
+            runtime.warm_up_reviews(part.to_vec(), false).unwrap();
+        }
         let warm_up_ms = started.elapsed().as_secs_f64() * 1000.0;
         let started = Instant::now();
         let recall = runtime

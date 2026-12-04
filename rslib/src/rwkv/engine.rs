@@ -36,6 +36,8 @@ use crate::scheduler::rwkv::relative_overdueness;
 mod architecture;
 #[path = "bulk.rs"]
 mod bulk;
+#[path = "writer.rs"]
+mod writer;
 use architecture::*;
 #[path = "instant_forecast_queue.rs"]
 mod instant_forecast_queue;
@@ -4296,6 +4298,10 @@ struct SrsModel {
     /// from its width, [`CARD_FEATURES`] or [`CARD_FEATURES`] +
     /// [`SESSION_FEATURES`].
     session_inputs: bool,
+    /// The shared-bottleneck write-back (`writer.rs`; suggested by Logic,
+    /// Anki RWKV Discord), present only when the weights have `writer.`
+    /// tensors.
+    writer: Option<writer::SharedWriter>,
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
@@ -4413,6 +4419,7 @@ impl SrsModel {
             head_p_0: weights.linear("head_p.0", D_MODEL, HEAD_DIM, true)?,
             p_linear: weights.linear("p_linear", HEAD_DIM, 4, true)?,
             leak_free_inputs: false,
+            writer: writer::SharedWriter::load(&weights, layer_plan)?,
             layer_plan,
             session_inputs: card_features == CARD_FEATURES + SESSION_FEATURES,
         })
@@ -4685,7 +4692,7 @@ impl SrsModel {
         #[cfg(test)]
         let _module_profile_started = rwkv_warmup_profile_start();
         let decoded = state.decoded_or_fresh();
-        let (x, mut next) = self.layer_steps(x, &decoded);
+        let (x, mut next) = self.layer_steps(x, &decoded, true);
         let [card_state, deck_state, note_state, preset_state, global_state] =
             std::array::from_fn(|id| {
                 ModuleState {
@@ -4726,26 +4733,69 @@ impl SrsModel {
     /// Runs the model's layer schedule from the feature-MLP output and collects
     /// the per-module next layer states, given the already-decoded input
     /// states.
+    /// With `write` and a shared writer, the answer's write-back goes into
+    /// the written streams' layer-0 states (`writer.rs`), rounded after the
+    /// write; without, those states are the plain answer update.
     fn layer_steps(
         &self,
         mut x: Vec<f32>,
         decoded: &[Option<Cow<'_, ModuleState>>],
+        write: bool,
     ) -> (Vec<f32>, [Vec<LayerState>; 5]) {
+        let writer = self.writer.as_ref().filter(|_| write);
         let mut v0 = [const { Vec::new() }; 5];
         let mut next: [Vec<LayerState>; 5] = std::array::from_fn(|_| Vec::new());
+        // Per written stream: h_s and the deferred low-rank rounding.
+        let mut captured: [Option<(Vec<f32>, DeferredRound)>; 3] = [None, None, None];
+        let mut h_sup = None;
         for &(module_id, layer_id) in self.layer_plan.steps {
             let previous = decoded[module_id]
                 .as_ref()
                 .and_then(|state| state.layers.get(layer_id));
-            let (out, value, layer_state) = self.modules[module_id].layers[layer_id].run(
+            let defer = writer.is_some_and(|writer| layer_id == 0 && writer.writes(module_id));
+            let mut deferred = DeferredRound::default();
+            let (out, value, layer_state) = self.modules[module_id].layers[layer_id].run_deferred(
                 &x,
                 &v0[module_id],
                 previous,
                 self.modules[module_id].precision,
+                defer.then_some(&mut deferred),
             );
             x = out;
             v0[module_id] = value;
             next[module_id].push(layer_state);
+            if let Some(writer) = writer {
+                if defer {
+                    captured[module_id] = Some((x.clone(), deferred));
+                }
+                if (module_id, layer_id) == writer.source {
+                    h_sup = Some(x.clone());
+                }
+            }
+        }
+        if let (Some(writer), Some(h_sup)) = (writer, h_sup) {
+            let h_streams: Vec<&[f32]> = writer
+                .streams
+                .iter()
+                .map(|stream| captured[stream.module_id].as_ref().unwrap().0.as_slice())
+                .collect();
+            let writes = writer.compute(&h_sup, &h_streams);
+            for (stream, write) in writer.streams.iter().zip(&writes) {
+                let module_id = stream.module_id;
+                let deferred = &captured[module_id].as_ref().unwrap().1;
+                let time = next[module_id][0].time.as_mut().unwrap();
+                writer::apply_write(&mut time.matrix, write);
+                let precision = self.modules[module_id].precision;
+                if precision.is_lowrank() {
+                    precision.round_written_matrix_with_write(
+                        &mut time.matrix,
+                        &mut time.packed_matrix,
+                        deferred.previous(),
+                        &deferred.v,
+                        Some(&write.v),
+                    );
+                }
+            }
         }
         (x, next)
     }
@@ -4759,7 +4809,7 @@ impl SrsModel {
         decoded: &[Option<Cow<'_, ModuleState>>],
     ) -> ReviewCurve {
         let x = self.feature_mlp(features);
-        let (x, _next) = self.layer_steps(x, decoded);
+        let (x, _next) = self.layer_steps(x, decoded, false);
         let x = self.prehead_norm.apply(&x);
         self.curve_head(&x)
     }
@@ -7089,11 +7139,26 @@ impl RwkvLayer {
         state: Option<&LayerState>,
         precision: StatePrecision,
     ) -> (Vec<f32>, Vec<f32>, LayerState) {
+        self.run_deferred(input, v0, state, precision, None)
+    }
+
+    /// `run`; with `deferred`, a low-rank matrix is left unrounded (the
+    /// previous write's factors stay in `packed_matrix`) and `deferred`
+    /// gets what its rounding needs, for a write-back before the rounding.
+    fn run_deferred(
+        &self,
+        input: &[f32],
+        v0: &[f32],
+        state: Option<&LayerState>,
+        precision: StatePrecision,
+        deferred: Option<&mut DeferredRound>,
+    ) -> (Vec<f32>, Vec<f32>, LayerState) {
         let (x, v0, time_state) = self.time_mixer.run(
             input,
             v0,
             state.and_then(|state| state.time.as_ref()),
             precision,
+            deferred,
         );
         let (x, channel_shift) = match &self.channel_mixer {
             Some(mixer) => {
@@ -7181,6 +7246,28 @@ impl RwkvLayer {
 struct LayerState {
     time: Option<TimeState>,
     channel_shift: Option<Vec<f32>>,
+}
+
+/// What a deferred low-rank rounding needs (`RwkvLayer::run_deferred`):
+/// whether the matrix before the answer's update was non-zero (all a
+/// rounding without the previous write's factors reads of it) and the
+/// update's value vector.
+#[derive(Default)]
+struct DeferredRound {
+    previous_nonzero: bool,
+    v: Vec<f32>,
+}
+
+impl DeferredRound {
+    /// A stand-in for the previous matrix with its zero test's answer
+    /// (`precision::lowrank_previous` reads only that).
+    fn previous(&self) -> &'static [f32] {
+        if self.previous_nonzero {
+            &[1.0]
+        } else {
+            &[]
+        }
+    }
 }
 
 struct TimeMixer {
@@ -7337,6 +7424,7 @@ impl TimeMixer {
         v0: &[f32],
         state: Option<&TimeState>,
         precision: StatePrecision,
+        deferred: Option<&mut DeferredRound>,
     ) -> (Vec<f32>, Vec<f32>, TimeState) {
         #[cfg(test)]
         let profile_started = rwkv_warmup_profile_start();
@@ -7377,12 +7465,18 @@ impl TimeMixer {
         let mut packed_matrix = None;
         if precision.is_lowrank() {
             packed_matrix = state.and_then(|state| state.packed_matrix.clone());
-            precision.round_written_matrix(
-                &mut next_matrix,
-                &mut packed_matrix,
-                state_matrix,
-                &parts.v,
-            );
+            match deferred {
+                Some(deferred) => {
+                    deferred.previous_nonzero = !state_matrix.iter().all(|value| *value == 0.0);
+                    deferred.v = parts.v.clone();
+                }
+                None => precision.round_written_matrix(
+                    &mut next_matrix,
+                    &mut packed_matrix,
+                    state_matrix,
+                    &parts.v,
+                ),
+            }
         }
 
         let output = (

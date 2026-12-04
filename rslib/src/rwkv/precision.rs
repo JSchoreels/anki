@@ -277,18 +277,37 @@ impl StatePrecision {
         previous: &[f32],
         v: &[f32],
     ) {
+        self.round_written_matrix_with_write(values, packed, previous, v, None);
+    }
+
+    /// `round_written_matrix` for a state stored after the answer AND the
+    /// shared writer's write-back (`writer.rs`; `v2` the write's value
+    /// vector): the low-rank basis is span(previous factors, v, v2), the
+    /// scorer's write-aware codec (`encode_with_write`). `v2` None is
+    /// `round_written_matrix` exactly.
+    pub(super) fn round_written_matrix_with_write(
+        self,
+        values: &mut [f32],
+        packed: &mut Option<PackedMatrix>,
+        previous: &[f32],
+        v: &[f32],
+        v2: Option<&[f32]>,
+    ) {
         let Some((schedule, factors)) = self.lowrank() else {
             self.round_matrix(values, packed);
             return;
         };
         let mut bytes = Vec::with_capacity(lowrank::block_len(4, factors));
-        lowrank::encode_layer(
-            values,
-            lowrank_previous(packed.as_ref(), previous),
-            v,
+        lowrank::encode_layers::<{ super::HEADS }>(
+            &mut [lowrank::LayerWrite {
+                matrix: values,
+                previous: lowrank_previous(packed.as_ref(), previous),
+                v,
+                v2,
+                out: &mut bytes,
+            }],
             schedule,
             factors,
-            &mut bytes,
         );
         *packed = Some(PackedMatrix {
             precision: self,
@@ -318,6 +337,7 @@ impl StatePrecision {
                     matrix: &mut *write.values,
                     previous: lowrank_previous(write.packed.as_ref(), write.previous),
                     v: write.v,
+                    v2: write.v2,
                     out,
                 })
                 .collect();
@@ -650,6 +670,8 @@ pub(super) struct WrittenMatrix<'a> {
     pub(super) packed: &'a mut Option<PackedMatrix>,
     pub(super) previous: &'a [f32],
     pub(super) v: &'a [f32],
+    /// The shared writer's value vector (`round_written_matrix_with_write`).
+    pub(super) v2: Option<&'a [f32]>,
 }
 
 fn encode_matrix(precision: StatePrecision, values: &[f32], out: &mut Vec<u8>) {
