@@ -19,6 +19,15 @@
 //! after one untimed warm-up sample), `ANKI_RWKV_SIZE_BENCH_PRECISION` the
 //! state precision (default `compact_cards_int8`). A runtime whose model key
 //! the engine does not know is skipped, so the same file runs on older sources.
+//!
+//! The answers carry show times (sessions of about 100 answers, 2 to 40 s
+//! apart, a few hours between sessions), which the next family's session
+//! inputs (SM179) read; the `-noshow` runtimes replay the same answers without
+//! them (six neutral session inputs and no session state), which isolates the
+//! session inputs' cost. `ANKI_RWKV_SIZE_BENCH_INTERLEAVE=1` runs the samples
+//! round-robin over the selected runtimes (sample-major), so a busy machine
+//! affects every runtime alike; the spread (min / max of the samples) is
+//! printed with the median.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -59,7 +68,8 @@ fn weights(folder: &str) -> PathBuf {
 /// six-layer Tiny (SM130) since the 2026-11 release candidate; the earlier
 /// Tiny runtimes (the Tiny two-head model (SM106), the longer cool-down for
 /// Tiny (SM115)) stay for comparison.
-const RUNTIMES: [(&str, &str, Option<&str>); 13] = [
+/// The next family (session inputs, SM179): `*-next` runtimes.
+const RUNTIMES: [(&str, &str, Option<&str>); 22] = [
     ("big", "legacy", None),
     ("big-pair", "legacy", Some("sm99")),
     ("big-instant", "sm99", None),
@@ -73,7 +83,29 @@ const RUNTIMES: [(&str, &str, Option<&str>); 13] = [
     ("tiny-sm106-pair", "sm106", Some("sm115")),
     ("tiny-sm115-instant", "sm115", None),
     ("sm63", "sm72e25", None),
+    ("big-next", "sm187", None),
+    ("big-next-pair", "sm187", Some("sm188")),
+    ("big-next-instant", "sm188", None),
+    ("small-next", "sm195th", None),
+    ("small-next-pair", "sm195th", Some("sm197sio")),
+    ("small-next-instant", "sm197sio", None),
+    ("tiny-next", "sm197tth", None),
+    ("tiny-next-pair", "sm197tth", Some("sm189tio")),
+    ("tiny-next-instant", "sm189tio", None),
 ];
+
+/// A runtime name, optionally with `-noshow`: the same runtime replaying the
+/// answers without show times.
+fn runtime_spec(name: &str) -> Option<(&'static str, Option<&'static str>, bool)> {
+    let (base, show) = match name.strip_suffix("-noshow") {
+        Some(base) => (base, false),
+        None => (name, true),
+    };
+    RUNTIMES
+        .iter()
+        .find(|(runtime, _, _)| *runtime == base)
+        .map(|&(_, main, instant)| (main, instant, show))
+}
 
 fn load(main: &str, instant: Option<&str>) -> Option<RwkvRuntime> {
     let precision = StatePrecision::parse(
@@ -109,8 +141,18 @@ fn answers() -> Vec<ReviewInput> {
         state >> 33
     };
     let mut out = Vec::with_capacity((cards * rounds) as usize);
+    // Show times: rounds three days apart; inside a round, sessions of about
+    // 100 answers, each shown 2 to 40 s after the previous answer, three
+    // hours between sessions.
+    let mut clock = 1_700_000_000_000_i64;
     for round in 0..rounds {
+        clock = clock.max(1_700_000_000_000 + round * 3 * 86_400_000);
         for card in 0..cards {
+            clock += if card % 100 == 0 {
+                3 * 3_600_000
+            } else {
+                2_000 + (next() % 38_000) as i64
+            };
             let elapsed_days = if round == 0 { 0 } else { 3 };
             out.push(ReviewInput {
                 card_id: 10_000 + card,
@@ -126,8 +168,9 @@ fn answers() -> Vec<ReviewInput> {
                 current_elapsed_seconds: Some(elapsed_days * 86_400 + (next() % 600) as i64),
                 target_retentions: [Some(0.9); 4],
                 enforce_grade_order: true,
-                show_millis: None,
+                show_millis: Some(clock),
             });
+            clock += out.last().unwrap().duration_millis.unwrap();
         }
     }
     out
@@ -150,9 +193,47 @@ fn queries() -> Vec<ReviewInput> {
             current_elapsed_seconds: Some(3 * 86_400),
             target_retentions: [Some(0.9); 4],
             enforce_grade_order: true,
-            show_millis: None,
+            // Asked now: after the last answer.
+            show_millis: Some(1_700_000_000_000 + (rounds + 1) * 3 * 86_400_000),
         })
         .collect()
+}
+
+/// The process's peak working set in MiB (Windows; NaN elsewhere).
+#[cfg(windows)]
+fn peak_working_set_mib() -> f64 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
+    }
+    let mut counters = Counters {
+        cb: std::mem::size_of::<Counters>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb);
+    }
+    counters.peak_working_set_size as f64 / (1024.0 * 1024.0)
+}
+
+#[cfg(not(windows))]
+fn peak_working_set_mib() -> f64 {
+    f64::NAN
 }
 
 fn median(values: &mut [f64]) -> f64 {
@@ -184,70 +265,123 @@ fn rwkv_model_size_benchmark() {
         "answers={} cards={cards} rounds={rounds} samples={samples}",
         answers.len()
     );
-    for (name, main, instant) in RUNTIMES {
-        if selected
-            .as_deref()
-            .is_some_and(|selected| !selected.split(',').any(|item| item == name))
-        {
-            continue;
-        }
-        let mut warm_up = Vec::new();
-        let mut scoring = Vec::new();
-        let mut full = Vec::new();
-        let mut state_bytes = (0, 0);
-        let mut checksum = 0.0_f64;
-        for sample in 0..=samples {
-            let Some(mut runtime) = load(main, instant) else {
-                println!("{name}: skipped (model unknown to this engine)");
-                break;
-            };
-            let started = Instant::now();
-            runtime.warm_up_reviews(answers.clone(), false).unwrap();
-            let warm_up_ms = started.elapsed().as_secs_f64() * 1000.0;
-            let started = Instant::now();
-            let recall = runtime
-                .predict_retrievability_many_from_warm_up(queries.clone())
-                .unwrap();
-            let scoring_ms = started.elapsed().as_secs_f64() * 1000.0;
-            let requests: Vec<_> = queries[..FULL_PREDICTIONS]
+    let names: Vec<String> = match selected.as_deref() {
+        Some(list) => list.split(',').map(str::to_string).collect(),
+        None => RUNTIMES
+            .iter()
+            .map(|(name, _, _)| name.to_string())
+            .collect(),
+    };
+    let interleave = std::env::var("ANKI_RWKV_SIZE_BENCH_INTERLEAVE").is_ok_and(|v| v == "1");
+    let no_show: Vec<ReviewInput> = answers
+        .iter()
+        .map(|input| ReviewInput {
+            show_millis: None,
+            ..input.clone()
+        })
+        .collect();
+    let no_show_queries: Vec<ReviewInput> = queries
+        .iter()
+        .map(|input| ReviewInput {
+            show_millis: None,
+            ..input.clone()
+        })
+        .collect();
+    #[derive(Default)]
+    struct Stats {
+        warm_up: Vec<f64>,
+        scoring: Vec<f64>,
+        full: Vec<f64>,
+        state_bytes: (usize, usize),
+        checksum: f64,
+        skipped: bool,
+    }
+    let mut stats: Vec<Stats> = names.iter().map(|_| Stats::default()).collect();
+    let run = |index: usize, sample: usize, stats: &mut Vec<Stats>| {
+        let name = &names[index];
+        let Some((main, instant, show)) = runtime_spec(name) else {
+            stats[index].skipped = true;
+            return;
+        };
+        let Some(mut runtime) = load(main, instant) else {
+            stats[index].skipped = true;
+            return;
+        };
+        let (answers, queries) = if show {
+            (&answers, &queries)
+        } else {
+            (&no_show, &no_show_queries)
+        };
+        let started = Instant::now();
+        runtime.warm_up_reviews(answers.clone(), false).unwrap();
+        let warm_up_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let started = Instant::now();
+        let recall = runtime
+            .predict_retrievability_many_from_warm_up(queries.clone())
+            .unwrap();
+        let scoring_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let requests: Vec<_> = queries[..FULL_PREDICTIONS]
+            .iter()
+            .map(|input| ReviewPredictionRequest {
+                input: input.clone(),
+                state: runtime.warm_up_state(input).unwrap(),
+            })
+            .collect();
+        let started = Instant::now();
+        let outputs = runtime.predict_many(requests).unwrap();
+        let full_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let entry = &mut stats[index];
+        entry.checksum = recall.iter().map(|&r| f64::from(r)).sum::<f64>()
+            + outputs
                 .iter()
-                .map(|input| ReviewPredictionRequest {
-                    input: input.clone(),
-                    state: runtime.warm_up_state(input).unwrap(),
-                })
-                .collect();
-            let started = Instant::now();
-            let outputs = runtime.predict_many(requests).unwrap();
-            let full_ms = started.elapsed().as_secs_f64() * 1000.0;
-            checksum = recall.iter().map(|&r| f64::from(r)).sum::<f64>()
-                + outputs
-                    .iter()
-                    .map(|output| f64::from(output.retrievability))
-                    .sum::<f64>();
-            let snapshot = runtime.warm_up_snapshot().unwrap();
-            let bytes = |states: &[(i64, Vec<u8>)]| states.iter().map(|(_, s)| s.len()).sum();
-            state_bytes = (bytes(&snapshot.card_states), bytes(&snapshot.note_states));
-            if sample > 0 {
-                warm_up.push(warm_up_ms);
-                scoring.push(scoring_ms);
-                full.push(full_ms);
+                .map(|output| f64::from(output.retrievability))
+                .sum::<f64>();
+        let snapshot = runtime.warm_up_snapshot().unwrap();
+        let bytes = |states: &[(i64, Vec<u8>)]| states.iter().map(|(_, s)| s.len()).sum();
+        entry.state_bytes = (bytes(&snapshot.card_states), bytes(&snapshot.note_states));
+        if sample > 0 {
+            entry.warm_up.push(warm_up_ms);
+            entry.scoring.push(scoring_ms);
+            entry.full.push(full_ms);
+        }
+    };
+    if interleave {
+        for sample in 0..=samples {
+            for index in 0..names.len() {
+                if !stats[index].skipped {
+                    run(index, sample, &mut stats);
+                }
             }
         }
-        if warm_up.is_empty() {
+    } else {
+        for index in 0..names.len() {
+            for sample in 0..=samples {
+                if !stats[index].skipped {
+                    run(index, sample, &mut stats);
+                }
+            }
+        }
+    }
+    for (name, entry) in names.iter().zip(&mut stats) {
+        if entry.skipped || entry.warm_up.is_empty() {
+            println!("{name}: skipped (model unknown to this engine)");
             continue;
         }
-        let warm_up_ms = median(&mut warm_up);
+        let min = entry.warm_up.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = entry.warm_up.iter().copied().fold(0.0, f64::max);
+        let warm_up_ms = median(&mut entry.warm_up);
         println!(
-            "{name}: warm_up_ms={warm_up_ms:.1} reviews_per_s={:.0} min_warm_up_ms={:.1} \
-             scoring_ms={:.1} full_{FULL_PREDICTIONS}_ms={:.1} card_state_bytes={} \
-             note_state_bytes={} per_card_and_note={:.0} checksum={checksum:.6}",
+            "{name}: warm_up_ms={warm_up_ms:.1} reviews_per_s={:.0} min_warm_up_ms={min:.1} \
+             max_warm_up_ms={max:.1} scoring_ms={:.1} full_{FULL_PREDICTIONS}_ms={:.1} \
+             card_state_bytes={} note_state_bytes={} per_card_and_note={:.0} checksum={:.6}",
             answers.len() as f64 / (warm_up_ms / 1000.0),
-            warm_up[0],
-            median(&mut scoring),
-            median(&mut full),
-            state_bytes.0,
-            state_bytes.1,
-            (state_bytes.0 as f64 + 2.0 * state_bytes.1 as f64) / cards as f64,
+            median(&mut entry.scoring),
+            median(&mut entry.full),
+            entry.state_bytes.0,
+            entry.state_bytes.1,
+            (entry.state_bytes.0 as f64 + 2.0 * entry.state_bytes.1 as f64) / cards as f64,
+            entry.checksum,
         );
     }
+    println!("peak_working_set_mib={:.0}", peak_working_set_mib());
 }

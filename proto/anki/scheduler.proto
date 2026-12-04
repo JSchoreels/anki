@@ -910,6 +910,10 @@ message RwkvHistoricalReviewInputsResponse {
     int64 day_offset = 12;
     int64 elapsed_days = 13;
     int64 elapsed_seconds = 14;
+    // The show time in Unix milliseconds: the review id (the answer time)
+    // minus the revlog duration, as the training data defines it. Models
+    // with session inputs (SM179) read it.
+    int64 show_millis = 15;
   }
   repeated Review reviews = 1;
   RwkvHistoricalReviewMetadata metadata = 2;

@@ -89,6 +89,7 @@ def review_input_from_row(
         current_normal_state_kind=normal_state_kind,
         current_elapsed_days=row.elapsed_days,
         current_elapsed_seconds=row.elapsed_seconds,
+        show_millis=row.show_millis,
     )
 
 

@@ -1,6 +1,7 @@
 # Copyright: Anki Software, LLC and contributors
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
+import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
@@ -126,6 +127,15 @@ RWKV_TINY_INSTANT_MODEL_SM101 = "sm101"
 # profile stores "legacy", which is also the show-time big model (SM91s2)'s
 # model key).
 RWKV_BIG_INSTANT_MODEL = "sm99"
+# The next family (session inputs, SM179; D-1203-03 and D-1203-05): each
+# model needs every review's show time. Bundled and loadable by key; the
+# sizes switch to them only in the release candidate.
+RWKV_NEXT_BIG_TWO_HEAD_MODEL = "sm187"
+RWKV_NEXT_BIG_INSTANT_MODEL = "sm188"
+RWKV_NEXT_SMALL_TWO_HEAD_MODEL = "sm195th"
+RWKV_NEXT_SMALL_INSTANT_MODEL = "sm197sio"
+RWKV_NEXT_TINY_TWO_HEAD_MODEL = "sm197tth"
+RWKV_NEXT_TINY_INSTANT_MODEL = "sm189tio"
 # Models whose curve head is untrained: they serve RWKV-Instant only.
 RWKV_INSTANT_ONLY_MODELS = (
     RWKV_INSTANT_ONLY_MODEL,
@@ -135,6 +145,9 @@ RWKV_INSTANT_ONLY_MODELS = (
     RWKV_SMALL_INSTANT_MODEL_SM98,
     RWKV_TINY_INSTANT_MODEL_SM101,
     RWKV_TINY_INSTANT_MODEL_SM115,
+    RWKV_NEXT_BIG_INSTANT_MODEL,
+    RWKV_NEXT_SMALL_INSTANT_MODEL,
+    RWKV_NEXT_TINY_INSTANT_MODEL,
 )
 
 
@@ -153,6 +166,25 @@ RWKV_SIZE_MODELS = {
     ),
     RWKV_MODEL_TINY: RwkvSizeModels(RWKV_TINY_TWO_HEAD_MODEL, RWKV_TINY_INSTANT_MODEL),
 }
+# The next family's size mapping (release candidate, not the default):
+# `ANKI_RWKV_NEXT_FAMILY=1` runs each size on its next-family models, for
+# testing before a release decision. They have no answer-time heads yet; the
+# Tiny pair's instant ensemble uses its own refit weight (0.72, native runtime).
+# The model keys are part of the replay key, so switching rebuilds the state
+# once each way.
+RWKV_NEXT_FAMILY_SIZE_MODELS = {
+    RWKV_MODEL_BIG: RwkvSizeModels(
+        RWKV_NEXT_BIG_TWO_HEAD_MODEL, RWKV_NEXT_BIG_INSTANT_MODEL
+    ),
+    RWKV_MODEL_SMALL: RwkvSizeModels(
+        RWKV_NEXT_SMALL_TWO_HEAD_MODEL, RWKV_NEXT_SMALL_INSTANT_MODEL
+    ),
+    RWKV_MODEL_TINY: RwkvSizeModels(
+        RWKV_NEXT_TINY_TWO_HEAD_MODEL, RWKV_NEXT_TINY_INSTANT_MODEL
+    ),
+}
+if os.environ.get("ANKI_RWKV_NEXT_FAMILY") == "1":
+    RWKV_SIZE_MODELS = RWKV_NEXT_FAMILY_SIZE_MODELS
 # Profile opt-out (default off): with both schedulers, the size's two-head
 # model alone for both instead of the pair, about half the memory with
 # slightly worse RWKV-Instant predictions. Only matters when presets use both
@@ -181,6 +213,12 @@ RWKV_MODEL_FILES = {
     RWKV_BIG_INSTANT_MODEL: Path("sm99/weights.f32.bin"),
     RWKV_TINY_TWO_HEAD_MODEL: Path("sm130th/weights.f32.bin"),
     RWKV_TINY_TWO_HEAD_MODEL_SM106: Path("sm106/weights.f32.bin"),
+    RWKV_NEXT_BIG_TWO_HEAD_MODEL: Path("sm187/weights.f32.bin"),
+    RWKV_NEXT_BIG_INSTANT_MODEL: Path("sm188/weights.f32.bin"),
+    RWKV_NEXT_SMALL_TWO_HEAD_MODEL: Path("sm195th/weights.f32.bin"),
+    RWKV_NEXT_SMALL_INSTANT_MODEL: Path("sm197sio/weights.f32.bin"),
+    RWKV_NEXT_TINY_TWO_HEAD_MODEL: Path("sm197tth/weights.f32.bin"),
+    RWKV_NEXT_TINY_INSTANT_MODEL: Path("sm189tio/weights.f32.bin"),
 }
 
 
