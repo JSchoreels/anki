@@ -51,6 +51,9 @@ PUBLIC_SHARING = "donationCampaignPublicSharing"
 # changes: a stored tick only counts for the current version.
 CONSENT_TEXT_VERSION = "dx-consent-v4"
 COLLECTION_ID = "donationCampaignCollectionId"
+# When an upload last completed (collection config, so other devices see it). The campaign ID above is created when
+# an upload starts, so it also remains after a cancelled or failed one.
+DONATED = "donationCampaignDonated"
 RELAY_CONSENT = "donationCampaignLargeUploadConsent"
 REMINDER = "donationCampaignReminder"
 

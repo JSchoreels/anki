@@ -122,6 +122,9 @@ class SharingDialog(QDialog):
     def __init__(self, mw: AnkiQt, parent: QWidget) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        # Modal to the window it was opened from only, so windows opened from it (research statistics: the
+        # Browser, Card Info) stay usable.
+        self.setWindowModality(Qt.WindowModality.WindowModal)
         self.mw = mw
         self.profile = mw.pm.profile
         self.trs = mw.col.tr
@@ -179,6 +182,13 @@ class SharingDialog(QDialog):
         footer = QLabel(self.trs.qt_misc_campaign_saved())
         footer.setWordWrap(True)
         layout.addWidget(footer)
+        from aqt.research.ui import SharingSection
+
+        research_divider = QFrame()
+        research_divider.setFrameShape(QFrame.Shape.HLine)
+        layout.addWidget(research_divider)
+        self.research = SharingSection(mw, self)
+        layout.addWidget(self.research)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         save = buttons.addButton(
             self.trs.qt_misc_campaign_save(), QDialogButtonBox.ButtonRole.AcceptRole
@@ -270,4 +280,5 @@ class SharingDialog(QDialog):
                 self.checked_deck_ids(),
             )
             self.mw.pm.save()
+            self.research.save()
         super().accept()

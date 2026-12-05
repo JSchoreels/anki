@@ -1718,6 +1718,9 @@ title="{}" {}>{}</button>""".format(
         from aqt.donation_campaign import setup_campaign_menu
 
         setup_campaign_menu(self)
+        from aqt.research import setup_research
+
+        setup_research(self)
 
         # Help
         qconnect(m.actionDocumentation.triggered, self.onDocumentation)

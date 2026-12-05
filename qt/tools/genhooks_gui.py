@@ -28,7 +28,7 @@ from anki.cards import Card
 from anki.decks import DeckDict, DeckConfigDict
 from anki.hooks import runFilter, runHook
 from anki.models import NotetypeDict
-from anki.scheduler.v3 import SchedulingStates
+from anki.scheduler.v3 import CardAnswer, SchedulingStates
 from anki.collection import OpChangesAfterUndo
 from aqt.qt import QDialog, QEvent, QMenu, QModelIndex, QWidget, QMimeData
 from aqt.tagedit import TagEdit
@@ -198,6 +198,40 @@ hooks = [
 
         If your code just needs to be notified of the card rating event, you should use
         the reviewer_did_answer_card hook instead.""",
+    ),
+    Hook(
+        name="reviewer_will_commit_answer",
+        args=[
+            "answer: CardAnswer",
+            "reviewer: aqt.reviewer.Reviewer",
+            "card: Card",
+        ],
+        return_type="CardAnswer",
+        doc="""Called after the user has chosen a grade and the answer has been
+        built, just before it is saved. Return the answer, modified or not.
+
+        The answer buttons have already been shown, so a change here is not
+        reflected in them. Changes go through ordinary answer processing: for
+        example, a different interval in the chosen grade's new state is saved
+        on the card and in the review log like any other interval.""",
+    ),
+    Hook(
+        name="rwkv_review_will_use_target_retentions",
+        args=["target_retentions: dict[int, float]"],
+        return_type="dict[int, float]",
+        doc="""Called when RWKV review scoring (RWKV-Instant) resolves the target
+        retention of a batch of cards, after normal resolution: the card's own
+        or preset target, then any desired-retention provider (for example a
+        Dynamic Desired Retention rule). Maps card id to target retention.
+        Return the mapping, with any targets changed.
+
+        A change is temporary: it applies to scoring only and is not saved on
+        the card. With no filter registered, resolution is unchanged.
+
+        May run on a background thread and for many cards, so it must be fast
+        and must not use the collection. When the values a filter would return
+        change, call aqt.rwkv_scheduler.target_retentions_did_change(mw) so
+        cached scores are rebuilt.""",
     ),
     Hook(
         name="reviewer_will_compute_desired_retention",
