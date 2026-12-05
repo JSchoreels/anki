@@ -479,11 +479,18 @@ deck-config-rwkv-review-respect-subdeck-minimums-tooltip =
     preset; you can apply it to all subdecks when saving.
 deck-config-rwkv-review-candidate-refresh = Use faster, approximate queue updates
 deck-config-rwkv-review-candidate-refresh-tooltip =
-    After the first full update, RWKV rechecks a limited number of cards to
-    speed up queue updates in large decks. With ascending retrievability, it
-    rechecks the lowest estimates and rotates through cards just outside that
-    group. Other cards keep their previous estimates. This setting applies
-    when precomputation is on.
+    This option speeds up queue updates in large decks when next-card
+    precomputation is on. After the first full update, RWKV rechecks a batch
+    of cards (512 by default).
+    With ascending retrievability, it rechecks the lowest saved recall estimates
+    and rotates in nearby cards. A card outside the batch can become the best
+    next review while the queue still has its old estimate.
+
+    In four simulated sessions of 2,000 reviews on one deck, both queues
+    precomputed the next card. A 1,024-card batch showed the same card as full
+    updates 99.25% of the time and one of the full queue's top five 99.91% of
+    the time. The first difference came after 717 to 1,444 answers in those
+    sessions. With a different sequence of grades, it came after just 37.
 deck-config-rwkv-review-precompute-next-card = Precompute next card before this card answer
 deck-config-rwkv-review-precompute-next-card-tooltip =
     Update the answered card's score and use the scores computed before your
