@@ -20,6 +20,7 @@ import aqt
 import aqt.browser
 import aqt.operations
 import aqt.rwkv_scheduler
+import aqt.rwkv_trace
 from anki.cards import Card, CardId
 from anki.collection import Config, OpChanges, OpChangesWithCount
 from anki.errors import NotFoundError
@@ -165,6 +166,21 @@ _RwkvQueueRefreshFinisher = Callable[
     [bool | None, _RwkvQueueRefreshCounts],
     None,
 ]
+
+
+def _queue_work_trace_fields(work: object, *, deck: bool = True) -> dict[str, Any]:
+    "Cheap scalars describing queue scoring work, for the RWKV trace."
+    fields: dict[str, Any] = {
+        "cache_hits": getattr(work, "cache_hits", None),
+        "requests": len(getattr(work, "requests_by_index", ()))
+        + len(getattr(work, "resident_inputs_by_index", ())),
+    }
+    if deck:
+        fields["deck_id"] = getattr(work, "deck_id", None)
+        fields["runtime_requests"] = fields["requests"]
+        fields["state_generation"] = getattr(work, "state_generation", None)
+        del fields["requests"]
+    return fields
 
 
 @dataclass
@@ -650,6 +666,11 @@ class Reviewer:
             self._scheduling_states_pending = False
         else:
             self._scheduling_states_pending = False
+        aqt.rwkv_trace.event(
+            "next_card_fetched",
+            card_id=self.card.id,
+            queue_ms=round(queue_elapsed_ms, 2),
+        )
         logger.debug(
             "reviewer fetched queued card: card_id=%s desired_retention_hooks=(queue:%s init:%s fill:%s) "
             "queue_elapsed_ms=%.1f desired_retention_elapsed_ms=%.1f scheduling_states_elapsed_ms=%.1f "
@@ -918,6 +939,7 @@ class Reviewer:
             f"_showQuestion({json.dumps(q)}, {json.dumps(a)}, "
             f"{json.dumps(bodyclass)}, {json.dumps(update_context)});"
         )
+        aqt.rwkv_trace.event("question_shown", card_id=c.id)
         logger.debug(
             "reviewer handed question to webview: card_id=%s update_context=%s elapsed_ms=%.1f",
             c.id,
@@ -1130,6 +1152,9 @@ class Reviewer:
             return
 
         answered_card = self.card
+        aqt.rwkv_trace.begin_cycle(
+            "answer", card_id=answered_card.id if answered_card else None, ease=ease
+        )
         sched = cast(V3Scheduler, self.mw.col.sched)
         if not self._ensure_scheduling_states_ready("answering"):
             logger.warning(
@@ -1148,6 +1173,11 @@ class Reviewer:
             self, "_desired_retention_override_is_final", False
         )
         aqt.rwkv_scheduler.set_answer_rwkv_metadata(answer, self, self.card, ease)
+        aqt.rwkv_trace.event(
+            "answer_built",
+            card_id=self.card.id,
+            build_ms=aqt.rwkv_trace.ms_since(build_start),
+        )
         logger.debug(
             "reviewer built answer: card_id=%s ease=%s build_elapsed_ms=%.1f elapsed_ms=%.1f",
             self.card.id,
@@ -1437,6 +1467,7 @@ class Reviewer:
             request.count_card_id if request.refresh_remaining_counts else None
         )
         start = time.monotonic()
+        trace_start = time.perf_counter()
         finished = False
         stale_retry_available = request.wait_for_backend
         logger.debug(
@@ -1461,6 +1492,14 @@ class Reviewer:
             if finished:
                 return
             finished = True
+            aqt.rwkv_trace.event(
+                "queue_refresh.finished",
+                reason=reason,
+                answered_card_id=answered_card_id,
+                installed=installed,
+                waiters=len(request.finishers),
+                total_ms=aqt.rwkv_trace.ms_since(trace_start),
+            )
             logger.debug(
                 "reviewer RWKV queue order async refresh finished: reason=%s "
                 "answered_card_id=%s installed=%s waiters=%s elapsed_ms=%.1f",
@@ -1492,11 +1531,23 @@ class Reviewer:
                     self._deferred_deck_count_refresh = None
                     refresh()
 
+        # perf_counter() readings taken when each hop is scheduled, for queued_ms.
+        scheduled_at = {"build": 0.0, "score": 0.0, "install": 0.0}
+
         def build_work() -> aqt.rwkv_scheduler.RwkvReviewQueueOrderAsyncWork | None:
             build_start = time.monotonic()
-            work = aqt.rwkv_scheduler.prepare_reviewer_queue_order_async_work(
-                self, reason=reason, wait_for_backend=request.wait_for_backend
-            )
+            with aqt.rwkv_trace.span(
+                "queue_refresh.build",
+                queued_ms=aqt.rwkv_trace.ms_since(scheduled_at["build"]),
+                reason=reason,
+                answered_card_id=answered_card_id,
+            ) as trace:
+                work = aqt.rwkv_scheduler.prepare_reviewer_queue_order_async_work(
+                    self, reason=reason, wait_for_backend=request.wait_for_backend
+                )
+                trace["work"] = work is not None
+                if work is not None:
+                    trace.update(_queue_work_trace_fields(work))
             logger.debug(
                 "reviewer RWKV queue order async work prepared: "
                 "reason=%s answered_card_id=%s work=%s elapsed_ms=%.1f",
@@ -1521,9 +1572,14 @@ class Reviewer:
                 return
 
             def score() -> aqt.rwkv_scheduler.RwkvReviewQueueOrderAsyncResult:
-                return aqt.rwkv_scheduler.score_reviewer_queue_order_async_work(
-                    work, wait_for_backend=request.wait_for_backend
-                )
+                with aqt.rwkv_trace.span(
+                    "queue_refresh.score",
+                    queued_ms=aqt.rwkv_trace.ms_since(scheduled_at["score"]),
+                    **_queue_work_trace_fields(work, deck=False),
+                ):
+                    return aqt.rwkv_scheduler.score_reviewer_queue_order_async_work(
+                        work, wait_for_backend=request.wait_for_backend
+                    )
 
             def score_done(
                 score_future: Future[
@@ -1538,11 +1594,17 @@ class Reviewer:
                     return
 
                 def install() -> tuple[bool, _RwkvQueueRefreshCounts]:
-                    installed = (
-                        aqt.rwkv_scheduler.install_reviewer_queue_order_async_result(
+                    with aqt.rwkv_trace.span(
+                        "queue_refresh.install",
+                        queued_ms=aqt.rwkv_trace.ms_since(scheduled_at["install"]),
+                        cached_predictions=len(
+                            getattr(result, "prediction_cache_entries", ())
+                        ),
+                    ) as trace:
+                        installed = aqt.rwkv_scheduler.install_reviewer_queue_order_async_result(
                             self, result, wait_for_backend=request.wait_for_backend
                         )
-                    )
+                        trace["installed"] = installed
                     if not installed or remaining_count_card_id is None:
                         return installed, None
 
@@ -1570,6 +1632,11 @@ class Reviewer:
                         return
                     if not installed and stale_retry_available:
                         stale_retry_available = False
+                        aqt.rwkv_trace.event(
+                            "queue_refresh.retry",
+                            reason=reason,
+                            answered_card_id=answered_card_id,
+                        )
                         logger.debug(
                             "retrying required RWKV queue refresh after stale install: "
                             "reason=%s answered_card_id=%s",
@@ -1583,12 +1650,14 @@ class Reviewer:
                         counts=counts,
                     )
 
+                scheduled_at["install"] = time.perf_counter()
                 self.mw.taskman.run_in_background(
                     install,
                     install_done,
                     uses_collection=True,
                 )
 
+            scheduled_at["score"] = time.perf_counter()
             self.mw.taskman.run_in_background(
                 score,
                 score_done,
@@ -1596,6 +1665,7 @@ class Reviewer:
             )
 
         def start_build() -> None:
+            scheduled_at["build"] = time.perf_counter()
             self.mw.taskman.run_in_background(
                 build_work,
                 build_done,

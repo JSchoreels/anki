@@ -11108,6 +11108,25 @@ insert into revlog values
         assert (
             "where type = 4 and ease = 0 and factor = 0" in unrestricted_reset_subquery
         )
+
+        # Card 1's reset (20) precedes the boundary but must still apply.
+        appended_rows = rwkv_scheduler._historical_rwkv_review_rows(
+            reviewer, after_review_id=25
+        )
+        assert appended_rows == [
+            (30, 1, 10, 100, 3, 1000, 0, 1, 2500),
+            (50, 2, 20, 100, 3, 1000, 0, 1, 2500),
+        ]
+        appended_reset_subquery = (
+            captured_sql[2].split("left join (")[1].split(") resets")[0]
+        )
+        assert (
+            "where cid in (select cid from revlog where id > ?1) and type = 4"
+            in appended_reset_subquery
+        )
+        assert rwkv_scheduler._historical_rwkv_review_rows(
+            reviewer, after_review_id=25, card_ids=[2]
+        ) == [(50, 2, 20, 100, 3, 1000, 0, 1, 2500)]
     finally:
         connection.close()
 
@@ -19201,6 +19220,126 @@ def test_install_async_reviewer_queue_order_discards_stale_generation() -> None:
 
     assert installed is False
     assert rpc.calls == []
+
+
+def _stale_queue_order_install_fixture() -> tuple[
+    SimpleNamespace, rwkv_scheduler.RwkvReviewQueueOrderAsyncResult
+]:
+    reviewer = SimpleNamespace(
+        mw=SimpleNamespace(col=SimpleNamespace(_backend=_RwkvQueueScoreRpc()))
+    )
+    result = rwkv_scheduler.RwkvReviewQueueOrderAsyncResult(
+        context=rwkv_scheduler.RwkvReviewQueueContext(
+            collection_key=(1, 2),
+            selected_deck_id=100,
+            deck_id=100,
+            deck_scope=(100,),
+            days_elapsed=42,
+            next_day_at=43 * 86_400,
+            config_key="",
+            dynamic_desired_retention_generation=0,
+            study_queue_generation=0,
+        ),
+        deck_id=100,
+        reason="review queue",
+        state_generation=0,
+        scores=((1, 0.25),),
+        input_build=rwkv_scheduler.RwkvReviewInputBatchBuild(
+            inputs_by_batch_size={},
+            loaded_rows=0,
+            parsed_cards=0,
+            cards_with_state=0,
+            disabled_config_cards=0,
+            eligible_cards=0,
+            deck_configs=0,
+            preset_elapsed_ms=0.0,
+            load_elapsed_ms=0.0,
+            candidate_elapsed_ms=0.0,
+        ),
+        cache_hits=0,
+        runtime_requests=1,
+        warmup_elapsed_ms=0.0,
+        build_elapsed_ms=0.0,
+        score_elapsed_ms=0.0,
+    )
+    return reviewer, result
+
+
+def _install_with_execution_lock_held(
+    monkeypatch: pytest.MonkeyPatch,
+    hold_seconds: float,
+) -> tuple[bool, bool, list[bool]]:
+    """Run a background install while another thread holds the backend lock.
+
+    Returns the install result, whether the other thread still held the lock
+    when the install returned, and the currency-check calls reached.
+    """
+
+    class Backend:
+        def state_generation(self) -> int:
+            return 1
+
+    reached: list[bool] = []
+    original = rwkv_scheduler._reviewer_backend_prediction_access_is_current
+
+    def recording_is_current(*args: Any, **kwargs: Any) -> bool:
+        reached.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        rwkv_scheduler,
+        "_reviewer_backend_prediction_access_is_current",
+        recording_is_current,
+    )
+    reviewer, result = _stale_queue_order_install_fixture()
+    lock_acquired = threading.Event()
+    release_lock = threading.Event()
+
+    def hold_execution_lock() -> None:
+        with rwkv_scheduler._reviewer_backend_execution_lock:
+            lock_acquired.set()
+            release_lock.wait(timeout=hold_seconds)
+
+    thread = threading.Thread(target=hold_execution_lock)
+    previous_backend = set_reviewer_backend(Backend())
+    try:
+        thread.start()
+        assert lock_acquired.wait(timeout=5)
+        installed = rwkv_scheduler.install_reviewer_queue_order_async_result(
+            reviewer,
+            result,
+            wait_for_backend=False,
+        )
+        still_held = thread.is_alive()
+    finally:
+        release_lock.set()
+        thread.join(timeout=5)
+        set_reviewer_backend(previous_backend)
+    assert not thread.is_alive()
+    return installed, still_held, reached
+
+
+def test_background_install_waits_for_briefly_busy_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    installed, _, reached = _install_with_execution_lock_held(monkeypatch, 0.05)
+
+    # The stale generation still rejects the result, but only after the lock
+    # was acquired once the other thread released it.
+    assert installed is False
+    assert reached == [True]
+
+
+def test_background_install_gives_up_after_wait_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rwkv_scheduler, "_RWKV_REVIEW_QUEUE_INSTALL_WAIT_SECONDS", 0.01)
+
+    installed, still_held, reached = _install_with_execution_lock_held(monkeypatch, 0.1)
+
+    assert installed is False
+    assert still_held is True
+    assert reached == []
 
 
 def test_async_scoring_skips_runtime_while_backend_execution_is_busy() -> None:

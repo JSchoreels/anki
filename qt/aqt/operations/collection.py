@@ -8,7 +8,7 @@ import time
 
 from anki.collection import Collection, OpChanges, OpChangesAfterUndo, Preferences
 from anki.errors import UndoEmpty
-from aqt import gui_hooks
+from aqt import gui_hooks, rwkv_trace
 from aqt.operations import CollectionOp
 from aqt.qt import QWidget
 from aqt.utils import showWarning, tooltip, tr
@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 def undo(*, parent: QWidget) -> None:
     "Undo the last operation, and refresh the UI."
 
+    rwkv_trace.begin_cycle("undo")
     reviewer = getattr(parent, "reviewer", None)
     requested_at = time.monotonic()
     restored_card_ids: list[int] = []
@@ -38,8 +39,14 @@ def undo(*, parent: QWidget) -> None:
 
     def perform_undo(col: Collection) -> OpChangesAfterUndo:
         started_at = time.monotonic()
+        started_trace = time.perf_counter()
         out = col.undo()
         collection_finished_at = time.monotonic()
+        rwkv_trace.event(
+            "undo_applied",
+            counter=getattr(out, "counter", None),
+            collection_ms=rwkv_trace.ms_since(started_trace),
+        )
         from aqt import rwkv_scheduler
 
         restored_card_ids.extend(rwkv_scheduler.record_collection_undo(out))
@@ -88,11 +95,13 @@ def undo(*, parent: QWidget) -> None:
 def redo(*, parent: QWidget) -> None:
     "Redo the last operation, and refresh the UI."
 
+    rwkv_trace.begin_cycle("redo")
     reviewer = getattr(parent, "reviewer", None)
     restored_card_ids: list[int] = []
 
     def perform_redo(col: Collection) -> OpChangesAfterUndo:
         out = col.redo()
+        rwkv_trace.event("redo_applied", counter=getattr(out, "counter", None))
         from aqt import rwkv_scheduler
 
         restored_card_ids.extend(rwkv_scheduler.record_collection_redo(out))

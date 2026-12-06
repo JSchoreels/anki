@@ -54,6 +54,7 @@ from anki.consts import (
 from anki.decks import DeckTreeNode, FilteredDeckConfig
 from anki.scheduler.v3 import SchedulingState, SchedulingStates
 from anki.utils import ids2str
+from aqt import rwkv_trace
 from aqt.qt import QMessageBox, QTimer, QWidget
 from aqt.rwkv_answer_time import (
     ANSWER_TIME_FEATURES,
@@ -64,6 +65,21 @@ from aqt.rwkv_answer_time import (
 from aqt.rwkv_model import RwkvRuntimeModels
 
 logger = logging.getLogger(__name__)
+
+
+def _trace_resident_state_invalidated(reason: str, **fields: object) -> None:
+    """Trace a resident-state reset. `caller` is "function<-its caller"."""
+    try:
+        frame = sys._getframe(1)
+        parent = frame.f_back
+        caller = frame.f_code.co_name
+        if parent is not None:
+            caller = f"{caller}<-{parent.f_code.co_name}"
+        rwkv_trace.event(
+            "resident_state_invalidated", reason=reason, caller=caller, **fields
+        )
+    except Exception:
+        pass
 
 
 def debug_caller_chain(frames: Sequence[traceback.FrameSummary]) -> str:
@@ -195,11 +211,18 @@ _MIN_RWKV_REVIEW_BATCH_SIZE = 64
 _MAX_RWKV_REVIEW_BATCH_SIZE = 8192
 _AUTO_RWKV_RETRIEVABILITY_BATCH_SIZE = 2048
 _RWKV_CARD_INFO_PREDICTION_WAIT_SECONDS = 0.1
+# A background queue refresh waits this long for Card Info or the answer
+# buttons to release the backend, rather than discarding its scores.
+_RWKV_REVIEW_QUEUE_INSTALL_WAIT_SECONDS = 0.25
 _MIN_RWKV_REVIEW_REFRESH_INTERVAL = 1
 _MAX_RWKV_REVIEW_REFRESH_INTERVAL = 10_000
 _RWKV_REVIEW_PREDICTION_CACHE_LIMIT = 32768
 _RWKV_REVIEW_INPUT_BATCH_CACHE_ATTR = "_rwkv_review_input_batch_cache"
-_RWKV_REVIEW_INPUT_BATCH_CACHE_LIMIT = 4
+# The deck browser count refresh scans every top-level deck in the same order;
+# an LRU smaller than that scan evicts each entry just before it is needed, so
+# keep room for the scopes plus the reviewer's deck. Entries are per deck, so
+# memory follows the review cards in those decks, not this limit.
+_RWKV_REVIEW_INPUT_BATCH_CACHE_LIMIT = 16
 _RWKV_EXACT_QUEUE_INPUT_CACHE_LIMIT = 32_768
 _FSRS_REVIEW_RETRIEVABILITY_CACHE_TABLE = "search_stats_fsrs_review_retrievability"
 _RWKV_REVIEW_RETRIEVABILITY_CACHE_TABLE = "search_stats_rwkv_review_retrievability"
@@ -1316,6 +1339,10 @@ class RwkvReviewRuntime(Protocol):
 
 
 class RwkvStatefulReviewerBackend:
+    # Prediction cache lookups since the last clear, for the RWKV trace.
+    _cache_hits = 0
+    _cache_misses = 0
+
     def __init__(self, runtime: RwkvReviewRuntime) -> None:
         self._runtime = runtime
         self._card_states: dict[int, object | None] = {}
@@ -1446,6 +1473,7 @@ class RwkvStatefulReviewerBackend:
         self._advance_state_generation()
         self._undo_frames.clear()
         self._redo_frames.clear()
+        _trace_resident_state_invalidated("state cache restored")
         self._clear_prediction_cache("state cache restored")
 
     def restore_cache_snapshot(self, snapshot: RwkvBackendCacheSnapshot) -> None:
@@ -1468,6 +1496,7 @@ class RwkvStatefulReviewerBackend:
         self._advance_state_generation()
         self._undo_frames.clear()
         self._redo_frames.clear()
+        _trace_resident_state_invalidated("state cache restored")
         self._clear_prediction_cache("state cache restored")
 
         if snapshot.runtime_state is not None:
@@ -1481,6 +1510,7 @@ class RwkvStatefulReviewerBackend:
         self._advance_state_generation()
         self._undo_frames.clear()
         self._redo_frames.clear()
+        _trace_resident_state_invalidated("state cache reset")
         self._clear_prediction_cache("state cache reset")
 
         if self._initial_runtime_state is not None:
@@ -1591,6 +1621,7 @@ class RwkvStatefulReviewerBackend:
         self._advance_state_generation()
         self._undo_frames[:] = stashed.undo_frames
         self._redo_frames[:] = stashed.redo_frames
+        _trace_resident_state_invalidated("state cache restored")
         self._clear_prediction_cache("state cache restored")
         self._stashed_cache_snapshot = None
 
@@ -1750,6 +1781,7 @@ class RwkvStatefulReviewerBackend:
         self._advance_state_generation()
         self._undo_frames.clear()
         self._redo_frames.clear()
+        _trace_resident_state_invalidated("state cache built")
         self._clear_prediction_cache("state cache built")
 
     def predict_review(
@@ -2267,6 +2299,7 @@ class RwkvStatefulReviewerBackend:
     ) -> Sequence[RwkvReviewPrediction | None]:
         if not requests:
             return []
+        rwkv_trace.annotate_add("uncached_requests", len(requests))
 
         start = time.monotonic()
         predict_many = getattr(self._runtime, "predict_many", None)
@@ -2316,6 +2349,7 @@ class RwkvStatefulReviewerBackend:
     ) -> Sequence[RwkvReviewPrediction | None]:
         if not requests:
             return []
+        rwkv_trace.annotate_add("uncached_requests", len(requests))
 
         start = time.monotonic()
         resident_predictions = self._resident_retrievability_predictions_for_requests(
@@ -2654,10 +2688,18 @@ class RwkvStatefulReviewerBackend:
                 ease=ease,
             )
         )
+        gen_before = self._state_generation
         frame = self._apply_answered_review_input(review_input)
+        undo_counter = _current_undo_counter(reviewer)
         self._save_rollback_frame(
             reviewer,
             frame,
+        )
+        rwkv_trace.annotate(
+            gen_before=gen_before,
+            gen_after=self._state_generation,
+            undo_counter=undo_counter,
+            rollback_frame_saved=undo_counter is not None,
         )
 
     def answered_review_retrievability(
@@ -2735,8 +2777,11 @@ class RwkvStatefulReviewerBackend:
 
         review_input = _rwkv_state_update_input(review_input)
         identity = review_input.identity
+        snapshot_start = time.perf_counter()
         before = self._snapshot(identity, review_input)
+        snapshot_ms = rwkv_trace.ms_since(snapshot_start)
         before_curve_prediction = self._curve_prediction_for_card(identity.card_id)
+        review_start = time.perf_counter()
         transition = self._runtime.review(
             review_input=review_input,
             card_state=before.card_state,
@@ -2745,16 +2790,61 @@ class RwkvStatefulReviewerBackend:
             preset_state=before.preset_state,
             global_state=before.global_state,
         )
+        review_ms = rwkv_trace.ms_since(review_start)
         self._store_transition(identity, transition)
+        snapshot_start = time.perf_counter()
+        after = self._snapshot(identity, review_input)
+        rwkv_trace.annotate(
+            review_ms=review_ms,
+            snapshot_ms=round(snapshot_ms + rwkv_trace.ms_since(snapshot_start), 2),
+        )
         return RwkvReviewRollbackFrame(
             counter=0,
             identity=identity,
             before=before,
-            after=self._snapshot(identity, review_input),
+            after=after,
             before_curve_prediction=before_curve_prediction,
         )
 
     def answer_undone(
+        self,
+        counter: int,
+        next_counter: int | None,
+    ) -> int | list[int] | None:
+        return self._traced_rewind(
+            "state_rewind", self._answer_undone, counter, next_counter
+        )
+
+    def answer_redone(
+        self,
+        counter: int,
+        next_counter: int | None,
+    ) -> int | list[int] | None:
+        return self._traced_rewind(
+            "state_replay", self._answer_redone, counter, next_counter
+        )
+
+    def _traced_rewind(
+        self,
+        name: str,
+        handler: Callable[[int, int | None], int | list[int] | None],
+        counter: int,
+        next_counter: int | None,
+    ) -> int | list[int] | None:
+        with rwkv_trace.span(
+            name, counter=counter, gen_before=self._state_generation
+        ) as trace:
+            result = handler(counter, next_counter)
+            trace["frame_found"] = result is not None
+            trace["gen_after"] = self._state_generation
+            trace["card_ids"] = (
+                []
+                if result is None
+                else (result[:20] if isinstance(result, list) else [result])
+            )
+            return result
+
+    def _answer_undone(
         self,
         counter: int,
         next_counter: int | None,
@@ -2778,7 +2868,7 @@ class RwkvStatefulReviewerBackend:
         card_ids = [frame.identity.card_id for frame in frames]
         return card_ids if isinstance(entry, RwkvReviewRollbackBatch) else card_ids[0]
 
-    def answer_redone(
+    def _answer_redone(
         self,
         counter: int,
         next_counter: int | None,
@@ -2977,7 +3067,10 @@ class RwkvStatefulReviewerBackend:
         try:
             prediction = self._prediction_cache[review_input]
         except KeyError:
+            self._cache_misses += 1
             return False, None
+
+        self._cache_hits += 1
 
         self._prediction_cache.move_to_end(review_input)
         return True, prediction
@@ -2989,7 +3082,10 @@ class RwkvStatefulReviewerBackend:
         try:
             prediction = self._curve_prediction_cache[review_input]
         except KeyError:
+            self._cache_misses += 1
             return False, None
+
+        self._cache_hits += 1
 
         self._curve_prediction_cache.move_to_end(review_input)
         return True, prediction
@@ -3048,6 +3144,15 @@ class RwkvStatefulReviewerBackend:
                 cached_entries,
                 type(self._runtime).__name__,
             )
+        rwkv_trace.event(
+            "prediction_cache_cleared",
+            reason=reason,
+            entries=cached_entries,
+            hits=self._cache_hits,
+            misses=self._cache_misses,
+        )
+        self._cache_hits = 0
+        self._cache_misses = 0
         self._prediction_cache.clear()
         self._curve_prediction_cache.clear()
         self._restored_curve_predictions.clear()
@@ -3104,6 +3209,7 @@ def _record_collection_undo_or_redo_with_backend(
 ) -> list[int]:
     counter = _undo_result_counter(changes)
     if counter is None:
+        rwkv_trace.event("rewind_fallback", counter=None, reason="no undo counter")
         return []
 
     with _reviewer_backend_state_lock:
@@ -3122,6 +3228,12 @@ def _record_collection_undo_or_redo_with_backend(
             operation,
             pending,
             backend_changed,
+        )
+        rwkv_trace.event(
+            "rewind_fallback",
+            counter=counter,
+            reason="state pending" if pending else "backend changed",
+            handled=False,
         )
         return []
 
@@ -3143,6 +3255,12 @@ def _record_collection_undo_or_redo_with_backend(
                 operation,
                 pending,
                 backend_changed,
+            )
+            rwkv_trace.event(
+                "rewind_fallback",
+                counter=counter,
+                reason="state pending" if pending else "backend changed",
+                handled=False,
             )
             return []
 
@@ -3168,7 +3286,13 @@ def _record_collection_undo_or_redo_with_backend(
                 )
                 return restored_card_ids
 
-    _record_collection_mutation_undo_or_redo(changes, redo=redo)
+    handled = _record_collection_mutation_undo_or_redo(changes, redo=redo)
+    rwkv_trace.event(
+        "rewind_fallback",
+        counter=counter,
+        reason="no rollback frame" if callable(handler) else "no handler",
+        handled=handled,
+    )
     return []
 
 
@@ -3266,6 +3390,7 @@ def queue_reviewer_undo_card_ids(reviewer: object, card_ids: Sequence[int]) -> N
     if not valid_card_ids:
         return
 
+    rwkv_trace.event("undo_cards_queued", card_ids=valid_card_ids[:20])
     _invalidate_reviewer_transient_scores_after_undo(reviewer, valid_card_ids)
     synthetic_states = getattr(
         reviewer,
@@ -3785,6 +3910,7 @@ def _invalidate_all_reviewer_backend_runtime_state_locked() -> None:
     _rwkv_collection_mutation_undo_entries.clear()
     _rwkv_collection_mutation_redo_entries.clear()
     _clear_rwkv_forecast_replay_cache()
+    _trace_resident_state_invalidated("all runtime state", keys=len(keys))
 
 
 def _invalidate_reviewer_backend_runtime_state_for_profile_open() -> None:
@@ -4440,6 +4566,21 @@ def update_reviewer_scheduling_states(
     card: object,
 ) -> SchedulingStates:
     """Apply desktop RWKV predictions before answer buttons are rendered."""
+
+    with rwkv_trace.span(
+        "scheduling_states",
+        card_id=_card_id(card),
+        gen=_reviewer_backend_state_generation(),
+        uncached_requests=0,
+    ):
+        return _update_reviewer_scheduling_states(states, reviewer, card)
+
+
+def _update_reviewer_scheduling_states(
+    states: SchedulingStates,
+    reviewer: object,
+    card: object,
+) -> SchedulingStates:
 
     # A card may be presented again after answering or undoing it. A redraw of
     # the same presentation, however, can retain its already-rendered states.
@@ -5492,12 +5633,24 @@ def record_reviewer_answer(
     This serializes with prediction work and must run on a background worker.
     """
 
+    with rwkv_trace.span("state_advance", card_id=_card_id(card)):
+        _record_reviewer_answer(reviewer, card, ease)
+
+
+def _record_reviewer_answer(
+    reviewer: object,
+    card: object,
+    ease: int,
+) -> None:
     card_id = _card_id(card)
     collection_backend = getattr(_collection(reviewer), "_backend", None)
     mutation_context: _ReviewerBackendMutationContext | None = None
     try:
         mutation_context = _capture_reviewer_backend_mutation_context(reviewer)
         if mutation_context is None:
+            rwkv_trace.event(
+                "state_advance_skipped", card_id=card_id, reason="no mutation context"
+            )
             return
         backend = mutation_context.backend
         collection_backend = mutation_context.collection_backend
@@ -5505,6 +5658,11 @@ def record_reviewer_answer(
             mutation_context,
             reviewer,
         ):
+            rwkv_trace.event(
+                "state_advance_skipped",
+                card_id=card_id,
+                reason="backend context changed",
+            )
             logger.debug("RWKV answer update skipped: backend context changed")
             return
 
@@ -5515,14 +5673,24 @@ def record_reviewer_answer(
                 preserve_cold_fallback=True,
                 expected_mutation_context=mutation_context,
             )
+            rwkv_trace.event(
+                "state_advance_skipped", card_id=card_id, reason="state pending"
+            )
             logger.debug("RWKV answer update skipped: state pending")
             return
 
+        lock_wait_start = time.perf_counter()
         with _reviewer_backend_execution_lock:
+            rwkv_trace.annotate(lock_wait_ms=rwkv_trace.ms_since(lock_wait_start))
             if not _reviewer_backend_mutation_context_is_current(
                 mutation_context,
                 reviewer,
             ):
+                rwkv_trace.event(
+                    "state_advance_skipped",
+                    card_id=card_id,
+                    reason="backend context changed",
+                )
                 logger.debug("RWKV answer update skipped: backend context changed")
                 return
             if _reviewer_backend_warmup_pending(reviewer):
@@ -5531,6 +5699,9 @@ def record_reviewer_answer(
                     reason="review answered while RWKV state was pending",
                     preserve_cold_fallback=True,
                     expected_mutation_context=mutation_context,
+                )
+                rwkv_trace.event(
+                    "state_advance_skipped", card_id=card_id, reason="state pending"
                 )
                 logger.debug("RWKV answer update skipped: state pending")
                 return
@@ -5547,12 +5718,20 @@ def record_reviewer_answer(
                     preserve_cold_fallback=True,
                     expected_mutation_context=mutation_context,
                 )
+                rwkv_trace.event(
+                    "state_advance_skipped", card_id=card_id, reason="state cold"
+                )
                 logger.debug("RWKV answer update deferred: state is cold")
                 return
             if not _reviewer_backend_mutation_context_is_current(
                 mutation_context,
                 reviewer,
             ):
+                rwkv_trace.event(
+                    "state_advance_skipped",
+                    card_id=card_id,
+                    reason="backend context changed",
+                )
                 logger.debug("RWKV answer update skipped: backend context changed")
                 return
             if card_id is not None and _latest_answer_excluded_from_rwkv_replay(
@@ -5562,6 +5741,9 @@ def record_reviewer_answer(
                     reviewer,
                     reason="cramming answer recorded",
                     expected_mutation_context=mutation_context,
+                )
+                rwkv_trace.event(
+                    "state_advance_skipped", card_id=card_id, reason="cramming"
                 )
                 logger.debug(
                     "RWKV answer update skipped: cramming answer is excluded from replay"
@@ -5586,6 +5768,11 @@ def record_reviewer_answer(
                     reason=recovery_reason,
                     expected_mutation_context=mutation_context,
                 )
+                rwkv_trace.event(
+                    "state_advance_skipped",
+                    card_id=card_id,
+                    reason=f"recovery: {recovery_reason}",
+                )
                 logger.debug("RWKV answer update deferred: %s", recovery_reason)
                 return
             _drop_reviewer_backend_revalidation_candidates(backend)
@@ -5607,12 +5794,14 @@ def record_reviewer_answer(
                     _REVIEWER_ANSWER_PRESET_OVERRIDE_ATTR,
                     _RwkvAnswerPresetOverride(card_id, ease, replay_preset_id),
                 )
+            calibration_start = time.perf_counter()
             calibration_prediction = _rwkv_answer_calibration_prediction(
                 reviewer,
                 backend,
                 card,
                 ease,
             )
+            rwkv_trace.annotate(calibration_ms=rwkv_trace.ms_since(calibration_start))
             backend.review_answered(
                 reviewer=reviewer,
                 card=card,
@@ -5622,6 +5811,7 @@ def record_reviewer_answer(
                 mutation_context,
                 reviewer,
             ):
+                rwkv_trace.annotate(bookkeeping_skipped="backend context changed")
                 logger.debug("RWKV answer bookkeeping skipped: backend context changed")
                 return
             if calibration_prediction is not None:
@@ -5831,6 +6021,14 @@ def refresh_answered_card_queue_score(
 ) -> None:
     """Refresh the answered card's installed RWKV queue score after state changes."""
 
+    with rwkv_trace.span("answered_card_queue_patch", card_id=_card_id(card)):
+        _refresh_answered_card_queue_score(reviewer, card)
+
+
+def _refresh_answered_card_queue_score(
+    reviewer: object,
+    card: object,
+) -> None:
     # The native queue keeps one score map and can reuse it in a subdeck.
     deck_id = next(iter(_rwkv_review_queue_score_maps), None)
     card_id = _card_id(card)
@@ -6156,6 +6354,7 @@ def _prepare_rwkv_queue_order_work_for_deck(
     wait_for_backend: bool,
 ) -> RwkvReviewQueueOrderAsyncWork | None:
     start = time.monotonic()
+    rwkv_trace.annotate(deck_id=deck_id, exact_order=exact_order)
     if _reviewer_backend is None:
         configure_start = time.monotonic()
         configure_reviewer_backend_from_environment()
@@ -6231,6 +6430,7 @@ def _prepare_rwkv_queue_order_work_for_deck(
                 wait_for_backend=wait_for_backend,
             )
             if candidate_work is not None:
+                rwkv_trace.annotate(row_source="candidate_refresh")
                 return candidate_work
 
         input_build = _rwkv_review_input_batches_for_deck_review_queue(
@@ -6557,6 +6757,7 @@ def install_reviewer_queue_order_async_result(
     wait_for_backend: bool = False,
 ) -> bool:
     if not _rwkv_review_queue_async_collection_is_current(result):
+        rwkv_trace.annotate(reject_reason="collection changed")
         return False
     with _try_reviewer_backend_prediction_access(
         expected_backend=result.backend,
@@ -6565,14 +6766,21 @@ def install_reviewer_queue_order_async_result(
         expected_resident_state_key=result.resident_state_key,
         expected_resident_state_generation=result.resident_state_generation,
         wait_for_access=wait_for_backend,
+        wait_timeout_seconds=(
+            None if wait_for_backend else _RWKV_REVIEW_QUEUE_INSTALL_WAIT_SECONDS
+        ),
     ) as backend:
-        if backend is None or not _rwkv_review_queue_order_async_result_is_current(
+        if backend is None:
+            rwkv_trace.annotate(reject_reason="backend busy or stale")
+            return False
+        if not _rwkv_review_queue_order_async_result_is_current(
             reviewer,
             result,
         ):
             return False
 
         if not _cache_reviewer_queue_order_async_result_predictions(result):
+            rwkv_trace.annotate(reject_reason="prediction cache install failed")
             return False
         if _rwkv_review_queue_context(reviewer, result.deck_id) != result.context:
             logger.debug(
@@ -6581,6 +6789,7 @@ def install_reviewer_queue_order_async_result(
                 result.reason,
                 result.deck_id,
             )
+            rwkv_trace.annotate(reject_reason="queue context changed")
             return False
 
         def result_is_current() -> bool:
@@ -6601,7 +6810,9 @@ def install_reviewer_queue_order_async_result(
             )
 
         set_start = time.monotonic()
+        set_trace_start = time.perf_counter()
         if not result_is_current():
+            rwkv_trace.annotate(reject_reason="not current before set")
             return False
         if not _set_rwkv_review_queue_scores(
             reviewer,
@@ -6617,7 +6828,9 @@ def install_reviewer_queue_order_async_result(
             ),
             is_current=result_is_current,
         ):
+            rwkv_trace.annotate(reject_reason="set scores rejected")
             return False
+        rwkv_trace.annotate(set_ms=rwkv_trace.ms_since(set_trace_start))
         _clear_reviewer_queue_order_refresh_required(
             reviewer,
             through_generation=result.context.dynamic_desired_retention_generation,
@@ -6658,6 +6871,7 @@ def _rwkv_review_queue_order_async_result_is_current(
             result.reason,
             result.deck_id,
         )
+        rwkv_trace.annotate(reject_reason="collection changed")
         return False
     result_backend = getattr(result, "backend", None)
     if result_backend is not None and _reviewer_backend is not result_backend:
@@ -6666,6 +6880,7 @@ def _rwkv_review_queue_order_async_result_is_current(
             result.reason,
             result.deck_id,
         )
+        rwkv_trace.annotate(reject_reason="backend changed")
         return False
 
     result_backend_assignment_generation = getattr(
@@ -6683,6 +6898,7 @@ def _rwkv_review_queue_order_async_result_is_current(
             result.reason,
             result.deck_id,
         )
+        rwkv_trace.annotate(reject_reason="warm-up generation changed")
         return False
 
     current_context = _rwkv_review_queue_context(reviewer, result.deck_id)
@@ -6696,6 +6912,7 @@ def _rwkv_review_queue_order_async_result_is_current(
             current_context,
             len(result.scores),
         )
+        rwkv_trace.annotate(reject_reason="queue context changed")
         return False
 
     current_generation = _reviewer_backend_state_generation()
@@ -6708,6 +6925,11 @@ def _rwkv_review_queue_order_async_result_is_current(
             result.state_generation,
             current_generation,
             len(result.scores),
+        )
+        rwkv_trace.annotate(
+            reject_reason="state generation changed",
+            result_generation=result.state_generation,
+            current_generation=current_generation,
         )
         return False
 
@@ -8799,6 +9021,30 @@ def rwkv_card_info(
     request_retry: Callable[[], None] | None = None,
     wait_for_backend: bool = False,
 ) -> RwkvCardInfo:
+    with rwkv_trace.span("card_info", card_id=_card_id(card)) as trace:
+        try:
+            trace["gen"] = _reviewer_backend_state_generation(_reviewer_backend)
+        except Exception:
+            pass
+        return _rwkv_card_info(
+            reviewer=reviewer,
+            card=card,
+            fallback_source=fallback_source,
+            include_after_review=include_after_review,
+            request_retry=request_retry,
+            wait_for_backend=wait_for_backend,
+        )
+
+
+def _rwkv_card_info(
+    *,
+    reviewer: object,
+    card: object,
+    fallback_source: str,
+    include_after_review: bool = True,
+    request_retry: Callable[[], None] | None = None,
+    wait_for_backend: bool = False,
+) -> RwkvCardInfo:
     card_id = _card_id(card)
     if not rwkv_review_active(reviewer, card):
         diagnostics = current_reviewer_diagnostics(
@@ -8817,6 +9063,7 @@ def rwkv_card_info(
     if _reviewer_backend is None:
         configure_reviewer_backend_from_environment()
     candidate = _card_info_review_candidate(reviewer, card)
+    diagnostics_start = time.perf_counter()
     queried_diagnostics = _queried_card_info_diagnostics(
         reviewer,
         card,
@@ -8825,6 +9072,7 @@ def rwkv_card_info(
         request_retry=request_retry,
         wait_for_backend=wait_for_backend,
     )
+    rwkv_trace.annotate(diagnostics_ms=rwkv_trace.ms_since(diagnostics_start))
     if queried_diagnostics is None:
         diagnostics = RwkvReviewerDiagnostics(
             retrievability=None,
@@ -8840,12 +9088,14 @@ def rwkv_card_info(
     rows = _card_info_diagnostic_rows(diagnostics)
     answer_time = None
     if queried_diagnostics is not None and diagnostics.retrievability is not None:
+        answer_time_start = time.perf_counter()
         answer_time = _rwkv_card_info_answer_time_prediction(
             reviewer,
             card,
             candidate=candidate,
             wait_for_backend=wait_for_backend,
         )
+        rwkv_trace.annotate(answer_time_ms=rwkv_trace.ms_since(answer_time_start))
         rows.extend(answer_time_card_info_rows(answer_time))
     if rwkv_review_enabled(reviewer, card) and _rwkv_runtime_has_curve():
         rows.extend(
@@ -8855,6 +9105,7 @@ def rwkv_card_info(
             )
         )
     if include_after_review and rwkv_review_active(reviewer, card):
+        after_review_start = time.perf_counter()
         rows.extend(
             rwkv_card_info_after_review_rows(
                 reviewer,
@@ -8864,6 +9115,7 @@ def rwkv_card_info(
                 wait_for_backend=wait_for_backend,
             )
         )
+        rwkv_trace.annotate(after_review_ms=rwkv_trace.ms_since(after_review_start))
     return RwkvCardInfo(
         rows,
         answer_time_recall_curve(answer_time, diagnostics.button_probabilities),
@@ -8905,15 +9157,19 @@ def _rwkv_card_info_answer_time_prediction(
         )
         if state_token is None:
             return None
+        access_start = time.perf_counter()
         with _try_reviewer_backend_prediction_access(
             expected_state_token=state_token,
             wait_timeout_seconds=(
                 _RWKV_CARD_INFO_PREDICTION_WAIT_SECONDS if wait_for_backend else None
             ),
         ) as current_backend:
+            rwkv_trace.annotate(access_wait_ms=rwkv_trace.ms_since(access_start))
             if current_backend is not backend:
                 return None
+            predict_start = time.perf_counter()
             prediction = predict(candidate, features)
+            rwkv_trace.annotate(head_predict_ms=rwkv_trace.ms_since(predict_start))
     except Exception:
         logger.debug("RWKV card info answer time unavailable", exc_info=True)
         return None
@@ -8984,18 +9240,13 @@ def _refresh_rwkv_answer_time_recalibration(reviewer: object, backend: object) -
     ).start()
 
 
-_rwkv_answer_time_history_cache: tuple[tuple[object, ...], list[float]] | None = None
-
-
 def _rwkv_answer_time_history_features(
     reviewer: object,
     card_id: int,
 ) -> list[float] | None:
     """The answer-time head's 26 history features for one card after the
-    collection's whole canonical RWKV history (one native pass), cached until
-    the review log or the ignored reviews change."""
-    global _rwkv_answer_time_history_cache
-
+    collection's whole canonical RWKV history. The backend keeps the history
+    cached and updates it incrementally, so no key is checked here."""
     collection = _collection(reviewer)
     build = getattr(
         getattr(collection, "_backend", None),
@@ -9005,26 +9256,23 @@ def _rwkv_answer_time_history_features(
     db = getattr(collection, "db", None)
     if not callable(build) or db is None:
         return None
+    metadata_start = time.perf_counter()
     ignored = frozenset(
         _rwkv_state_cache_ignored_review_ids(_read_rwkv_state_cache_metadata(reviewer))
     )
-    revlog = db.first("select count(), coalesce(max(id), 0) from revlog")
-    key = (id(collection), card_id, tuple(revlog or ()), ignored)
-    cached = _rwkv_answer_time_history_cache
-    if cached is not None and cached[0] == key:
-        return list(cached[1])
+    rwkv_trace.annotate(metadata_read_ms=rwkv_trace.ms_since(metadata_start))
 
     from aqt.rwkv_history import history_fingerprint_request
 
-    response = build(
-        history=history_fingerprint_request(reviewer, ignored),
-        card_ids=[card_id],
-    )
+    request_start = time.perf_counter()
+    history = history_fingerprint_request(reviewer, ignored)
+    rwkv_trace.annotate(history_request_ms=rwkv_trace.ms_since(request_start))
+    features_start = time.perf_counter()
+    response = build(history=history, card_ids=[card_id])
+    rwkv_trace.annotate(features_native_ms=rwkv_trace.ms_since(features_start))
     for row in response.cards:
         if row.card_id == card_id and len(row.features) == ANSWER_TIME_FEATURES:
-            features = [float(value) for value in row.features]
-            _rwkv_answer_time_history_cache = (key, features)
-            return list(features)
+            return [float(value) for value in row.features]
     return None
 
 
@@ -10935,6 +11183,7 @@ def _invalidate_reviewer_backend_state(
         )
     if not invalidated:
         return
+    _trace_resident_state_invalidated(reason, was_warm=was_warm, generation=generation)
     logger.debug(
         "RWKV resident state invalidated: reason=%s was_warm=%s generation=%s",
         reason,
@@ -11021,6 +11270,7 @@ def _mark_reviewer_backend_identity_unknown(
             _reviewer_backend_cold_fallback_generations.pop(key, None)
         _rwkv_review_queue_score_generations.clear()
         _clear_rwkv_forecast_replay_cache()
+    rwkv_trace.event("identity_cleared", reason=reason, generation=generation)
     logger.debug(
         "RWKV resident identity cleared: reason=%s generation=%s",
         reason,
@@ -11060,6 +11310,7 @@ def _invalidate_reviewer_backend_states(
             _clear_rwkv_review_queue_score_cache()
             _clear_rwkv_forecast_replay_cache()
     if matching_keys:
+        _trace_resident_state_invalidated(reason, collections=len(matching_keys))
         logger.debug(
             "RWKV resident states invalidated: reason=%s collections=%s",
             reason,
@@ -11098,6 +11349,9 @@ def _mark_reviewer_backend_identities_unknown(
         if matching_keys:
             _rwkv_review_queue_score_generations.clear()
     if matching_keys:
+        rwkv_trace.event(
+            "identity_cleared", reason=reason, collections=len(matching_keys)
+        )
         logger.debug(
             "RWKV resident identities cleared: reason=%s collections=%s",
             reason,
@@ -23426,7 +23680,15 @@ def _historical_rwkv_review_rows(
     if not callable(all_rows):
         return []
 
-    after_clause = "and r.id > ?" if after_review_id is not None else ""
+    if after_review_id is not None:
+        after_clause = "and r.id > ?1"
+        # Only cards reviewed after the boundary can return rows, so read the
+        # reset markers of those cards instead of grouping the whole revlog
+        # (~90 ms on 228K reviews, even when one review was appended).
+        reset_card_clause = "cid in (select cid from revlog where id > ?1) and "
+    else:
+        after_clause = ""
+        reset_card_clause = ""
     deck_ids = _deck_tree_ids(reviewer, deck_id)
     effective_deck_sql = "(case when c.odid != 0 then c.odid else c.did end)"
     deck_clause = f"and {effective_deck_sql} in {ids2str(deck_ids)}" if deck_ids else ""
@@ -23439,10 +23701,9 @@ def _historical_rwkv_review_rows(
         if not valid_card_ids:
             return []
         card_clause = f"and r.cid in {ids2str(valid_card_ids)}"
-        reset_card_clause = f"cid in {ids2str(valid_card_ids)} and "
+        reset_card_clause += f"cid in {ids2str(valid_card_ids)} and "
     else:
         card_clause = ""
-        reset_card_clause = ""
     limit_clause = f"limit {max(0, limit)}" if limit is not None else ""
     new_clause = "and c.type != 0" if exclude_new else ""
     # Start with SELECT so DBProxy treats this history read as read-only and
@@ -24813,6 +25074,18 @@ def study_queues_did_change(
 
     _invalidate_resolved_preset_id_cache(transient_reviewer)
     clear_deck_browser_rwkv_count_scores(mw)
+    _trace_resident_state_invalidated(
+        "study queue caches",
+        generation=generation,
+        initiator=type(initiator).__name__ if initiator is not None else None,
+        resident_state_preserved=bool(resident_state_preserved),
+        mutation_reconciled=mutation_reconciled,
+        changes=(
+            [field.name for field, value in changes.ListFields() if value is True]
+            if changes is not None
+            else None
+        ),
+    )
     if logger.isEnabledFor(logging.DEBUG):
         logger.debug(
             "RWKV study queue caches invalidated: generation=%s initiator=%s "
@@ -25333,10 +25606,12 @@ def _rwkv_review_queue_async_work_from_input_build(  # noqa: PLR0913
     if context.collection_key != (id(collection), id(collection_backend)):
         return None
 
+    dynamic_dr_start = time.perf_counter()
     input_build = _resolve_dynamic_desired_retentions_for_input_build(
         reviewer,
         input_build,
     )
+    rwkv_trace.annotate_add("dynamic_dr_ms", rwkv_trace.ms_since(dynamic_dr_start))
     inputs_by_card_id = tuple(_rwkv_review_input_build_inputs(input_build))
     indexed_inputs = [
         (index, review_input)
@@ -25404,6 +25679,11 @@ def _rwkv_review_queue_async_work_from_input_build(  # noqa: PLR0913
         ):
             return None
     build_elapsed_ms = (time.monotonic() - build_start) * 1000
+    rwkv_trace.annotate(
+        rows=len(inputs_by_card_id),
+        loaded_rows=input_build.loaded_rows,
+        warmup_ms=round(warmup_elapsed_ms, 2),
+    )
     logger.debug(
         "RWKV async %s work prepared: deck_id=%s searched=%s loaded=%s "
         "with_state=%s enabled=%s inputs=%s cache_hits=%s runtime_requests=%s "
@@ -27744,9 +28024,11 @@ def _rwkv_review_input_batches_for_deck_review_queue(
         batch_size_override=batch_size_override,
         include_new_cards=include_new_cards,
     )
+    rwkv_trace.annotate(row_source="cache_miss" if use_cache else "full")
     if cache_key is not None and use_cache:
         cached = _cached_rwkv_review_input_batch_build(reviewer, cache_key)
         if cached is not None:
+            rwkv_trace.annotate(row_source="cache")
             return _rwkv_review_input_batch_with_current_elapsed(cached)
         cache = _rwkv_review_input_batch_cache(reviewer)
         if cache:
@@ -27784,10 +28066,12 @@ def _rwkv_review_input_batches_for_deck_review_queue(
         track_elapsed_since=True,
         reuse_queue_rows=not use_cache,
     )
+    dynamic_dr_start = time.perf_counter()
     input_build = _resolve_dynamic_desired_retentions_for_input_build(
         reviewer,
         input_build,
     )
+    rwkv_trace.annotate_add("dynamic_dr_ms", rwkv_trace.ms_since(dynamic_dr_start))
     input_build = _rwkv_review_input_batch_with_current_elapsed(input_build)
     if cache_key is not None:
         _cache_rwkv_review_input_batch_build(reviewer, cache_key, input_build)

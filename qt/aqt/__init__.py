@@ -794,6 +794,9 @@ def _run(argv: list[str] | None = None, exec: bool = True) -> AnkiApp | None:
         pm.addon_logs(),
         level=logging.DEBUG if int(os.getenv("ANKIDEV", "0")) else logging.INFO,
     )
+    from aqt import rwkv_trace
+
+    rwkv_trace.setup(Path(pm.addon_logs()))
 
     logging.getLogger(__name__).info("Anki %s (%s) started", _version, buildhash)
     from aqt.execution_logs import remove_stale_attachments

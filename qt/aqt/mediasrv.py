@@ -32,6 +32,7 @@ import aqt
 import aqt.main
 import aqt.operations
 import aqt.rwkv_scheduler
+import aqt.rwkv_trace
 from anki import (
     deck_config_pb2,
     decks_pb2,
@@ -1434,17 +1435,24 @@ def save_custom_colours() -> bytes:
 
 
 def card_stats() -> bytes:
+    with aqt.rwkv_trace.span("card_stats_request") as trace:
+        return _card_stats(trace)
+
+
+def _card_stats(trace: dict[str, Any]) -> bytes:
     start = time.monotonic()
     hook_count = gui_hooks.card_info_will_add_rows.count()
     reviewer = getattr(aqt.mw, "reviewer", None) or SimpleNamespace(mw=aqt.mw)
     backend_start = time.monotonic()
     raw_output = aqt.mw.col._backend.card_stats_raw(request.data)
     backend_elapsed_ms = (time.monotonic() - backend_start) * 1000
+    trace["backend_ms"] = round(backend_elapsed_ms, 2)
     response: CardStatsResponse | None = None
     card: Any | None = None
     if hook_count == 0 and not aqt.rwkv_scheduler.has_reviewer_prediction(reviewer):
         response = CardStatsResponse()
         response.ParseFromString(raw_output)
+        trace["card_id"] = response.card_id
         card = aqt.mw.col.get_card(CardId(response.card_id))
         if not aqt.rwkv_scheduler.rwkv_review_active(reviewer, card):
             logger.debug(
@@ -1459,6 +1467,7 @@ def card_stats() -> bytes:
     if response is None:
         response = CardStatsResponse()
         response.ParseFromString(raw_output)
+    trace["card_id"] = response.card_id
 
     from aqt.browser.card_info import CardInfoRow
 
@@ -1470,6 +1479,7 @@ def card_stats() -> bytes:
         assert response is not None
         response.rwkv_retry_pending = True
 
+    rwkv_info_start = time.perf_counter()
     rwkv_info = aqt.rwkv_scheduler.rwkv_card_info(
         reviewer=reviewer,
         card=card,
@@ -1477,6 +1487,7 @@ def card_stats() -> bytes:
         request_retry=request_rwkv_retry,
         wait_for_backend=True,
     )
+    trace["rwkv_card_info_ms"] = aqt.rwkv_trace.ms_since(rwkv_info_start)
     for label, value in rwkv_info.rows:
         rows.append(CardInfoRow(label=label, value=value))
     for seconds, recall, good, easy in rwkv_info.answer_time_recall:
@@ -1487,6 +1498,7 @@ def card_stats() -> bytes:
     hook_start = time.monotonic()
     gui_hooks.card_info_will_add_rows(rows, card)
     hook_elapsed_ms = (time.monotonic() - hook_start) * 1000
+    trace["hook_ms"] = round(hook_elapsed_ms, 2)
 
     for row in rows:
         response.extra_rows.add(label=row.label, value=row.value)

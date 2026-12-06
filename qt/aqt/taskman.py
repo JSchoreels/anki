@@ -9,6 +9,7 @@ See QueryOp() and CollectionOp() for higher-level routines.
 
 from __future__ import annotations
 
+import contextvars
 import traceback
 from collections.abc import Callable
 from concurrent.futures import Future
@@ -81,11 +82,17 @@ class TaskManager(QObject):
             if uses_collection
             else self._no_collection_executor
         )
-        fut = executor.submit(task, **args)
+        # Carry the RWKV trace cycle id into the worker and back to on_done.
+        # Each hop gets its own copy: a Context can't be entered by two threads.
+        task_context = contextvars.copy_context()
+        fut = executor.submit(lambda: task_context.run(task, **args))
 
         if on_done is not None:
+            done_context = contextvars.copy_context()
             fut.add_done_callback(
-                lambda future: self.run_on_main(lambda: on_done(future))
+                lambda future: self.run_on_main(
+                    lambda: done_context.run(on_done, future)
+                )
             )
 
         return fut
