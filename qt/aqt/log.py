@@ -6,10 +6,13 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import re
 import sys
+import time
 from collections.abc import Callable, Iterable
+from glob import escape as glob_escape
 from io import StringIO, TextIOWrapper
-from logging.handlers import RotatingFileHandler, TimedRotatingFileHandler
+from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 from threading import RLock, get_ident
 from typing import Any, Optional, TextIO, cast
@@ -34,6 +37,11 @@ FORMATTER = logging.Formatter(_LOG_FORMAT)
 # never ends a line, such as a progress bar redrawn with carriage returns, is
 # written in parts of this size instead. Exports redact the joined parts.
 _MAX_UNFINISHED_LINE = 64 * 1024
+
+# Days of execution log to keep, and the most recent bytes an export includes.
+_RETENTION_DAYS = 14
+_SNAPSHOT_LIMIT = 8 * 1024 * 1024
+_DATED_SUFFIX = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 class _RedactingFormatter(logging.Formatter):
@@ -60,7 +68,7 @@ class _AddonLog(TimedRotatingFileHandler):
         return _open_private(self)
 
 
-class ExecutionLog(RotatingFileHandler):
+class ExecutionLog(TimedRotatingFileHandler):
     """Retain the desktop application's Python console output across restarts."""
 
     lock: RLock
@@ -69,8 +77,8 @@ class ExecutionLog(RotatingFileHandler):
     def __init__(self, path: Path) -> None:
         super().__init__(
             path,
-            maxBytes=2 * 1024 * 1024,
-            backupCount=2,
+            when="midnight",
+            backupCount=_RETENTION_DAYS,
             delay=True,
             encoding="utf-8",
             errors="backslashreplace",
@@ -114,24 +122,69 @@ class ExecutionLog(RotatingFileHandler):
         # The default handler prints to stderr, which also feeds this log.
         self.write_error = str(sys.exc_info()[1])
 
+    def doRollover(self) -> None:
+        super().doRollover()
+        # Backups from the old size-based rotation (.1, .2) are not cleaned up
+        # by the stdlib, so drop them once they are older than the retention.
+        cutoff = time.time() - _RETENTION_DAYS * 86400
+        for path in self._legacy_paths():
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink()
+            except OSError:
+                pass
+
+    def _legacy_paths(self) -> list[Path]:
+        base = Path(self.baseFilename)
+        numbered = [
+            path
+            for path in base.parent.glob(f"{glob_escape(base.name)}.*")
+            if path.suffix[1:].isdigit()
+        ]
+        return sorted(numbered, key=lambda path: int(path.suffix[1:]), reverse=True)
+
     def paths(self) -> list[Path]:
-        return [
-            Path(f"{self.baseFilename}.{index}")
-            for index in range(self.backupCount, 0, -1)
-        ] + [Path(self.baseFilename)]
+        """Existing log files, oldest first."""
+        base = Path(self.baseFilename)
+        dated = sorted(
+            path
+            for path in base.parent.glob(f"{glob_escape(base.name)}.*")
+            if _DATED_SUFFIX.fullmatch(path.suffix[1:])
+        )
+        return self._legacy_paths() + dated + ([base] if base.exists() else [])
+
+    def _retained_bytes(self) -> list[bytes]:
+        """Read the newest files whole, then the tail of the one that overflows."""
+        chunks: list[bytes] = []
+        remaining = _SNAPSHOT_LIMIT
+        for path in reversed(self.paths()):
+            try:
+                size = path.stat().st_size
+                with open(path, "rb") as file:
+                    if size > remaining:
+                        file.seek(size - remaining)
+                    data = file.read()
+            except OSError:
+                continue
+            if len(data) < size:
+                # Cut after the first newline so no partial line is exported.
+                data = data.partition(b"\n")[2]
+                chunks.append(data)
+                break
+            chunks.append(data)
+            remaining -= len(data)
+        return chunks[::-1]
 
     def snapshot(self, redact_paths: Callable[[str], str] | None = None) -> bytes:
         """Return the retained log, redacted for sharing.
 
+        At most the most recent _SNAPSHOT_LIMIT bytes are returned.
         redact_paths also masks personal folder names; see
         aqt.log_redaction.personal_path_redactor.
         """
         with self.lock:
             self.flush()
-            chunks = []
-            for path in self.paths():
-                if path.exists():
-                    chunks.append(path.read_bytes())
+            chunks = self._retained_bytes()
             for partial in self._partial_lines.values():
                 chunks.append(
                     (partial.getvalue() + "\n").encode(errors="backslashreplace")

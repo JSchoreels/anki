@@ -136,10 +136,126 @@ def test_execution_log_exports_rotated_parts_oldest_first(tmp_path: Path) -> Non
 
     log = ExecutionLog(tmp_path / "execution.log")
     try:
-        log.maxBytes = 6
-        for line in ("oldest", "one", "two", "three"):
-            log.handle(logging.makeLogRecord({"msg": line + "\n"}))
+        # Write the newest part first: only the dated names set the order.
+        log.handle(logging.makeLogRecord({"msg": "three\n"}))
+        (tmp_path / "execution.log.2026-12-02").write_text("two\n")
+        (tmp_path / "execution.log.2026-12-01").write_text("one\n")
         assert log.snapshot() == os.linesep.join(("one", "two", "three", "")).encode()
+    finally:
+        log.close()
+
+
+def test_execution_log_rotates_a_file_from_a_previous_day(tmp_path: Path) -> None:
+    import logging
+    import time
+
+    from aqt.log import ExecutionLog
+
+    path = tmp_path / "execution.log"
+    path.write_text("yesterday\n")
+    yesterday = time.time() - 24 * 60 * 60
+    os.utime(path, (yesterday, yesterday))
+    log = ExecutionLog(path)
+    try:
+        log.handle(logging.makeLogRecord({"msg": "today\n"}))
+        log.flush()
+
+        backups = list(tmp_path.glob("execution.log.*"))
+        assert len(backups) == 1
+        assert backups[0].read_text() == "yesterday\n"
+        assert path.read_text() == os.linesep.join(("today", ""))
+        assert log.paths() == [backups[0], path]
+    finally:
+        log.close()
+
+
+def test_execution_log_orders_legacy_dated_and_live_files(tmp_path: Path) -> None:
+    from aqt.log import ExecutionLog
+
+    log = ExecutionLog(tmp_path / "execution.log")
+    for suffix in ("2026-12-02", "1", "2026-12-01", "2"):
+        (tmp_path / f"execution.log.{suffix}").write_text(suffix)
+    (tmp_path / "execution.log.note").write_text("unrelated")
+    (tmp_path / "execution.log").write_text("live")
+    try:
+        assert [p.name for p in log.paths()] == [
+            "execution.log.2",
+            "execution.log.1",
+            "execution.log.2026-12-01",
+            "execution.log.2026-12-02",
+            "execution.log",
+        ]
+    finally:
+        log.close()
+
+
+def test_rollover_removes_legacy_backups_older_than_14_days(tmp_path: Path) -> None:
+    import time
+
+    from aqt.log import ExecutionLog
+
+    log = ExecutionLog(tmp_path / "execution.log")
+    old, recent = tmp_path / "execution.log.2", tmp_path / "execution.log.1"
+    old.write_text("old")
+    recent.write_text("recent")
+    stale = time.time() - 15 * 24 * 60 * 60
+    os.utime(old, (stale, stale))
+    try:
+        log.doRollover()
+        assert not old.exists()
+        assert recent.exists()
+    finally:
+        log.close()
+
+
+def _write_lines(path: Path, lines: list[str]) -> None:
+    path.write_bytes("".join(line + "\n" for line in lines).encode())
+
+
+def test_snapshot_keeps_the_newest_content_within_the_limit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from aqt import log as log_module
+    from aqt.log import ExecutionLog
+
+    log = ExecutionLog(tmp_path / "execution.log")
+    _write_lines(tmp_path / "execution.log.2026-12-01", ["old-1", "old-2"])
+    _write_lines(tmp_path / "execution.log.2026-12-02", ["mid-1", "mid-2"])
+    _write_lines(tmp_path / "execution.log", ["new-1", "new-2"])
+    try:
+        monkeypatch.setattr(log_module, "_SNAPSHOT_LIMIT", 100)
+        assert log.snapshot().decode().split() == [
+            "old-1",
+            "old-2",
+            "mid-1",
+            "mid-2",
+            "new-1",
+            "new-2",
+        ]
+
+        # Room for the live file and the tail of the previous one, cut at a line.
+        monkeypatch.setattr(log_module, "_SNAPSHOT_LIMIT", 12 + 8)
+        assert log.snapshot().decode().split() == ["mid-2", "new-1", "new-2"]
+
+        monkeypatch.setattr(log_module, "_SNAPSHOT_LIMIT", 12)
+        assert log.snapshot().decode().split() == ["new-1", "new-2"]
+    finally:
+        log.close()
+
+
+def test_snapshot_cut_never_exports_a_partial_line(tmp_path: Path, monkeypatch) -> None:
+    from aqt import log as log_module
+    from aqt.log import ExecutionLog
+
+    log = ExecutionLog(tmp_path / "execution.log")
+    _write_lines(tmp_path / "execution.log", [f"line-{n:02d}" for n in range(10)])
+    try:
+        for limit in range(1, 90):
+            monkeypatch.setattr(log_module, "_SNAPSHOT_LIMIT", limit)
+            exported = log.snapshot().decode()
+            assert len(exported) <= limit
+            assert all(line.startswith("line-") for line in exported.splitlines())
+            assert exported == "" or exported.endswith("\n")
     finally:
         log.close()
 

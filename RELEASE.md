@@ -49,6 +49,7 @@ Changes since the last published release, [build 118](https://github.com/JSchore
 - The Anki-RWKV campaign menu moved from the menu bar to **Tools → Anki-RWKV data campaign**, so it no longer reads like a help menu.
 - A card shown again the same day no longer takes a slot from the review limit when **Same-day reviews ignore review limit** is on.
 - With Card Info open, reviewing no longer pauses for about a quarter of a second on most cards.
+- The execution log keeps the last 14 days instead of the last few hundred reviews. **Help → Export Execution Log…** and **Post Logs on GitHub Issues…** include the most recent 8 MB.
 
 #### New Features
 
