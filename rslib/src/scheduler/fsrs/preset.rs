@@ -363,10 +363,18 @@ impl Collection {
         &mut self,
         cards: &[Card],
     ) -> Result<HashMap<CardId, Arc<FsrsPreset>>> {
-        self.fsrs_presets_for_card_inputs(
+        self.fsrs_presets_for_preset_cards(
             &cards.iter().map(FsrsPresetCard::from).collect::<Vec<_>>(),
-            MissingHomePreset::Error,
         )
+    }
+
+    /// Like `fsrs_presets_for_cards` for callers that only know each card's
+    /// id and home deck.
+    pub(crate) fn fsrs_presets_for_preset_cards(
+        &mut self,
+        cards: &[FsrsPresetCard],
+    ) -> Result<HashMap<CardId, Arc<FsrsPreset>>> {
+        self.fsrs_presets_for_card_inputs(cards, MissingHomePreset::Error)
     }
 
     pub(crate) fn fsrs_metric_presets_for_cards(

@@ -25,6 +25,7 @@ use crate::decks::DeckId;
 use crate::ops::Op;
 use crate::prelude::*;
 use crate::scheduler::fsrs::memory_state::fsrs_memory_state_for_s90;
+use crate::scheduler::fsrs::preset::FsrsPresetCard;
 use crate::scheduler::fsrs::preset::FsrsPresetId;
 use crate::scheduler::timing::SchedTimingToday;
 use crate::search::parse_search;
@@ -102,8 +103,18 @@ impl Collection {
             .iter()
             .map(|row| CardId(row.card_id))
             .collect::<HashSet<_>>();
-        let cards = self.all_cards_for_ids(&card_ids.iter().copied().collect::<Vec<_>>(), false)?;
-        let presets_by_card = self.fsrs_presets_for_cards(&cards)?;
+        // Presets only need each card's home deck, which the rows already carry.
+        let mut preset_cards = Vec::with_capacity(card_ids.len());
+        let mut seen_cards = HashSet::with_capacity(card_ids.len());
+        for row in &rows {
+            if seen_cards.insert(row.card_id) {
+                preset_cards.push(FsrsPresetCard {
+                    id: CardId(row.card_id),
+                    home_deck_id: DeckId(row.deck_id),
+                });
+            }
+        }
+        let presets_by_card = self.fsrs_presets_for_preset_cards(&preset_cards)?;
         let stable_preset_ids_by_card = presets_by_card
             .into_iter()
             .map(|(card_id, preset)| {
@@ -121,9 +132,13 @@ impl Collection {
         let decks_by_id = self.storage.get_decks_map()?;
         let configs_by_id = self.storage.get_deck_config_map()?;
 
-        let mut previous_review_id_by_card = HashMap::new();
-        let mut previous_interval_days_by_card = HashMap::new();
-        let mut review_count_by_card = HashMap::new();
+        #[derive(Default)]
+        struct CardReplayState {
+            previous_review_id: Option<i64>,
+            previous_interval_days: i64,
+            review_count: u32,
+        }
+        let mut replay_state_by_card: HashMap<CardId, CardReplayState> = HashMap::new();
         let mut history_hash = rwkv_empty_history_hash();
         let mut last_review_id = 0;
         let expected_prefix_len = input
@@ -141,7 +156,12 @@ impl Collection {
             }
             let card_id = CardId(row.card_id);
             let day_offset = rwkv_historical_day_offset(row.review_id, &timing);
-            let previous_review_id = previous_review_id_by_card.insert(card_id, row.review_id);
+            let card_state = replay_state_by_card.entry(card_id).or_default();
+            let previous_review_id = card_state.previous_review_id.replace(row.review_id);
+            let review_count_so_far = card_state.review_count;
+            let previous_interval_days = card_state.previous_interval_days;
+            card_state.previous_interval_days = row.interval_days;
+            card_state.review_count += 1;
             let (elapsed_days, elapsed_seconds) = if let Some(previous_review_id) =
                 previous_review_id
             {
@@ -164,9 +184,6 @@ impl Collection {
             } else {
                 (-1, -1)
             };
-            let review_count_so_far = *review_count_by_card.get(&card_id).unwrap_or(&0);
-            let previous_interval_days =
-                *previous_interval_days_by_card.get(&card_id).unwrap_or(&0);
             let stable_preset_id = preset_routes
                 .iter()
                 .find(|route| route.matches(card_id, review_count_so_far, previous_interval_days))
@@ -174,8 +191,6 @@ impl Collection {
                 .or_else(|| stable_preset_ids_by_card.get(&card_id).copied())
                 .or_invalid("missing stable RWKV preset id")?;
 
-            previous_interval_days_by_card.insert(card_id, row.interval_days);
-            review_count_by_card.insert(card_id, review_count_so_far + 1);
             last_review_id = last_review_id.max(row.review_id);
             let review = RwkvHistoricalFingerprintReview {
                 row,
@@ -2169,60 +2184,6 @@ mod test {
             Some(new_card.id.as_secs().0)
         );
 
-        Ok(())
-    }
-
-
-    /// TEMPORARY profiling bench (restore-bench): times the fingerprint on a
-    /// copied collection with the app's real request arguments.
-    #[test]
-    #[ignore]
-    fn tmp_rwkv_fingerprint_real_collection_bench() -> Result<()> {
-        let path = std::env::var("ANKI_FP_BENCH_COL").unwrap();
-        let args: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(std::env::var("ANKI_FP_BENCH_ARGS").unwrap()).unwrap())
-                .unwrap();
-        let iterations: usize = std::env::var("ANKI_FP_BENCH_N")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(10);
-        let mut col = crate::collection::CollectionBuilder::new(path).build()?;
-        let expected = &args["expected"];
-        let request = || RwkvHistoricalReviewFingerprintRequest {
-            ignored_review_ids: vec![],
-            dynamic_preset_replay: args["dynamic_preset_replay"].as_bool().unwrap(),
-            stable_preset_ids: args["stable_preset_ids"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .map(|(k, v)| (k.clone(), v.as_i64().unwrap()))
-                .collect(),
-            first_review_uses_creation_by_config_id: args["first_review_uses_creation_by_config_id"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .map(|(k, v)| (k.parse().unwrap(), v.as_bool().unwrap()))
-                .collect(),
-            expected_identity: Some(scheduler::RwkvHistoricalReviewIdentity {
-                last_review_id: expected["last_review_id"].as_i64().unwrap(),
-                review_count: expected["review_count"].as_u64().unwrap(),
-                history_hash: expected["history_hash"].as_str().unwrap().to_string(),
-            }),
-        };
-        let mut times = Vec::new();
-        for _ in 0..iterations {
-            let started = std::time::Instant::now();
-            let response = col.rwkv_historical_review_fingerprint(request())?;
-            times.push(started.elapsed().as_secs_f64() * 1000.0);
-            assert!(response.history_is_valid, "{response:?}");
-        }
-        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        println!(
-            "fingerprint: first? min {:.1} ms, median {:.1} ms, max {:.1} ms",
-            times[0],
-            times[times.len() / 2],
-            times[times.len() - 1]
-        );
         Ok(())
     }
 }
