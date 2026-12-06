@@ -28,12 +28,15 @@ impl Collection {
                 // finalize undo
                 let changes = if have_op {
                     let mut changes = self.op_changes();
+                    // Before a coalesced note update clears the step.
+                    self.note_rwkv_answer_time_history_changes(true);
                     self.maybe_clear_fsrs_preset_overlay_cache_after_op(&changes);
                     self.maybe_clear_study_queues_after_op(&mut changes);
                     self.maybe_coalesce_note_undo_entry(&changes);
                     changes
                 } else {
                     self.state.fsrs_preset_overlay_cache = None;
+                    self.note_rwkv_answer_time_history_changes(false);
                     self.clear_study_queues();
                     // dummy value that will be discarded
                     OpChanges {

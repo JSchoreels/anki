@@ -13,6 +13,14 @@ pub(crate) enum UndoableConfigChange {
     Removed(Box<ConfigEntry>),
 }
 
+impl UndoableConfigChange {
+    pub(crate) fn key(&self) -> &str {
+        match self {
+            Self::Added(entry) | Self::Updated(entry) | Self::Removed(entry) => &entry.key,
+        }
+    }
+}
+
 impl Collection {
     fn refresh_cached_scheduler_config(&mut self, key: &str) {
         self.invalidate_fsrs_preset_overlay_for_config_key(key);

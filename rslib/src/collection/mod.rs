@@ -33,6 +33,7 @@ use crate::scheduler::queue::DeferredRwkvReview;
 use crate::scheduler::queue::NewReviewMixProgress;
 use crate::scheduler::rwkv::rwkv_review_candidate_metadata;
 use crate::scheduler::rwkv::rwkv_review_score_eligibility;
+use crate::scheduler::rwkv::RwkvAnswerTimeHistoryCache;
 use crate::scheduler::rwkv::RwkvReviewScoreEligibility;
 use crate::scheduler::timing::SchedTimingToday;
 use crate::scheduler::SchedulerInfo;
@@ -148,6 +149,7 @@ pub struct CollectionState {
     pub(crate) pending_new_review_mix: Option<NewReviewMixProgress>,
     pub(crate) rwkv_retrievability_scores: Option<RwkvRetrievabilityScores>,
     pub(crate) fsrs_preset_overlay_cache: Option<FsrsPresetOverlayCache>,
+    pub(crate) rwkv_answer_time_history: Option<RwkvAnswerTimeHistoryCache>,
     pub(crate) active_browser_columns: Option<Arc<Vec<browser_table::Column>>>,
     /// True if legacy Python code has executed SQL that has modified the
     /// database, requiring modification time to be bumped.
@@ -674,6 +676,7 @@ impl Collection {
         self.state.deck_cache.clear();
         self.state.notetype_cache.clear();
         self.state.fsrs_preset_overlay_cache = None;
+        self.state.rwkv_answer_time_history = None;
     }
 
     pub fn tr(&self) -> &I18n {

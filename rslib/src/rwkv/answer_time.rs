@@ -45,7 +45,7 @@ fn ln_seconds(duration_millis: i64) -> f64 {
 /// durations (ln time is monotonic in the duration, so the order statistics
 /// are those of the durations). Matches the reference's two-heap median: an
 /// even count averages the two middle ln values.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug, PartialEq)]
 struct DurationMedian {
     counts: BTreeMap<i64, u64>,
     total: u64,
@@ -55,6 +55,20 @@ impl DurationMedian {
     fn push(&mut self, duration_millis: i64) {
         *self.counts.entry(duration_millis).or_default() += 1;
         self.total += 1;
+    }
+
+    /// Takes back one `push` of this duration; a count that reaches zero is
+    /// removed, so the state equals one that never saw the push.
+    fn pop(&mut self, duration_millis: i64) {
+        if let std::collections::btree_map::Entry::Occupied(mut entry) =
+            self.counts.entry(duration_millis)
+        {
+            *entry.get_mut() -= 1;
+            if *entry.get() == 0 {
+                entry.remove();
+            }
+            self.total -= 1;
+        }
     }
 
     fn median(&self) -> Option<f64> {
@@ -84,7 +98,7 @@ impl DurationMedian {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug, PartialEq)]
 struct CardTimes {
     /// Most recent first.
     last: [f64; 3],
@@ -96,7 +110,7 @@ struct CardTimes {
 /// The user's review history as the answer-time head sees it. Push every
 /// review of the canonical RWKV history in order, then ask for the features
 /// of a query.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AnswerTimeHistory {
     per_grade: [DurationMedian; 4],
     every: DurationMedian,
@@ -105,6 +119,20 @@ pub struct AnswerTimeHistory {
     previous: Option<f64>,
     average: f64,
     reviews: u64,
+}
+
+/// What one [`AnswerTimeHistory::push_undoable`] overwrote, so
+/// [`AnswerTimeHistory::pop`] can restore it exactly (the stored floats are
+/// put back, not recomputed).
+#[derive(Clone, Debug)]
+pub struct PushUndo {
+    card_id: i64,
+    grade: i64,
+    duration_millis: i64,
+    /// The card's state before the push; `None` if the card was unseen.
+    card: Option<CardTimes>,
+    previous: Option<f64>,
+    average: f64,
 }
 
 impl Default for AnswerTimeHistory {
@@ -155,6 +183,47 @@ impl AnswerTimeHistory {
         card.len = (card.len + 1).min(3);
         self.previous = Some(x);
         self.average = 0.9 * self.average + 0.1 * x;
+    }
+
+    /// [`Self::push`], returning what it takes to undo it with [`Self::pop`].
+    pub fn push_undoable(&mut self, card_id: i64, grade: i64, duration_millis: i64) -> PushUndo {
+        let undo = PushUndo {
+            card_id,
+            grade,
+            duration_millis,
+            card: self.cards.get(&card_id).cloned(),
+            previous: self.previous,
+            average: self.average,
+        };
+        self.push(card_id, grade, duration_millis);
+        undo
+    }
+
+    /// Undoes the newest push still in place. Pops must come in reverse push
+    /// order; the state then equals the one before the push.
+    pub fn pop(&mut self, undo: PushUndo) {
+        match undo.card {
+            Some(card) => {
+                self.cards.insert(undo.card_id, card);
+            }
+            None => {
+                self.cards.remove(&undo.card_id);
+            }
+        }
+        self.reviews -= 1;
+        self.previous = undo.previous;
+        self.average = undo.average;
+        let duration_millis = undo.duration_millis;
+        if duration_millis <= 0 {
+            return;
+        }
+        if (1..=4).contains(&undo.grade) {
+            self.per_grade[undo.grade as usize - 1].pop(duration_millis);
+            self.grade_counts[undo.grade as usize - 1] -= 1;
+        } else {
+            self.every.pop(duration_millis);
+        }
+        self.every.pop(duration_millis);
     }
 
     /// The 26 features of a query on `card_id` after every pushed review.
@@ -378,6 +447,43 @@ mod tests {
         // Even count: mean of the two middle ln values (4 s and 6 s).
         let even = history.features(1, 2)[13] as f64;
         assert!((even - ((ln(4000.0) + ln(6000.0)) / 2.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn answer_time_history_pop_restores_the_state_before_the_push() {
+        let mut history = AnswerTimeHistory::new();
+        history.push(1, 3, 4000);
+        history.push(2, 1, 0);
+        history.push(1, 3, 10000);
+        history.push(2, 2, 7000);
+        let before = history.clone();
+        let pushes = [
+            // 4 s Good again: its count goes 1 -> 2 -> 1.
+            (1, 3, 4000),
+            // A card first seen here, with a duration seen nowhere else.
+            (9, 4, 1234),
+            // No recorded time.
+            (2, 1, 0),
+            // An unknown grade goes into the all-grade median twice.
+            (9, 0, 5555),
+            (2, 2, 7000),
+        ];
+        let undos = pushes
+            .iter()
+            .map(|&(card, grade, millis)| history.push_undoable(card, grade, millis))
+            .collect::<Vec<_>>();
+        let mut expected = before.clone();
+        for &(card, grade, millis) in &pushes {
+            expected.push(card, grade, millis);
+        }
+        assert_eq!(history, expected);
+        for undo in undos.into_iter().rev() {
+            history.pop(undo);
+        }
+        assert_eq!(history, before);
+        for card in [1, 2, 9] {
+            assert_eq!(history.features(card, 3), before.features(card, 3));
+        }
     }
 
     #[test]

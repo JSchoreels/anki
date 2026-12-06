@@ -232,6 +232,8 @@ impl Collection {
 
     pub(crate) fn update_state_after_dbproxy_modification(&mut self) {
         self.discard_undo_and_study_queues();
+        // Raw SQL may have changed any row of the RWKV history.
+        self.state.rwkv_answer_time_history = None;
         self.state.modified_by_dbproxy = true;
     }
 

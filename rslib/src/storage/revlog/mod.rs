@@ -44,6 +44,14 @@ const RWKV_HISTORY_RESET_AFTER_SQL: &str = "coalesce(
     case when json_valid(c.data) then
       case when json_type(c.data, '$.rwkv_reset_after') = 'integer'
       then max(json_extract(c.data, '$.rwkv_reset_after'), 0) else 0 end else 0 end)";
+/// Revlog rows (alias `r`) the RWKV history replays: answers, except
+/// Filtered (type 3) rows with a zero factor.
+const RWKV_REPLAYED_ANSWER_SQL: &str = "r.ease between 1 and 4
+  and r.type in (0, 1, 2, 3, 4, 5)
+  and not (r.type = 3 and r.factor = 0)";
+/// A Forget marker: a non-answer Manual row with zero factor. A card's
+/// history restarts after its latest one.
+const RWKV_FORGET_MARKER_SQL: &str = "type = 4 and ease = 0 and factor = 0";
 const FSRS_REVIEW_RETRIEVABILITY_SAMPLE_ROLES: &str =
     "'final_fit', 'validation_fold', 'post_optimization'";
 const RWKV_REVIEW_RETRIEVABILITY_SAMPLE_ROLES: &str =
@@ -785,8 +793,8 @@ impl SqliteStorage {
         ignored_review_ids: &[RevlogId],
         preserved_learning_start_cutoffs: &HashMap<i64, i64>,
     ) -> Result<(Vec<RwkvHistoricalReviewRow>, Vec<i64>)> {
-        let (ignored_clause, active_ignored_review_ids) = if ignored_review_ids.is_empty() {
-            (String::new(), Vec::new())
+        let active_ignored_review_ids = if ignored_review_ids.is_empty() {
+            Vec::new()
         } else {
             let mut ids = String::new();
             ids_to_string(&mut ids, ignored_review_ids);
@@ -794,78 +802,20 @@ impl SqliteStorage {
                 "select r.id
                  from revlog r
                  join cards c on c.id = r.cid
-                 where r.ease between 1 and 4
-                   and r.type in (0, 1, 2, 3, 4, 5)
-                   and not (r.type = 3 and r.factor = 0)
+                 where {RWKV_REPLAYED_ANSWER_SQL}
                    and c.type != 0
                    and r.id > coalesce((select max(id) from revlog
-                     where cid = r.cid and type = 4 and ease = 0 and factor = 0), 0)
+                     where cid = r.cid and {RWKV_FORGET_MARKER_SQL}), 0)
                    and r.id > ({RWKV_HISTORY_RESET_AFTER_SQL})
                    and r.id in {ids}
                  order by r.id"
             );
-            let active = self
-                .db
+            self.db
                 .prepare(&active_sql)?
                 .query_map([], |row| row.get(0))?
-                .collect::<std::result::Result<Vec<i64>, _>>()?;
-            (format!("and r.id not in {ids}"), active)
+                .collect::<std::result::Result<Vec<i64>, _>>()?
         };
-        // Rows come back in rowid (review id) order, so no sort or window
-        // function is needed; the per-card replay start is derived below.
-        // Forget keeps the revlog. Scan it in table order for reset markers,
-        // then resolve the latest boundary (including the synced marker) once
-        // per reviewed card instead of parsing card/config JSON per answer.
-        let sql = format!(
-            "with latest_resets as (
-  select cid, max(id) as reset_id
-  from revlog not indexed
-  where type = 4 and ease = 0 and factor = 0
-  group by cid
-), reviewed_cards as materialized (
-  select c.id, c.nid, case when c.odid != 0 then c.odid else c.did end as deck_id,
-    max(coalesce(resets.reset_id, 0), {RWKV_HISTORY_RESET_AFTER_SQL}) as reset_id
-  from cards c
-  left join latest_resets resets on resets.cid = c.id
-  where c.type != 0
-)
-select
-  r.id,
-  r.cid,
-  c.nid,
-  c.deck_id,
-  r.ease,
-  r.time,
-  r.type,
-  cast(r.ivl as integer),
-  cast(r.factor as integer)
-from revlog r
-join reviewed_cards c on c.id = r.cid
-where r.ease between 1 and 4
-  and r.type in (0, 1, 2, 3, 4, 5)
-  and not (r.type = 3 and r.factor = 0)
-  and r.id > c.reset_id
-  {ignored_clause}
-order by r.id"
-        );
-        let mut rows = self
-            .db
-            .prepare(&sql)?
-            .query_map([], |row| {
-                Ok(RwkvHistoricalReviewRow {
-                    review_id: row.get(0)?,
-                    card_id: row.get(1)?,
-                    note_id: row.get(2)?,
-                    deck_id: row.get(3)?,
-                    ease: row.get(4)?,
-                    duration_millis: row.get(5)?,
-                    review_kind: row.get(6)?,
-                    interval_days: row.get(7)?,
-                    ease_factor: row.get(8)?,
-                    is_learning_start: false,
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut rows = self.rwkv_historical_review_rows_unretained(ignored_review_ids, None)?;
         // A cutoff needs a retained prefix to preserve. A legacy cutoff before
         // Forget must not turn the first post-reset Learning answer into a
         // continuation of the discarded sequence.
@@ -887,6 +837,118 @@ order by r.id"
         retain_rwkv_rows_from_latest_learning_start(&mut rows, &cutoffs);
 
         Ok((rows, active_ignored_review_ids))
+    }
+
+    /// The canonical rows of `card_ids` only, exactly as
+    /// `rwkv_historical_review_rows_with_cutoffs` without cutoffs returns
+    /// them for those cards: every filter and the replay start are per card.
+    /// Reads each card's revlog through its index instead of the whole table.
+    pub(crate) fn rwkv_historical_review_rows_for_cards(
+        &self,
+        card_ids: &[CardId],
+        ignored_review_ids: &[RevlogId],
+    ) -> Result<Vec<RwkvHistoricalReviewRow>> {
+        if card_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut rows =
+            self.rwkv_historical_review_rows_unretained(ignored_review_ids, Some(card_ids))?;
+        retain_rwkv_rows_from_latest_learning_start(&mut rows, &HashMap::new());
+        Ok(rows)
+    }
+
+    /// The single source of the canonical row filters, in review id order and
+    /// before the per-card replay start is applied. `card_ids` restricts the
+    /// rows to those cards; the per-card latest Forget marker is then read
+    /// through the `revlog(cid)` index instead of one scan of the table.
+    fn rwkv_historical_review_rows_unretained(
+        &self,
+        ignored_review_ids: &[RevlogId],
+        card_ids: Option<&[CardId]>,
+    ) -> Result<Vec<RwkvHistoricalReviewRow>> {
+        let ignored_clause = if ignored_review_ids.is_empty() {
+            String::new()
+        } else {
+            let mut ids = String::new();
+            ids_to_string(&mut ids, ignored_review_ids);
+            format!("and r.id not in {ids}")
+        };
+        // Rows come back in rowid (review id) order, so no sort or window
+        // function is needed; the per-card replay start is derived by the
+        // callers. Forget keeps the revlog. For the whole history, scan it in
+        // table order for reset markers, then resolve the latest boundary
+        // (including the synced marker) once per reviewed card instead of
+        // parsing card/config JSON per answer.
+        let (latest_resets, forget_id, join_clause, card_clause) = match card_ids {
+            None => (
+                format!(
+                    "latest_resets as (
+  select cid, max(id) as reset_id
+  from revlog not indexed
+  where {RWKV_FORGET_MARKER_SQL}
+  group by cid
+), "
+                ),
+                "resets.reset_id".to_string(),
+                "left join latest_resets resets on resets.cid = c.id",
+                String::new(),
+            ),
+            Some(card_ids) => {
+                let mut ids = String::new();
+                ids_to_string(&mut ids, card_ids);
+                (
+                    String::new(),
+                    format!(
+                        "(select max(id) from revlog where cid = c.id and {RWKV_FORGET_MARKER_SQL})"
+                    ),
+                    "",
+                    format!("and c.id in {ids}"),
+                )
+            }
+        };
+        let sql = format!(
+            "with {latest_resets}reviewed_cards as materialized (
+  select c.id, c.nid, case when c.odid != 0 then c.odid else c.did end as deck_id,
+    max(coalesce({forget_id}, 0), {RWKV_HISTORY_RESET_AFTER_SQL}) as reset_id
+  from cards c
+  {join_clause}
+  where c.type != 0 {card_clause}
+)
+select
+  r.id,
+  r.cid,
+  c.nid,
+  c.deck_id,
+  r.ease,
+  r.time,
+  r.type,
+  cast(r.ivl as integer),
+  cast(r.factor as integer)
+from revlog r
+join reviewed_cards c on c.id = r.cid
+where {RWKV_REPLAYED_ANSWER_SQL}
+  and r.id > c.reset_id
+  {ignored_clause}
+order by r.id"
+        );
+        self.db
+            .prepare(&sql)?
+            .query_map([], |row| {
+                Ok(RwkvHistoricalReviewRow {
+                    review_id: row.get(0)?,
+                    card_id: row.get(1)?,
+                    note_id: row.get(2)?,
+                    deck_id: row.get(3)?,
+                    ease: row.get(4)?,
+                    duration_millis: row.get(5)?,
+                    review_kind: row.get(6)?,
+                    interval_days: row.get(7)?,
+                    ease_factor: row.get(8)?,
+                    is_learning_start: false,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
     }
 
     pub(crate) fn get_revlog_entries_for_searched_cards_after_stamp(

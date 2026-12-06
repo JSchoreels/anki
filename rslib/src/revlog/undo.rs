@@ -10,6 +10,16 @@ pub(crate) enum UndoableRevlogChange {
     Removed(Box<RevlogEntry>),
 }
 
+impl UndoableRevlogChange {
+    /// The entry, and whether the change added it (rather than removed it).
+    pub(crate) fn entry(&self) -> (&RevlogEntry, bool) {
+        match self {
+            UndoableRevlogChange::Added(entry) => (entry, true),
+            UndoableRevlogChange::Removed(entry) => (entry, false),
+        }
+    }
+}
+
 impl Collection {
     pub(crate) fn undo_revlog_change(&mut self, change: UndoableRevlogChange) -> Result<()> {
         match change {

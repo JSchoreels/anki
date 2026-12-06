@@ -90,21 +90,16 @@ impl Collection {
     }
 
     /// The answer-time head's history features of each requested card after
-    /// the whole canonical RWKV history, in one pass and without building
-    /// the review rows.
+    /// the whole canonical RWKV history, kept up to date between requests.
     pub(crate) fn rwkv_answer_time_history_features(
         &mut self,
         input: RwkvAnswerTimeHistoryFeaturesRequest,
     ) -> Result<RwkvAnswerTimeHistoryFeaturesResponse> {
-        let mut history = crate::rwkv::AnswerTimeHistory::new();
-        let _ = self.visit_rwkv_historical_reviews(
-            input.history.unwrap_or_default(),
-            RwkvHistoricalReplayOptions::default(),
-            |review, _hash, _is_checkpoint| {
-                let row = review.row;
-                history.push(row.card_id, row.ease, row.duration_millis);
-            },
-        )?;
+        // The features read only the canonical rows' card, grade and time:
+        // no preset, deck or elapsed time, so the other history request
+        // fields do not apply.
+        let history =
+            self.rwkv_answer_time_history(input.history.unwrap_or_default().ignored_review_ids)?;
         Ok(RwkvAnswerTimeHistoryFeaturesResponse {
             cards: input
                 .card_ids
@@ -396,6 +391,76 @@ mod tests {
         Ok(())
     }
 
+    /// Timing (ignored): the answer-time history features after a full build,
+    /// then after one more answer (the Card Info request on the next card).
+    /// `ANKI_RWKV_HISTORY_BENCH_REVIEWS` (default 228,000) reviews over 20,000
+    /// review cards.
+    ///
+    /// ```sh
+    /// cargo test --release -p anki --lib rwkv_answer_time_cache_bench -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    fn rwkv_answer_time_cache_bench() -> Result<()> {
+        let reviews: i64 = std::env::var("ANKI_RWKV_HISTORY_BENCH_REVIEWS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(228_000);
+        let cards = 20_000_i64;
+        let mut col = Collection::new();
+        let mut ids = Vec::with_capacity(cards as usize);
+        for index in 0..cards {
+            let mut card = Card::new(NoteId(10 + index), 0, DeckId(1), 0);
+            card.ctype = CardType::Review;
+            col.add_card(&mut card)?;
+            ids.push(card.id);
+        }
+        let start = 1_600_000_000_000_i64;
+        let entry = |index: i64| RevlogEntry {
+            id: RevlogId(start + index * 30_000),
+            cid: ids[(index % cards) as usize],
+            usn: Usn(0),
+            button_chosen: (1 + index % 4) as u8,
+            interval: 3,
+            ease_factor: 2_500,
+            taken_millis: (1_000 + index % 9_000) as u32,
+            review_kind: if index < cards {
+                RevlogReviewKind::Learning
+            } else {
+                RevlogReviewKind::Review
+            },
+            ..Default::default()
+        };
+        col.transact_no_undo(|col| {
+            for index in 0..reviews {
+                col.storage.add_revlog_entry(&entry(index), false)?;
+            }
+            Ok(())
+        })?;
+        let request = || RwkvAnswerTimeHistoryFeaturesRequest {
+            history: None,
+            card_ids: vec![ids[0].0],
+        };
+        for sample in 0..3 {
+            col.state.rwkv_answer_time_history = None;
+            let started = std::time::Instant::now();
+            let _ = col.rwkv_answer_time_history_features(request())?;
+            let full = started.elapsed().as_secs_f64() * 1000.0;
+            col.storage
+                .add_revlog_entry(&entry(reviews + sample), false)?;
+            let started = std::time::Instant::now();
+            let _ = col.rwkv_answer_time_history_features(request())?;
+            let appended = started.elapsed().as_secs_f64() * 1000.0;
+            let started = std::time::Instant::now();
+            let _ = col.rwkv_answer_time_history_features(request())?;
+            let unchanged = started.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "sample {sample}: full {full:.1} ms, after one answer {appended:.2} ms, unchanged {unchanged:.2} ms"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn answer_time_history_features_follow_the_canonical_history() -> Result<()> {
         let mut col = Collection::new();
@@ -456,6 +521,281 @@ mod tests {
         }
         // An unseen card has no time of its own.
         assert_eq!(&output.cards[2].features[3..6], &[1.0, 1.0, 1.0]);
+        Ok(())
+    }
+
+    /// The cached features against a fresh full computation over the
+    /// canonical rows; returns how the cache answered.
+    fn assert_answer_time_features_match_full(
+        col: &mut Collection,
+        ignored_review_ids: &[i64],
+        card_ids: &[i64],
+    ) -> Result<super::super::answer_time_cache::RefreshPath> {
+        let output =
+            col.rwkv_answer_time_history_features(RwkvAnswerTimeHistoryFeaturesRequest {
+                history: Some(scheduler::RwkvHistoricalReviewFingerprintRequest {
+                    ignored_review_ids: ignored_review_ids.to_vec(),
+                    ..Default::default()
+                }),
+                card_ids: card_ids.to_vec(),
+            })?;
+        let mut ignored = ignored_review_ids
+            .iter()
+            .copied()
+            .map(RevlogId)
+            .collect::<Vec<_>>();
+        ignored.sort_unstable();
+        ignored.dedup();
+        let (rows, _) = col
+            .storage
+            .rwkv_historical_review_rows_with_cutoffs(&ignored, &HashMap::new())?;
+        let mut expected = crate::rwkv::AnswerTimeHistory::new();
+        for row in &rows {
+            expected.push(row.card_id, row.ease, row.duration_millis);
+        }
+        assert_eq!(output.review_count, expected.reviews());
+        for (&card, row) in card_ids.iter().zip(&output.cards) {
+            assert_eq!(row.card_id, card);
+            assert_eq!(
+                row.features,
+                expected.features(card, 0).to_vec(),
+                "card {card}"
+            );
+        }
+        Ok(col
+            .state
+            .rwkv_answer_time_history
+            .as_ref()
+            .unwrap()
+            .last_refresh())
+    }
+
+    #[test]
+    fn answer_time_history_cache_matches_full_recomputation_after_each_change() -> Result<()> {
+        use super::super::answer_time_cache::RefreshPath;
+        let mut col = Collection::new();
+        let mut cards = Vec::new();
+        for (index, ctype) in [
+            CardType::Review,
+            CardType::Review,
+            CardType::New,
+            CardType::Review,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut card = Card::new(NoteId(10 + index as i64), 0, DeckId(1), 0);
+            card.ctype = ctype;
+            col.add_card(&mut card)?;
+            cards.push(card.id);
+        }
+        let [a, b, c, d] = cards[..] else {
+            unreachable!()
+        };
+        let all = [a.0, b.0, c.0, d.0, 999];
+        let start = 1_700_000_000_000;
+        let mut next_id = 0;
+        let mut add = |col: &mut Collection, card: CardId, kind, button: u8, factor, millis| {
+            next_id += 1;
+            let id = start + next_id * 60_000;
+            col.storage
+                .add_revlog_entry(
+                    &RevlogEntry {
+                        id: RevlogId(id),
+                        cid: card,
+                        usn: Usn(0),
+                        button_chosen: button,
+                        interval: 1,
+                        ease_factor: factor,
+                        taken_millis: millis,
+                        review_kind: kind,
+                        ..Default::default()
+                    },
+                    false,
+                )
+                .map(|_| id)
+        };
+        use RevlogReviewKind::*;
+        for (card, kind, button, millis) in [
+            (a, Learning, 3, 4_000),
+            (b, Learning, 1, 7_000),
+            (c, Learning, 3, 2_000),
+            (a, Review, 4, 2_500),
+            (b, Review, 3, 9_000),
+            (d, Learning, 3, 3_000),
+            (c, Review, 2, 6_000),
+            (b, Review, 3, 0),
+            (d, Review, 4, 1_500),
+        ] {
+            add(&mut col, card, kind, button, 2_500, millis)?;
+        }
+        let path = |col: &mut Collection| assert_answer_time_features_match_full(col, &[], &all);
+
+        assert_eq!(path(&mut col)?, RefreshPath::Full);
+        assert_eq!(path(&mut col)?, RefreshPath::Unchanged);
+
+        // A Review answer on a card already in the history.
+        add(&mut col, a, Review, 3, 2_500, 3_300)?;
+        assert_eq!(path(&mut col)?, RefreshPath::FastAppend);
+
+        // A new learning sequence drops the card's earlier rows.
+        add(&mut col, b, Learning, 1, 2_500, 8_000)?;
+        assert_eq!(path(&mut col)?, RefreshPath::Splice);
+
+        // The new card becomes a review card: its old rows reappear.
+        col.transact(Op::UpdateCard, |col| {
+            let mut card = col.storage.get_card(c)?.unwrap();
+            let original = card.clone();
+            card.ctype = CardType::Review;
+            col.update_card_inner(&mut card, original, Usn(-1))
+        })?;
+        add(&mut col, c, Review, 3, 2_500, 5_000)?;
+        assert_eq!(path(&mut col)?, RefreshPath::Splice);
+
+        // A Forget marker drops the card's rows before it.
+        add(&mut col, a, Manual, 0, 0, 0)?;
+        assert_eq!(path(&mut col)?, RefreshPath::Splice);
+
+        // A history reset key after the card's first answers.
+        let d_reset = start + 7 * 60_000;
+        col.set_config_json(
+            &format!("rwkvHistoryReset_{}", d.0),
+            &serde_json::json!({ "after": d_reset, "updated": 1 }),
+            true,
+        )?;
+        assert_eq!(path(&mut col)?, RefreshPath::Splice);
+
+        // An unlogged reschedule as new changes the card type without any
+        // revlog row; undo restores it.
+        col.reschedule_cards_as_new(&[b], false, false, false, None)?;
+        assert_eq!(path(&mut col)?, RefreshPath::Splice);
+        col.undo()?;
+        assert_eq!(path(&mut col)?, RefreshPath::Splice);
+
+        // Deleting the newest revlog row (as undoing an answer does).
+        let last = add(&mut col, d, Review, 2, 2_500, 4_400)?;
+        assert_eq!(path(&mut col)?, RefreshPath::FastAppend);
+        col.storage.remove_revlog_entry(RevlogId(last))?;
+        assert_eq!(path(&mut col)?, RefreshPath::Full);
+
+        // Other ignored review ids are another history.
+        let ignored = [start + 5 * 60_000, start + 4 * 60_000, start + 5 * 60_000];
+        assert_eq!(
+            assert_answer_time_features_match_full(&mut col, &ignored, &all)?,
+            RefreshPath::Full
+        );
+        add(&mut col, d, Review, 3, 2_500, 2_200)?;
+        assert_eq!(
+            assert_answer_time_features_match_full(&mut col, &ignored, &all)?,
+            RefreshPath::FastAppend
+        );
+        assert_eq!(path(&mut col)?, RefreshPath::Full);
+        Ok(())
+    }
+
+    #[test]
+    fn answer_time_history_cache_stays_incremental_across_answer_undo_and_redo() -> Result<()> {
+        use super::super::answer_time_cache::RefreshPath;
+        let mut col = Collection::new();
+        if col.timing_today()?.near_cutoff() {
+            return Ok(());
+        }
+        let nt = col
+            .get_notetype_by_name("Basic (and reversed card)")?
+            .unwrap();
+        for front in ["one", "two"] {
+            let mut note = nt.new_note();
+            note.set_field(0, front)?;
+            note.set_field(1, "back")?;
+            col.add_note(&mut note, DeckId(1))?;
+        }
+        let all = col
+            .storage
+            .get_all_cards()
+            .iter()
+            .map(|card| card.id.0)
+            .collect::<Vec<_>>();
+        let path = |col: &mut Collection| assert_answer_time_features_match_full(col, &[], &all);
+        let not_full = |col: &mut Collection| {
+            let path = path(col)?;
+            assert_ne!(path, RefreshPath::Full);
+            Ok::<_, AnkiError>(path)
+        };
+
+        col.answer_again();
+        col.answer_good();
+        assert_eq!(path(&mut col)?, RefreshPath::Full);
+
+        // The journal does not cover rows pushed by a Full build: undoing
+        // that answer replays everything.
+        col.undo()?;
+        assert_eq!(not_full(&mut col)?, RefreshPath::Splice);
+        col.redo()?;
+        assert_eq!(not_full(&mut col)?, RefreshPath::FastAppend);
+
+        // Answer, undo, redo, each refreshed in between.
+        col.answer_good();
+        assert_eq!(not_full(&mut col)?, RefreshPath::FastAppend);
+        col.undo()?;
+        assert_eq!(not_full(&mut col)?, RefreshPath::Rewind);
+        col.redo()?;
+        assert_eq!(not_full(&mut col)?, RefreshPath::FastAppend);
+
+        // Two answers undone in a row, refreshed after each undo and after
+        // both.
+        col.answer_easy();
+        col.answer_again();
+        assert_eq!(not_full(&mut col)?, RefreshPath::FastAppend);
+        col.undo()?;
+        assert_eq!(not_full(&mut col)?, RefreshPath::Rewind);
+        col.undo()?;
+        assert_eq!(not_full(&mut col)?, RefreshPath::Rewind);
+        col.answer_easy();
+        col.answer_again();
+        assert_eq!(not_full(&mut col)?, RefreshPath::FastAppend);
+        col.undo()?;
+        col.undo()?;
+        assert_eq!(not_full(&mut col)?, RefreshPath::Rewind);
+
+        // Undo then answer: take back, then append the new row.
+        col.answer_good();
+        assert_eq!(not_full(&mut col)?, RefreshPath::FastAppend);
+        col.undo()?;
+        col.answer_hard();
+        assert_eq!(not_full(&mut col)?, RefreshPath::Rewind);
+
+        // Answer, undo and redo without a refresh between them, then two
+        // answers undone and redone (the redone rows come back at or below
+        // the cached newest id).
+        col.answer_good();
+        col.undo()?;
+        col.redo()?;
+        assert_eq!(not_full(&mut col)?, RefreshPath::FastAppend);
+        let revlog_before = col.storage.get_all_revlog_entries(TimestampSecs(0))?.len();
+        col.answer_good();
+        col.answer_good();
+        assert_eq!(not_full(&mut col)?, RefreshPath::FastAppend);
+        col.undo()?;
+        col.undo()?;
+        assert_eq!(not_full(&mut col)?, RefreshPath::Rewind);
+        col.redo()?;
+        col.redo()?;
+        assert_eq!(not_full(&mut col)?, RefreshPath::FastAppend);
+        assert_eq!(
+            col.storage.get_all_revlog_entries(TimestampSecs(0))?.len(),
+            revlog_before + 2
+        );
+
+        // A revlog row removed outside an undo step still rebuilds.
+        let newest = col
+            .storage
+            .get_all_revlog_entries(TimestampSecs(0))?
+            .into_iter()
+            .map(|entry| entry.id)
+            .max()
+            .unwrap();
+        col.storage.remove_revlog_entry(newest)?;
+        assert_eq!(path(&mut col)?, RefreshPath::Full);
         Ok(())
     }
 }

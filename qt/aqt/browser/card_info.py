@@ -203,8 +203,13 @@ class CardInfoManager:
         self._dialog = None
 
     def _on_operation_did_execute(
-        self, changes: OpChanges, _handler: object | None
+        self, changes: OpChanges, handler: object | None
     ) -> None:
+        # An answer changes the deck's daily counts, but the reviewer calls
+        # set_card() for the next card right after, so a refresh here would
+        # load stats for a card that is about to be replaced.
+        if handler is not None and handler is getattr(self.mw, "reviewer", None):
+            return
         if changes.deck or changes.deck_config or changes.config:
             self._refresh()
 

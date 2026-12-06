@@ -35,7 +35,10 @@ use crate::search::SortMode;
 use crate::search::StateKind;
 use crate::storage::RwkvHistoricalReviewRow;
 
+pub(crate) mod answer_time_cache;
 mod history;
+
+pub(crate) use answer_time_cache::RwkvAnswerTimeHistoryCache;
 
 const RWKV_HISTORY_HASH_DOMAIN: &[u8] = b"anki-rwkv-state-cache-history-v1\0";
 
@@ -2166,6 +2169,60 @@ mod test {
             Some(new_card.id.as_secs().0)
         );
 
+        Ok(())
+    }
+
+
+    /// TEMPORARY profiling bench (restore-bench): times the fingerprint on a
+    /// copied collection with the app's real request arguments.
+    #[test]
+    #[ignore]
+    fn tmp_rwkv_fingerprint_real_collection_bench() -> Result<()> {
+        let path = std::env::var("ANKI_FP_BENCH_COL").unwrap();
+        let args: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(std::env::var("ANKI_FP_BENCH_ARGS").unwrap()).unwrap())
+                .unwrap();
+        let iterations: usize = std::env::var("ANKI_FP_BENCH_N")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(10);
+        let mut col = crate::collection::CollectionBuilder::new(path).build()?;
+        let expected = &args["expected"];
+        let request = || RwkvHistoricalReviewFingerprintRequest {
+            ignored_review_ids: vec![],
+            dynamic_preset_replay: args["dynamic_preset_replay"].as_bool().unwrap(),
+            stable_preset_ids: args["stable_preset_ids"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_i64().unwrap()))
+                .collect(),
+            first_review_uses_creation_by_config_id: args["first_review_uses_creation_by_config_id"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.parse().unwrap(), v.as_bool().unwrap()))
+                .collect(),
+            expected_identity: Some(scheduler::RwkvHistoricalReviewIdentity {
+                last_review_id: expected["last_review_id"].as_i64().unwrap(),
+                review_count: expected["review_count"].as_u64().unwrap(),
+                history_hash: expected["history_hash"].as_str().unwrap().to_string(),
+            }),
+        };
+        let mut times = Vec::new();
+        for _ in 0..iterations {
+            let started = std::time::Instant::now();
+            let response = col.rwkv_historical_review_fingerprint(request())?;
+            times.push(started.elapsed().as_secs_f64() * 1000.0);
+            assert!(response.history_is_valid, "{response:?}");
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "fingerprint: first? min {:.1} ms, median {:.1} ms, max {:.1} ms",
+            times[0],
+            times[times.len() / 2],
+            times[times.len() - 1]
+        );
         Ok(())
     }
 }

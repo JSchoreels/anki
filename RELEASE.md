@@ -48,6 +48,7 @@ Changes since the last published release, [build 118](https://github.com/JSchore
 - The Tiny model displays answer predictions about 11% faster with identical results.
 - The Anki-RWKV campaign menu moved from the menu bar to **Tools → Anki-RWKV data campaign**, so it no longer reads like a help menu.
 - A card shown again the same day no longer takes a slot from the review limit when **Same-day reviews ignore review limit** is on.
+- With Card Info open, reviewing no longer pauses for about a quarter of a second on most cards.
 
 #### New Features
 
@@ -62,6 +63,7 @@ Changes since the last published release, [build 118](https://github.com/JSchore
 - Session Preview continues to show scoring progress. The native feature builder also supports the six session inputs used by compatible model weights.
 - Normal sync replays conflicting FSRS histories after downloading reviews. Cards on RWKV presets keep their synced state.
 - Campaign exports clear note fields, sort data, checksums and card templates, replace note GUIDs, and identify the submitting build. Each upload carries consent version `dx-consent-v4` to the campaign service.
+- Card Info's RWKV answer-time rows use history features cached in Rust and updated incrementally after an answer, undo or redo: about 9 ms instead of a 280 ms replay of 228,000 reviews while holding the collection. Card Info also no longer reloads the answered card just before the next one.
 
 </details>
 
