@@ -23,6 +23,7 @@ from aqt.rwkv_model import (
     RWKV_MODEL_SMALL,
     RWKV_MODEL_TINY,
     RWKV_MODELS,
+    RWKV_NEXT_FAMILY_SIZE_MODELS,
     RWKV_SIZE_MODELS,
     RWKV_SMALL_INSTANT_MODEL,
     RWKV_SMALL_TWO_HEAD_MODEL,
@@ -589,15 +590,22 @@ def test_next_family_models_are_bundled_with_session_inputs():
     # Each package says 98 inputs and "extra_inputs": "session".
     root = Path(rwkv_scheduler.__file__).parent / "rwkv_inference"
     two_head = ("sm187", "sm195th", "sm197tth")
-    instant = ("sm188", "sm197sio", "sm189tio")
+    # The labels-only Instant-Only models (sm205sio, sm204tio) replace
+    # sm197sio / sm189tio in the size mapping since 2026-12-06; the old ones
+    # stay bundled.
+    instant = ("sm188", "sm197sio", "sm189tio", "sm205sio", "sm204tio")
     layers = {
         "sm195th": [2, 4, 1, 3, 3],
         "sm197sio": [2, 4, 1, 3, 3],
+        "sm205sio": [2, 4, 1, 3, 3],
         "sm197tth": [1, 2, 1, 1, 1],
         "sm189tio": [1, 2, 1, 1, 1],
+        "sm204tio": [1, 2, 1, 1, 1],
     }
     head_inputs = {"sm187": 1306, "sm188": 1306, "sm195th": 474, "sm197sio": 474}
-    head_inputs |= {"sm197tth": 346, "sm189tio": 346}
+    head_inputs |= {"sm197tth": 346, "sm189tio": 346, "sm205sio": 474, "sm204tio": 346}
+    assert RWKV_NEXT_FAMILY_SIZE_MODELS[RWKV_MODEL_SMALL].instant == "sm205sio"
+    assert RWKV_NEXT_FAMILY_SIZE_MODELS[RWKV_MODEL_TINY].instant == "sm204tio"
     for model in two_head + instant:
         assert RWKV_MODEL_FILES[model] == Path(f"{model}/weights.f32.bin")
         assert (root / RWKV_MODEL_FILES[model]).exists()

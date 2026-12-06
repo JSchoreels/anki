@@ -133,9 +133,16 @@ RWKV_BIG_INSTANT_MODEL = "sm99"
 RWKV_NEXT_BIG_TWO_HEAD_MODEL = "sm187"
 RWKV_NEXT_BIG_INSTANT_MODEL = "sm188"
 RWKV_NEXT_SMALL_TWO_HEAD_MODEL = "sm195th"
-RWKV_NEXT_SMALL_INSTANT_MODEL = "sm197sio"
+# The Instant-Only models cooled down without the teacher (labels only;
+# D-1206-01, D-1206-02): the Small Instant-Only with session inputs (SM205)
+# and the six-layer Tiny Instant-Only with session inputs (SM204 arm I).
+RWKV_NEXT_SMALL_INSTANT_MODEL = "sm205sio"
 RWKV_NEXT_TINY_TWO_HEAD_MODEL = "sm197tth"
-RWKV_NEXT_TINY_INSTANT_MODEL = "sm189tio"
+RWKV_NEXT_TINY_INSTANT_MODEL = "sm204tio"
+# The next family's Instant-Only models until 2026-12-06 (one extra pass,
+# SM197 / SM189). No longer used; they stay bundled.
+RWKV_NEXT_SMALL_INSTANT_MODEL_SM197 = "sm197sio"
+RWKV_NEXT_TINY_INSTANT_MODEL_SM189 = "sm189tio"
 # Models whose curve head is untrained: they serve RWKV-Instant only.
 RWKV_INSTANT_ONLY_MODELS = (
     RWKV_INSTANT_ONLY_MODEL,
@@ -148,6 +155,8 @@ RWKV_INSTANT_ONLY_MODELS = (
     RWKV_NEXT_BIG_INSTANT_MODEL,
     RWKV_NEXT_SMALL_INSTANT_MODEL,
     RWKV_NEXT_TINY_INSTANT_MODEL,
+    RWKV_NEXT_SMALL_INSTANT_MODEL_SM197,
+    RWKV_NEXT_TINY_INSTANT_MODEL_SM189,
 )
 
 
@@ -218,9 +227,11 @@ RWKV_MODEL_FILES = {
     RWKV_NEXT_BIG_TWO_HEAD_MODEL: Path("sm187/weights.f32.bin"),
     RWKV_NEXT_BIG_INSTANT_MODEL: Path("sm188/weights.f32.bin"),
     RWKV_NEXT_SMALL_TWO_HEAD_MODEL: Path("sm195th/weights.f32.bin"),
-    RWKV_NEXT_SMALL_INSTANT_MODEL: Path("sm197sio/weights.f32.bin"),
+    RWKV_NEXT_SMALL_INSTANT_MODEL: Path("sm205sio/weights.f32.bin"),
     RWKV_NEXT_TINY_TWO_HEAD_MODEL: Path("sm197tth/weights.f32.bin"),
-    RWKV_NEXT_TINY_INSTANT_MODEL: Path("sm189tio/weights.f32.bin"),
+    RWKV_NEXT_TINY_INSTANT_MODEL: Path("sm204tio/weights.f32.bin"),
+    RWKV_NEXT_SMALL_INSTANT_MODEL_SM197: Path("sm197sio/weights.f32.bin"),
+    RWKV_NEXT_TINY_INSTANT_MODEL_SM189: Path("sm189tio/weights.f32.bin"),
 }
 
 

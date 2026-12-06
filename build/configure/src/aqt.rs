@@ -124,8 +124,9 @@ fn build_generated_sources(build: &mut Build) -> Result<()> {
     for model in [
         "sm40v2", "sm36", "sm55", "sm56", "sm72", "sm72e20", "sm72e25", "sm92", "sm57", "sm98",
         "sm101", "sm99", "sm106", "sm113", "sm115", "sm118", "sm130th", "sm130io",
-        // The next family (session inputs, SM179).
-        "sm187", "sm188", "sm195th", "sm197sio", "sm197tth", "sm189tio",
+        // The next family (session inputs, SM179), and its labels-only
+        // Instant-Only models (SM204 arm I, SM205; D-1206-01, D-1206-02).
+        "sm187", "sm188", "sm195th", "sm197sio", "sm197tth", "sm189tio", "sm204tio", "sm205sio",
     ] {
         build.add_action(
             format!("qt:aqt:rwkv_{model}_weights_notice"),

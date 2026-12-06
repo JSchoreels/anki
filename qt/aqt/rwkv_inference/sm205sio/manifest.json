@@ -1,0 +1,956 @@
+{
+ "label": "sm205sio",
+ "created": "2026-12-06 20:39:24",
+ "checkpoint": {
+  "path": "<workspace>/wt/sm179-run/artifacts/small-model/sm205-io-lo-p2/run/E89-F65e-F77a/master.pth",
+  "bytes": 1492877,
+  "sha256": "27311904cfaf1418a7d024848c8ae6c51036b72ead9544661691f0e0d9b19487"
+ },
+ "parameters": 332279,
+ "architecture": {
+  "format": "anki-rwkv small-model export",
+  "spec_version": 1,
+  "architecture": "w64",
+  "d_model": 64,
+  "card_features": 98,
+  "features_fc_dim": 128,
+  "head_fc_dim": 128,
+  "curve_head": "power_mixture",
+  "num_curves": 3,
+  "num_points": 128,
+  "ahead_residual": false,
+  "zero_features": [
+   22
+  ],
+  "layer_schedule": "interleaved",
+  "layer_steps": [
+   [
+    0,
+    0
+   ],
+   [
+    1,
+    0
+   ],
+   [
+    2,
+    0
+   ],
+   [
+    3,
+    0
+   ],
+   [
+    4,
+    0
+   ],
+   [
+    0,
+    1
+   ],
+   [
+    1,
+    1
+   ],
+   [
+    3,
+    1
+   ],
+   [
+    4,
+    1
+   ],
+   [
+    1,
+    2
+   ],
+   [
+    3,
+    2
+   ],
+   [
+    4,
+    2
+   ],
+   [
+    1,
+    3
+   ]
+  ],
+  "streams": [
+   {
+    "name": "card_id",
+    "n_layers": 2,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [
+     1
+    ],
+    "value_lora_stripped_layer0": true
+   },
+   {
+    "name": "deck_id",
+    "n_layers": 4,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [
+     1,
+     2
+    ],
+    "value_lora_stripped_layer0": true
+   },
+   {
+    "name": "note_id",
+    "n_layers": 1,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [],
+    "value_lora_stripped_layer0": true
+   },
+   {
+    "name": "preset_id",
+    "n_layers": 3,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [
+     0,
+     1,
+     2
+    ],
+    "value_lora_stripped_layer0": true
+   },
+   {
+    "name": "user_id",
+    "n_layers": 3,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [
+     0,
+     1,
+     2
+    ],
+    "value_lora_stripped_layer0": true
+   }
+  ],
+  "constants": {
+   "layer_norm_eps": 1e-05,
+   "group_norm_eps": 0.00064,
+   "normalize_eps": 1e-12,
+   "softplus_threshold": 20.0,
+   "prob_clamp": 1e-05,
+   "s_point_spread": 18.5,
+   "s_max": 22.0,
+   "s_min": 0.1,
+   "curve_base": 0.9,
+   "point_spread": 18.5,
+   "max_e": 21.0,
+   "point_min": 0.5,
+   "power_clamp": 25.0,
+   "power_s_eps": 1e-07,
+   "min_elapsed_seconds": 1.0
+  },
+  "inputs": {
+   "streams_order": [
+    "card_id",
+    "deck_id",
+    "note_id",
+    "preset_id",
+    "user_id"
+   ],
+   "features": "98 card features: the 92 of rwkv.prepare_batch / rwkv.data_processing with the 6 session columns of rwkv/extra_inputs.py (SM179_INPUTS=session) inserted after the 24 deterministic features (indices 24..29: sm179_gap, sm179_n10, sm179_n60, sm179_sess_min, sm179_sess_pos, sm179_sess_again); the codes and calendar move to 30..97",
+   "label_elapsed_seconds": "curve query time in seconds (labels[..., 0])",
+   "extra_columns": [
+    "sm179_gap",
+    "sm179_n10",
+    "sm179_n60",
+    "sm179_sess_min",
+    "sm179_sess_pos",
+    "sm179_sess_again"
+   ],
+   "session_scale": {
+    "sm179_gap": [
+     0.5174,
+     1.6065
+    ],
+    "sm179_n10": [
+     3.3827,
+     1.2234
+    ],
+    "sm179_n60": [
+     4.1561,
+     1.3916
+    ],
+    "sm179_sess_min": [
+     2.9301,
+     1.3054
+    ],
+    "sm179_sess_pos": [
+     4.2047,
+     1.5089
+    ],
+    "sm179_sess_again": [
+     0.1575,
+     0.2165
+    ]
+   },
+   "session_gap_seconds": 1800,
+   "again_window": 10
+  },
+  "outputs": {
+   "p_curve": "recall probability at the queried elapsed time (ahead / curve head)",
+   "p_imm": "1 - P(again) of the 4-rating head (instant head), clamped to [1e-5, 1 - 1e-5]",
+   "p_rating": "softmax over again/hard/good/easy"
+  },
+  "extra_inputs": "session"
+ },
+ "training": {
+  "checkpoint_folder_result": {
+   "model": "rwkv-small",
+   "track": "E89-F65e-F77a",
+   "options": {
+    "prefetch_users": true,
+    "preparation_workers": 5,
+    "gpu_packed_features": true,
+    "packed_ipc": true,
+    "async_transfer": true,
+    "batched_id_encodings": true,
+    "grouped_sync": true,
+    "main_threads": 1,
+    "bulk_transfer": true,
+    "parallel_evaluation": true,
+    "exact_shift": true,
+    "batch_chunks": 1,
+    "gpu_memory_fraction": 0.8,
+    "fast_samples": true,
+    "prestart_pool": true,
+    "deferred_reads": true,
+    "shared_shift_orders": true,
+    "stream_launches": true,
+    "sync_free_loss": true,
+    "columnar_samples": true,
+    "skip_uninitialized_fill": true,
+    "host_placement": "physical",
+    "process_qos": true,
+    "deferred_read_depth": 2,
+    "bookkeeping_stride": 8,
+    "lean_step_reset": true,
+    "wddm_flush": true,
+    "architecture": "w64",
+    "chunk_reviews": 32768,
+    "state_carry": {
+     "lanes": "strided"
+    },
+    "training_seed": 2025,
+    "optimizer": "muon-iter53",
+    "curve_loss_weight": 0.0,
+    "show_time_intervals": true
+   },
+   "config": {
+    "MODEL": "rwkv-small",
+    "DTYPE": "bfloat16",
+    "WKV_BACKEND": "nvrtc",
+    "SEED": 2025,
+    "BATCH_CHUNKS": 1,
+    "CHUNK_REVIEWS": 32768,
+    "PREFETCH_WORKERS": 5,
+    "PREFETCH_BATCHES": 10,
+    "CPU_THREADS": 4,
+    "EPOCHS": 1,
+    "DATA_PATH": "<workspace>/anki-rwkv/data/anki-revlogs-10k-original-20261011",
+    "DATASET_REVISION": "75299740cff05894ef42d7ad990666691efdd2da",
+    "GPU_MEMORY_FRACTION": 0.8,
+    "PEAK_LR": 0.0007,
+    "WARMUP_STEPS": 5
+   },
+   "torch": "2.9.1+cu128",
+   "cuda": "12.8",
+   "gpu": "NVIDIA GeForce RTX 5080",
+   "training_dropout": "enabled",
+   "device_used_at_start_mib": 1290.75,
+   "master_dtype": "float32",
+   "float32_matmul_precision": "highest",
+   "cuda_matmul_allow_tf32": false,
+   "rss_sampling": "process tree at user transitions; sampled maximum, not continuous peak",
+   "provenance": {
+    "captured_utc": "2026-12-06T13:02:48.163641+00:00",
+    "git_commit": "cd22075923ab092adec4abf06cac141b235c0b1e",
+    "git_dirty": false,
+    "git_status_porcelain_z": "",
+    "source_tree_sha256": "80b9adf3bf0e66ec3e1485f74afdfaff5733c17424328a7e79c4e3d0925908da",
+    "source_archive": "artifacts/sources/experiment-sources/80b9adf3bf0e66ec3e1485f74afdfaff5733c17424328a7e79c4e3d0925908da/source.zip",
+    "source_paths": [
+     "rwkv",
+     "rwkv-small",
+     "scripts",
+     "configs",
+     "pyproject.toml",
+     "uv.lock",
+     "justfile",
+     "upstream.json"
+    ]
+   },
+   "status": "complete",
+   "smoke_only": false,
+   "implementation_sha256": "4654d729cade8325867c0cd961c615dbad26e11d9889d4f81791edf9555c1009",
+   "started_utc": "2026-12-06T13:02:49.725667+00:00",
+   "training_users": 8000,
+   "evaluation_users": 0,
+   "progress_users": 8000,
+   "updates": 22078,
+   "review_presentations": 581942724,
+   "training_curve_labels": 505739554,
+   "training_instant_labels": 505739554,
+   "hierarchical_padded_positions": 7706198061,
+   "peak_process_tree_rss_mib": 11692.734375,
+   "gpu_copy_milliseconds": 154280.36376953125,
+   "gpu_copy_overlap_training_milliseconds": 443.92578125,
+   "initial_parameter_sha256": "77c8d5d4509608de8041db50fa0ead43fcbddede74e4c2db3d270a32d721ed7c",
+   "curve_loss_weight": 0.0,
+   "catch_up": {
+    "keys": [
+     "architecture",
+     "optimizer"
+    ],
+    "architecture": {
+     "name": "w64",
+     "parameters": 332279
+    },
+    "lr_schedule": {
+     "decay_start": 0.0,
+     "decay_end": 1.0,
+     "shape": "one_minus_sin",
+     "final": 0.0,
+     "total_reviews": 1163885448
+    },
+    "optimizer": "muon-iter53",
+    "deleted_cards": "neighbour",
+    "state_carry": {
+     "precision": "deploy",
+     "carry": true,
+     "lanes": "strided",
+     "mode": "strided lanes (v2): update u holds window u of every lane; lane starts from zero",
+     "stats": {
+      "users": 8000,
+      "updates": 22078,
+      "streams_calls": 22078,
+      "peak_table_bytes": 682104849
+     }
+    }
+   },
+   "discarded_primer_seconds": 7.702469000010751,
+   "model_setup_seconds": 5.861978500033729,
+   "warmup_job_workers": 3,
+   "prestarted_worker_pids": [
+    2800,
+    18792,
+    22620,
+    37964,
+    42196
+   ],
+   "prestarted_workers": 5,
+   "pool_ready_wait_seconds": 0.0002756000030785799,
+   "pool_prestart_seconds": 7.744086299964692,
+   "host_placement": {
+    "mode": "physical",
+    "main_process_cpus": [
+     2,
+     3,
+     6,
+     7,
+     10,
+     11
+    ],
+    "worker_cpus": [
+     0,
+     4,
+     8,
+     14,
+     12
+    ],
+    "workers": 5,
+    "physical_cores": 8,
+    "main_core_scheduling_classes": [
+     6,
+     6,
+     5
+    ],
+    "restored_main_process_cpus": 16
+   },
+   "process_qos": {
+    "mode": "above_normal_unthrottled",
+    "processes": [
+     {
+      "pid": 8160,
+      "role": "main",
+      "previous_throttling": {
+       "control_mask": 0,
+       "state_mask": 0
+      },
+      "previous_priority_class": 32,
+      "priority_class": 32768
+     },
+     {
+      "pid": 2800,
+      "role": "worker",
+      "previous_throttling": {
+       "control_mask": 0,
+       "state_mask": 0
+      },
+      "previous_priority_class": 32,
+      "priority_class": 32768
+     },
+     {
+      "pid": 18792,
+      "role": "worker",
+      "previous_throttling": {
+       "control_mask": 0,
+       "state_mask": 0
+      },
+      "previous_priority_class": 32,
+      "priority_class": 32768
+     },
+     {
+      "pid": 22620,
+      "role": "worker",
+      "previous_throttling": {
+       "control_mask": 0,
+       "state_mask": 0
+      },
+      "previous_priority_class": 32,
+      "priority_class": 32768
+     },
+     {
+      "pid": 37964,
+      "role": "worker",
+      "previous_throttling": {
+       "control_mask": 0,
+       "state_mask": 0
+      },
+      "previous_priority_class": 32,
+      "priority_class": 32768
+     },
+     {
+      "pid": 42196,
+      "role": "worker",
+      "previous_throttling": {
+       "control_mask": 0,
+       "state_mask": 0
+      },
+      "previous_priority_class": 32,
+      "priority_class": 32768
+     }
+    ],
+    "timer_resolution_100ns": {
+     "coarsest": 156250,
+     "finest": 5000,
+     "current": 5000
+    }
+   },
+   "training_started_utc": "2026-12-06T13:03:00.099459+00:00",
+   "nvrtc_max_timesteps": 131072,
+   "deferred_read_depth": 2,
+   "lean_step_reset": {
+    "master_parameters": 420,
+    "child_parameters": 420
+   },
+   "bookkeeping_stride": 8,
+   "rss_sampling_skipped_processes": 0,
+   "training_elapsed_seconds": 20154.051289300027,
+   "latest_snapshot": {
+    "reason": "periodic",
+    "utc": "2026-12-06T18:22:45.129380+00:00",
+    "progress_users": 7600,
+    "folder": "artifacts/small-model/sm205-io-lo-p2/run/E89-F65e-F77a/snapshots/users-07600"
+   },
+   "training_seconds": 20169.349567900004,
+   "training_gc": {
+    "generation_0": {
+     "collections": 87330,
+     "seconds": 6.136314703559037
+    },
+    "generation_1": {
+     "collections": 7939,
+     "seconds": 3.0541754023288377
+    },
+    "generation_2": {
+     "collections": 189,
+     "seconds": 17.727654199814424
+    }
+   },
+   "cold_training_seconds": 20169.349567900004,
+   "reviews_per_second": 28852.825523247193,
+   "cold_reviews_per_second": 28852.825523247193,
+   "coverage": "<8000 entries omitted>",
+   "peak_allocated_mib": 7452.494140625,
+   "peak_reserved_mib": 12952.0,
+   "allocator_stats": {
+    "num_alloc_retries": 1,
+    "num_ooms": 0,
+    "num_device_alloc": 935,
+    "num_device_free": 330
+   },
+   "trained_parameter_sha256": "2d4f51158f1f81d0c7e3e3fe0aef947779399f8ac979cca881ecbeaee41a81a0",
+   "update_offset_end": 816886,
+   "case_elapsed_seconds": 20183.188429400034
+  },
+  "decay_dir": "<workspace>/wt/sm179-run/artifacts/small-model/sm205-io-lo-p2",
+  "decay": {
+   "created_utc": "2026-12-06T13:02:42Z",
+   "source_run": "<workspace>/wt/sm72s/artifacts/accuracy/experiments/scale-w64kd-final-sc-lanes-leakfree/run",
+   "source_epoch": 25,
+   "source_case": "<workspace>/wt/sm179-run/artifacts/small-model/sm205-io-lo-p1/run/E89-F65e-F77a",
+   "source_update_offset_end": 794808,
+   "model": "rwkv-small",
+   "track": "E89-F65e-F77a",
+   "options": {
+    "prefetch_users": true,
+    "preparation_workers": 5,
+    "gpu_packed_features": true,
+    "packed_ipc": true,
+    "async_transfer": true,
+    "batched_id_encodings": true,
+    "grouped_sync": true,
+    "main_threads": 1,
+    "bulk_transfer": true,
+    "parallel_evaluation": true,
+    "exact_shift": true,
+    "batch_chunks": 1,
+    "gpu_memory_fraction": 0.8,
+    "fast_samples": true,
+    "prestart_pool": true,
+    "deferred_reads": true,
+    "shared_shift_orders": true,
+    "stream_launches": true,
+    "sync_free_loss": true,
+    "columnar_samples": true,
+    "skip_uninitialized_fill": true,
+    "host_placement": "physical",
+    "process_qos": true,
+    "deferred_read_depth": 2,
+    "bookkeeping_stride": 8,
+    "lean_step_reset": true,
+    "wddm_flush": true,
+    "architecture": "w64",
+    "chunk_reviews": 32768,
+    "state_carry": {
+     "lanes": "strided"
+    },
+    "training_seed": 2025,
+    "optimizer": "muon-iter53",
+    "curve_loss_weight": 0.0,
+    "show_time_intervals": true
+   },
+   "dropped_width32_options": [
+    "exact_group_norm",
+    "exact_index",
+    "native_glue",
+    "native_group_norm",
+    "native_index",
+    "native_wkv",
+    "prefetch_rows",
+    "row_tiles_exact",
+    "skip_padding_sources",
+    "wkv_tile"
+   ],
+   "fraction_of_epoch_reviews": 1.0,
+   "training_users": 8000,
+   "training_reviews": 581942738,
+   "train_users_from": "tier final (artifacts/accuracy/tiers.json)",
+   "shuffle_seed": 1,
+   "lr": "7e-4 -> 0, shape one_minus_sin, over all 581,942,738 reviews",
+   "evaluation_set": "none",
+   "evaluation_users": 0,
+   "control": "epoch-25 scores of the same users in <workspace>/wt/sm72s/artifacts/accuracy/experiments/scale-w64kd-final-sc-lanes-leakfree/run/epoch-25/run/E89-F65e-F77a/result.json",
+   "start": "<workspace>/wt/sm179-run/artifacts/small-model/sm205-io-lo-p1",
+   "start_master_sha256": "d38eae0cd64042accf6e04809f490f88504dbf3a663dbac8361285969371086e",
+   "architecture": "w64",
+   "sm77": "users / order / schedule from run epoch 25; start weights <workspace>/wt/sm98/artifacts/small-model/sm98-inst-e35-st/run/E89-F65e-F77a",
+   "trimmed_unlabelled_tails": [
+    {
+     "user_id": 5599,
+     "from": 32782,
+     "to": 32768,
+     "dropped_reviews": 14
+    }
+   ],
+   "training_reviews_after_trims": 581942724,
+   "sm113": {
+    "two_epoch_cooldown": "pass 1 of 2",
+    "reviews_per_pass": 581942724,
+    "schedule_total_reviews": 1163885448,
+    "lr": "7e-4 -> 0.2929 x 7e-4 (one_minus_sin over the first half of 2R)",
+    "set_utc": "2026-11-13T15:06:16Z"
+   },
+   "sm205": {
+    "arm": "io-lo",
+    "chain": "io",
+    "change": "lo",
+    "pass": 2,
+    "inputs": "session",
+    "source": "<workspace>/wt/sm179-run/artifacts/small-model/sm185-io-ses-p2",
+    "tree": "<workspace>/wt/sm179-run",
+    "tree_commit": "cd220759",
+    "removed_distillation": {
+     "teacher": "<workspace>/wt/sm99/artifacts/small-model/sm99-big-inst-e2/run/big-inst/master.pth",
+     "alpha": 0.9,
+     "decay_alpha": 0.5,
+     "kd_source": "replay",
+     "replay": "<workspace>/anki-rwkv/artifacts/cache/kd-replay/sm99-big-inst-final8k-neighbour-e2s"
+    },
+    "teacher": false,
+    "start_master_sha256": "d38eae0cd64042accf6e04809f490f88504dbf3a663dbac8361285969371086e",
+    "p1": "<workspace>/wt/sm179-run/artifacts/small-model/sm205-io-lo-p1",
+    "start_optimizer_sha256": "813adf655f59500997661b0dd42ed5afb6afe21dc638a31f5ec41824e4d7eeff",
+    "p1_resumed": false,
+    "pass1_trained_parameter_sha256": "77c8d5d4509608de8041db50fa0ead43fcbddede74e4c2db3d270a32d721ed7c"
+   },
+   "sm185_source": {
+    "chain": "io",
+    "arm": "ses",
+    "pass": 1,
+    "inputs": "session",
+    "source": "<workspace>/wt/sm113/artifacts/small-model/sm113-inst-e35st-st-dec2ep32k-t99-p1",
+    "source_start": "<workspace>/wt/sm98/artifacts/small-model/sm98-inst-e35-st/run/E89-F65e-F77a/master.pth",
+    "source_start_sha256": "f7577d14ba102ab9ce1a4e995f9176854f1aa719a627209244d54ec02536ebd4",
+    "extra_dims": 6,
+    "insert_at": 24,
+    "widened": [
+     "features2card.0.weight"
+    ],
+    "start_master_sha256": "50cfb643e034a4898c4a2f46b2cec867dfa687bf618a037e7a97384062338070"
+   }
+  },
+  "decay_protocol_full_run": {
+   "epoch": 25,
+   "evaluate": false,
+   "init_master": "<workspace>/wt/sm179-run/artifacts/small-model/sm205-io-lo-p1/run/E89-F65e-F77a/master.pth",
+   "update_offset": 794808,
+   "lr_schedule": {
+    "decay_start": 0.0,
+    "decay_end": 1.0,
+    "shape": "one_minus_sin",
+    "final": 0.0
+   },
+   "benchmark_db": "<workspace>/wt/sm72s/artifacts/accuracy/experiments/scale-w64kd-final-sc-lanes-leakfree/run/label-db",
+   "evaluation_set": "none",
+   "snapshot_users": 400,
+   "control_dir": "artifacts/small-model/sm205-io-lo-p2/control",
+   "optimizer_state": "continued from pass 1 (Muon state of p1's end)",
+   "lr_resume": {
+    "total_reviews": 1163885448,
+    "reviews_offset": 581942724
+   },
+   "init_optimizer": "<workspace>/wt/sm179-run/artifacts/small-model/sm205-io-lo-p1/run/E89-F65e-F77a/optimizer.pth"
+  }
+ },
+ "parity": {
+  "checkpoint": "<workspace>/wt/sm179-run/artifacts/small-model/sm205-io-lo-p2/run/E89-F65e-F77a/master.pth",
+  "users": [
+   4676,
+   1745,
+   516
+  ],
+  "dtype": "float32",
+  "variants": {
+   "fp32": {
+    "max_abs_dp_labelled": {
+     "p_curve": 3.5762786865234375e-07,
+     "p_imm": 1.0132789611816406e-06,
+     "p_rating": 1.6689300537109375e-06
+    },
+    "per_user": [
+     {
+      "user": 4676,
+      "reviews": 3716,
+      "labelled": 5676,
+      "torch_seconds": 3.14,
+      "numpy_seconds": 1.86,
+      "p_curve": 2.980232238769531e-07,
+      "p_curve_all_positions": 2.980232238769531e-07,
+      "p_imm": 4.76837158203125e-07,
+      "p_imm_all_positions": 4.76837158203125e-07,
+      "p_rating": 1.6689300537109375e-06,
+      "p_rating_all_positions": 1.6689300537109375e-06
+     },
+     {
+      "user": 1745,
+      "reviews": 4144,
+      "labelled": 7410,
+      "torch_seconds": 3.76,
+      "numpy_seconds": 2.15,
+      "p_curve": 2.980232238769531e-07,
+      "p_curve_all_positions": 2.980232238769531e-07,
+      "p_imm": 1.0132789611816406e-06,
+      "p_imm_all_positions": 1.430511474609375e-06,
+      "p_rating": 1.1622905731201172e-06,
+      "p_rating_all_positions": 1.4603137969970703e-06
+     },
+     {
+      "user": 516,
+      "reviews": 4601,
+      "labelled": 6498,
+      "torch_seconds": 3.46,
+      "numpy_seconds": 2.42,
+      "p_curve": 3.5762786865234375e-07,
+      "p_curve_all_positions": 3.5762786865234375e-07,
+      "p_imm": 8.344650268554688e-07,
+      "p_imm_all_positions": 8.940696716308594e-07,
+      "p_rating": 1.1324882507324219e-06,
+      "p_rating_all_positions": 1.4901161193847656e-06
+     }
+    ],
+    "pass_1e-5": true
+   },
+   "w8": {
+    "max_abs_dp_labelled": {
+     "p_curve": 2.980232238769531e-07,
+     "p_imm": 1.1324882507324219e-06,
+     "p_rating": 2.0563602447509766e-06
+    },
+    "per_user": [
+     {
+      "user": 4676,
+      "reviews": 3716,
+      "labelled": 5676,
+      "torch_seconds": 3.31,
+      "numpy_seconds": 1.73,
+      "p_curve": 2.980232238769531e-07,
+      "p_curve_all_positions": 2.980232238769531e-07,
+      "p_imm": 4.76837158203125e-07,
+      "p_imm_all_positions": 4.76837158203125e-07,
+      "p_rating": 7.152557373046875e-07,
+      "p_rating_all_positions": 7.152557373046875e-07
+     },
+     {
+      "user": 1745,
+      "reviews": 4144,
+      "labelled": 7410,
+      "torch_seconds": 3.77,
+      "numpy_seconds": 1.78,
+      "p_curve": 2.384185791015625e-07,
+      "p_curve_all_positions": 2.384185791015625e-07,
+      "p_imm": 1.1324882507324219e-06,
+      "p_imm_all_positions": 1.2516975402832031e-06,
+      "p_rating": 2.0563602447509766e-06,
+      "p_rating_all_positions": 2.0563602447509766e-06
+     },
+     {
+      "user": 516,
+      "reviews": 4601,
+      "labelled": 6498,
+      "torch_seconds": 3.28,
+      "numpy_seconds": 2.01,
+      "p_curve": 2.384185791015625e-07,
+      "p_curve_all_positions": 2.384185791015625e-07,
+      "p_imm": 9.5367431640625e-07,
+      "p_imm_all_positions": 9.5367431640625e-07,
+      "p_rating": 1.1324882507324219e-06,
+      "p_rating_all_positions": 1.1324882507324219e-06
+     }
+    ],
+    "pass_1e-5": true
+   }
+  }
+ },
+ "files": {
+  "architecture.json": {
+   "bytes": 16773,
+   "sha256": "ba9f427c03179c3d2da231747422e08f386b28f5ec1376520915b99d3420a8bc"
+  },
+  "master.pth": {
+   "bytes": 1492877,
+   "sha256": "27311904cfaf1418a7d024848c8ae6c51036b72ead9544661691f0e0d9b19487"
+  },
+  "parity.json": {
+   "bytes": 3152,
+   "sha256": "d71d213849529b34b9f48320a4fd0dd92960293b2fe43984862f56a8ca085955"
+  },
+  "weights.f32.bin": {
+   "bytes": 1354625,
+   "sha256": "0980d80fc5df4b29c60fe03c15bca6b99f0f234b89b2c399cff679313e1dfd0a"
+  },
+  "weights.int8.bin": {
+   "bytes": 437159,
+   "sha256": "a6da76ca4c138b5a804ddf9a84b0cc884b21a855e863d74a6ad52dfdca9876f0"
+  },
+  "testvectors/user_900001.npz": {
+   "bytes": 761235,
+   "sha256": "6cd715dc34268ce0202ad96ba910f7d36d8fcb6003e02dbf92458d6a7a4875b7"
+  },
+  "testvectors/user_900002.npz": {
+   "bytes": 670154,
+   "sha256": "36041b1f54e1693a350ad980b7469d2a7b69fe0c24149b0ce5175b4a948cbb11"
+  },
+  "WEIGHTS-NOTICE.md": {
+   "bytes": 1778,
+   "sha256": "d5602f6ee846c04a77bab3ff5c1af6ad0b7fcd5592ba54ce567391169c730a06"
+  }
+ },
+ "provenance": {
+  "captured_utc": "2026-12-06T19:39:25.070517+00:00",
+  "git_commit": "08ab5c227b97a9a8c4d48583076da48b35ad0068",
+  "git_dirty": true,
+  "git_status_porcelain_z": " M scripts/sm117_head.py\u0000 M scripts/sm120_fast.py\u0000",
+  "source_tree_sha256": "af502423857b12aeb2d0d672dde05d45dd3587ef8f2a5e2a27d5b3ee8be5e813",
+  "source_archive": "artifacts/sources/experiment-sources/af502423857b12aeb2d0d672dde05d45dd3587ef8f2a5e2a27d5b3ee8be5e813/source.zip",
+  "source_paths": [
+   "rwkv",
+   "rwkv-small",
+   "scripts",
+   "configs",
+   "pyproject.toml",
+   "uv.lock",
+   "justfile",
+   "upstream.json"
+  ]
+ },
+ "model": "the Small Instant-Only model with session inputs cooled down without the teacher (SM205)",
+ "size": "Small",
+ "evaluation": {
+  "scoring": "show-time inputs (e2s-query), leak-free (deleted cards: neighbour), the six session inputs on (SM179_INPUTS=session), int8 per-channel weights + int8 card/note state + int8 shift vectors (w8+s8hx8, REF) unless the set names the shipped state format (F6 = w8+lr2.16.4q6x8, T24 = w8+lr2.16.4q8x8), review-weighted LogLoss, paired user bootstrap 2,000 resamples, 95% intervals; value = 100 x (new / ref - 1) in %, negative = better",
+  "source": "anki-rwkv branch sm205, artifacts/small-model/sm205/RESULT.md and sm205-result.json (rule S, report_only io-lo_vs_sm197sio)",
+  "against": "Small Instant-Only with session inputs (SM185), teacher cool-down (the same cool-down with the teacher)",
+  "rule": "free change: GO when the instant change is <= -0.02% with the CI upper bound below 0 on all three sets (732 set at REF, 732 set at the size's shipped format, decisive users at REF); curve untrained (Instant-Only)",
+  "verdict": "GO",
+  "pre_registered": true,
+  "sets": {
+   "732_ref": {
+    "rule_users": 723,
+    "instant": {
+     "value": -0.2529,
+     "ci": [
+      -0.3041,
+      -0.2083
+     ],
+     "new_logloss": 0.275533,
+     "control_logloss": 0.276232,
+     "users_better": 565,
+     "users_worse": 157
+    }
+   },
+   "732_f6": {
+    "rule_users": 723,
+    "instant": {
+     "value": -0.2528,
+     "ci": [
+      -0.3037,
+      -0.2071
+     ],
+     "new_logloss": 0.275712,
+     "control_logloss": 0.27641,
+     "users_better": 572,
+     "users_worse": 149
+    }
+   },
+   "decisive_ref": {
+    "rule_users": 761,
+    "instant": {
+     "value": -0.2364,
+     "ci": [
+      -0.3052,
+      -0.1865
+     ],
+     "new_logloss": 0.276751,
+     "control_logloss": 0.277407,
+     "users_better": 595,
+     "users_worse": 165
+    }
+   }
+  },
+  "versus_replaced": {
+   "key": "sm197sio",
+   "against": "Small Instant-Only with session inputs + one extra pass (SM185, SM197; next family, sm197sio)",
+   "report_only": true,
+   "sets": {
+    "732_ref": {
+     "rule_users": 723,
+     "instant": {
+      "value": -0.0674,
+      "ci": [
+       -0.0855,
+       -0.0492
+      ],
+      "new_logloss": 0.275533,
+      "control_logloss": 0.275719,
+      "users_better": 433,
+      "users_worse": 290
+     }
+    },
+    "732_f6": {
+     "rule_users": 723,
+     "instant": {
+      "value": -0.0676,
+      "ci": [
+       -0.0852,
+       -0.05
+      ],
+      "new_logloss": 0.275712,
+      "control_logloss": 0.275898,
+      "users_better": 428,
+      "users_worse": 294
+     }
+    },
+    "decisive_ref": {
+     "rule_users": 761,
+     "instant": {
+      "value": -0.0682,
+      "ci": [
+       -0.1027,
+       -0.0431
+      ],
+      "new_logloss": 0.276751,
+      "control_logloss": 0.27694,
+      "users_better": 428,
+      "users_worse": 332
+     }
+    }
+   }
+  }
+ },
+ "use": {
+  "heads": [
+   "instant",
+   "rating"
+  ],
+  "rule": "instant-only model: the Small Instant-Only model with session inputs (SM185)'s cool-down from its start checkpoint, rerun as the same two-pass cool-down with hard labels only: no teacher (the show-time instant-only big model (SM99) teacher of the committed cool-down removed), session inputs on, same data stream, seed and steps (SM205, GO, D-1206-02). Its instant / rating head (p_imm, p_rating) is the product; its curve head was never trained, so never use p_curve, intervals or the 90% stability from it (the curve outputs in the test vectors only check the arithmetic). In the Anki fork it is the next family's Small RWKV-Instant model, in the place of the Small Instant-Only model with session inputs plus one extra pass (SM197, sm197sio).",
+  "architecture": "w64: the small model (5 streams, d_model 64) with 98 inputs; same state as Small"
+ },
+ "inputs": {
+  "show_time_intervals": true,
+  "rule": "trained with show-time intervals: the instant query row of review j and the curve query for review j use floor(max(elapsed_seconds_j - duration_j / 1000, 0)) seconds (previous answer to the moment review j is shown), its sin / cos, and the cumulative interval = the card's earlier answer-to-answer intervals + that show-time interval; update rows keep the answer-to-answer interval. The test vectors are built this way (testvectors/make_testvectors.py, the held-out scorer's --inputs e2s-query rows).",
+  "session_inputs": "98 inputs (architecture.json card_features 98, extra_inputs \"session\"): the six session columns of the training code's rwkv/extra_inputs.py (SM179_INPUTS=session) at input indices 24..29 (sm179_gap, sm179_n10, sm179_n60, sm179_sess_min, sm179_sess_pos, sm179_sess_again), from the show time (review id - duration, ms) and answer time of this user's earlier reviews, z-scored with architecture.json inputs.session_scale; the same values on a review's query row and update row; the card / note / deck / preset codes and the calendar move to 30..97. Test vectors carry show_millis, duration_millis and ease per row.",
+  "leak_free": "RWKV_DELETED_CARDS=neighbour: missing-ID flags (features 13-15) always 0"
+ },
+ "testvectors": {
+  "users": [
+   900001,
+   900002
+  ],
+  "source": "synthetic users (no dataset data): scripts/synthetic_testvector_users.py (and its --show-time-layout copy for the show times), read through RWKV_TESTVECTOR_DATA and SM179_TIME_DATA; testvectors/check_testvectors.py PASS"
+ }
+}

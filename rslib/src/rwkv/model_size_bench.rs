@@ -69,7 +69,7 @@ fn weights(folder: &str) -> PathBuf {
 /// Tiny runtimes (the Tiny two-head model (SM106), the longer cool-down for
 /// Tiny (SM115)) stay for comparison.
 /// The next family (session inputs, SM179): `*-next` runtimes.
-const RUNTIMES: [(&str, &str, Option<&str>); 22] = [
+const RUNTIMES: [(&str, &str, Option<&str>); 24] = [
     ("big", "legacy", None),
     ("big-pair", "legacy", Some("sm99")),
     ("big-instant", "sm99", None),
@@ -87,11 +87,14 @@ const RUNTIMES: [(&str, &str, Option<&str>); 22] = [
     ("big-next-pair", "sm187", Some("sm188")),
     ("big-next-instant", "sm188", None),
     ("small-next", "sm195th", None),
-    ("small-next-pair", "sm195th", Some("sm197sio")),
-    ("small-next-instant", "sm197sio", None),
+    ("small-next-pair", "sm195th", Some("sm205sio")),
+    ("small-next-instant", "sm205sio", None),
     ("tiny-next", "sm197tth", None),
-    ("tiny-next-pair", "sm197tth", Some("sm189tio")),
-    ("tiny-next-instant", "sm189tio", None),
+    ("tiny-next-pair", "sm197tth", Some("sm204tio")),
+    ("tiny-next-instant", "sm204tio", None),
+    // The next family's Instant-Only models until 2026-12-06.
+    ("small-next-sm197sio-pair", "sm195th", Some("sm197sio")),
+    ("tiny-next-sm189tio-pair", "sm197tth", Some("sm189tio")),
 ];
 
 /// A runtime name, optionally with `-noshow`: the same runtime replaying the

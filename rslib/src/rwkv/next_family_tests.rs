@@ -73,7 +73,7 @@ const Q6: (&str, StatePrecision) = (
 );
 const Q8: (&str, StatePrecision) = ("t24", StatePrecision::CompactLowRank(RankSchedule::DEFAULT));
 
-const MODELS: [Model; 6] = [
+const MODELS: [Model; 8] = [
     Model {
         key: "sm187",
         kind: ModelKind::Sm187,
@@ -110,7 +110,29 @@ const MODELS: [Model; 6] = [
         big: false,
         shipped: Q8,
     },
+    // The labels-only Instant-Only models (D-1206-01, D-1206-02): the
+    // next family's Tiny and Small Instant-Only models since 2026-12-06.
+    Model {
+        key: "sm204tio",
+        kind: ModelKind::Sm204Tio,
+        big: false,
+        shipped: Q8,
+    },
+    Model {
+        key: "sm205sio",
+        kind: ModelKind::Sm205Sio,
+        big: false,
+        shipped: Q6,
+    },
 ];
+
+/// INTERIM (instant-labels-only): keys whose answer-time head is not
+/// re-fitted yet (the SM200 recipe needs the GPU); empty before any push.
+const HEADS_PENDING: &[&str] = &["sm204tio", "sm205sio"];
+
+fn with_head() -> impl Iterator<Item = &'static Model> {
+    this_engine().filter(|model| !HEADS_PENDING.contains(&model.key))
+}
 
 fn this_engine() -> impl Iterator<Item = &'static Model> {
     MODELS.iter().filter(|model| model.big != SMALL_MODEL)
@@ -124,12 +146,16 @@ fn fixture(key: &str, kind: &str) -> Vec<User> {
         ("sm197sio", "vectors") => include_bytes!("testdata/sm197sio-vectors.json.gz"),
         ("sm197tth", "vectors") => include_bytes!("testdata/sm197tth-vectors.json.gz"),
         ("sm189tio", "vectors") => include_bytes!("testdata/sm189tio-vectors.json.gz"),
+        ("sm204tio", "vectors") => include_bytes!("testdata/sm204tio-vectors.json.gz"),
+        ("sm205sio", "vectors") => include_bytes!("testdata/sm205sio-vectors.json.gz"),
         ("sm187", "lowrank") => include_bytes!("testdata/sm187-lowrank-vectors.json.gz"),
         ("sm188", "lowrank") => include_bytes!("testdata/sm188-lowrank-vectors.json.gz"),
         ("sm195th", "lowrank") => include_bytes!("testdata/sm195th-lowrank-vectors.json.gz"),
         ("sm197sio", "lowrank") => include_bytes!("testdata/sm197sio-lowrank-vectors.json.gz"),
         ("sm197tth", "lowrank") => include_bytes!("testdata/sm197tth-lowrank-vectors.json.gz"),
         ("sm189tio", "lowrank") => include_bytes!("testdata/sm189tio-lowrank-vectors.json.gz"),
+        ("sm204tio", "lowrank") => include_bytes!("testdata/sm204tio-lowrank-vectors.json.gz"),
+        ("sm205sio", "lowrank") => include_bytes!("testdata/sm205sio-lowrank-vectors.json.gz"),
         _ => unreachable!(),
     };
     let mut data = Vec::new();
@@ -193,7 +219,10 @@ fn rwkv_next_family_keys_and_packages() {
         assert!(kind.leak_free_inputs(), "{}", model.key);
         assert_eq!(
             kind.instant_only(),
-            matches!(model.key, "sm188" | "sm197sio" | "sm189tio"),
+            matches!(
+                model.key,
+                "sm188" | "sm197sio" | "sm189tio" | "sm204tio" | "sm205sio"
+            ),
             "{}",
             model.key
         );
@@ -505,7 +534,7 @@ fn grade_softmax(logits: &[f32]) -> Vec<f64> {
 /// recalibration run for these models as for the 2026-11-28 heads).
 #[test]
 fn rwkv_next_family_answer_time_heads_load_beside_the_weights() {
-    for model in this_engine() {
+    for model in with_head() {
         let dir = package_dir(model);
         let formats: &[&str] = if model.big {
             &["f32"]
@@ -516,8 +545,8 @@ fn rwkv_next_family_answer_time_heads_load_beside_the_weights() {
             let weights = dir.join(format!("weights.{format}.bin"));
             let inputs = answer_time_inputs(load(model, format).layer_plan);
             let expected = match model.key {
-                "sm197tth" | "sm189tio" => 346,
-                "sm195th" | "sm197sio" => 474,
+                "sm197tth" | "sm189tio" | "sm204tio" => 346,
+                "sm195th" | "sm197sio" | "sm205sio" => 474,
                 _ => 1306,
             };
             assert_eq!(inputs, expected, "{}", model.key);
@@ -537,7 +566,7 @@ fn rwkv_next_family_answer_time_heads_load_beside_the_weights() {
 /// the Python reference's at every published query, same-day ones included.
 #[test]
 fn rwkv_next_family_answer_time_history_matches_published_features() {
-    for model in this_engine() {
+    for model in with_head() {
         let mut maximum = 0.0_f32;
         for user in answer_time_fixture(model.key) {
             let [cards, grades, durations, elapsed] = &user.time.revlog;
@@ -586,7 +615,7 @@ fn rwkv_next_family_answer_time_history_matches_published_features() {
 /// path's button probabilities bit for bit.
 #[test]
 fn rwkv_next_family_answer_time_head_matches_published_vectors() {
-    for model in this_engine() {
+    for model in with_head() {
         let vectors = fixture(model.key, "vectors");
         let times = answer_time_fixture(model.key);
         for format in ["f32", "int8"] {

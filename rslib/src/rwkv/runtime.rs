@@ -98,8 +98,21 @@ pub enum ModelKind {
     /// pass (SM197): six-layer plan.
     Sm197Tth,
     /// Six-layer Tiny Instant-Only with session inputs (SM183) plus one
-    /// extra pass (SM189 control, SM197): six-layer plan, instant-only.
+    /// extra pass (SM189 control, SM197): six-layer plan, instant-only. The
+    /// next family's Tiny Instant-Only model until 2026-12-06 (D-1206-01);
+    /// it stays bundled.
     Sm189Tio,
+    /// Six-layer Tiny Instant-Only with session inputs cooled down without
+    /// the teacher (SM204 arm I): SM183's two-pass cool-down rerun with hard
+    /// labels only; six-layer plan, instant-only. The next family's Tiny
+    /// Instant-Only model since 2026-12-06 (D-1206-01), in `sm189tio`'s
+    /// place.
+    Sm204Tio,
+    /// Small Instant-Only with session inputs cooled down without the
+    /// teacher (SM205): SM185's two-pass cool-down rerun with hard labels
+    /// only; small plan, instant-only. The next family's Small Instant-Only
+    /// model since 2026-12-06 (D-1206-02), in `sm197sio`'s place.
+    Sm205Sio,
 }
 
 impl ModelKind {
@@ -130,6 +143,8 @@ impl ModelKind {
             "sm197sio" => Ok(Self::Sm197Sio),
             "sm197tth" => Ok(Self::Sm197Tth),
             "sm189tio" => Ok(Self::Sm189Tio),
+            "sm204tio" => Ok(Self::Sm204Tio),
+            "sm205sio" => Ok(Self::Sm205Sio),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "unknown RWKV model",
@@ -165,6 +180,8 @@ impl ModelKind {
                 | Self::Sm197Sio
                 | Self::Sm197Tth
                 | Self::Sm189Tio
+                | Self::Sm204Tio
+                | Self::Sm205Sio
         )
     }
 
@@ -201,7 +218,9 @@ impl ModelKind {
             | Self::Sm195Th
             | Self::Sm197Sio
             | Self::Sm197Tth
-            | Self::Sm189Tio => true,
+            | Self::Sm189Tio
+            | Self::Sm204Tio
+            | Self::Sm205Sio => true,
         }
     }
 
@@ -220,6 +239,8 @@ impl ModelKind {
                 | Self::Sm188
                 | Self::Sm197Sio
                 | Self::Sm189Tio
+                | Self::Sm204Tio
+                | Self::Sm205Sio
         )
     }
 
@@ -243,7 +264,7 @@ impl ModelKind {
         match self {
             Self::Legacy | Self::Sm99 | Self::Sm187 | Self::Sm188 => None,
             Self::Sm101 | Self::Sm106 | Self::Sm115 => Some([1, 4, 1, 3, 3]),
-            Self::Sm130Th | Self::Sm130Io | Self::Sm197Tth | Self::Sm189Tio => {
+            Self::Sm130Th | Self::Sm130Io | Self::Sm197Tth | Self::Sm189Tio | Self::Sm204Tio => {
                 Some([1, 2, 1, 1, 1])
             }
             _ => Some([2, 4, 1, 3, 3]),
@@ -1654,6 +1675,8 @@ mod tests {
             ModelKind::Sm197Sio => "../qt/aqt/rwkv_inference/sm197sio/weights.f32.bin",
             ModelKind::Sm197Tth => "../qt/aqt/rwkv_inference/sm197tth/weights.f32.bin",
             ModelKind::Sm189Tio => "../qt/aqt/rwkv_inference/sm189tio/weights.f32.bin",
+            ModelKind::Sm204Tio => "../qt/aqt/rwkv_inference/sm204tio/weights.f32.bin",
+            ModelKind::Sm205Sio => "../qt/aqt/rwkv_inference/sm205sio/weights.f32.bin",
         });
         RwkvRuntime::load_with_precision(path, 0.9, 36_500, precision, model).unwrap()
     }
@@ -3570,6 +3593,11 @@ mod tests {
             (ModelKind::Sm130Th, ModelKind::Sm189Tio),
             (ModelKind::Sm197Tth, ModelKind::Sm130Io),
             (ModelKind::Sm189Tio, ModelKind::Sm197Tth),
+            // INTERIM (instant-labels-only): the labels-only Tiny pair gets its
+            // own refit weight once the SM160 fit and the 732-set check ran.
+            (ModelKind::Sm197Tth, ModelKind::Sm204Tio),
+            (ModelKind::Sm195Th, ModelKind::Sm205Sio),
+            (ModelKind::Sm130Th, ModelKind::Sm204Tio),
         ] {
             assert_eq!(instant_ensemble_weight(release, instant), None);
         }
