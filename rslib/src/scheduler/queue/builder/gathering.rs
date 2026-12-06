@@ -554,7 +554,7 @@ impl QueueBuilder {
         Ok(())
     }
 
-    fn card_ignores_review_limit(&self, card: DueCard) -> bool {
+    pub(super) fn card_ignores_review_limit(&self, card: DueCard) -> bool {
         if !self.context.reviewed_today_card_ids.contains(&card.id) {
             return false;
         }

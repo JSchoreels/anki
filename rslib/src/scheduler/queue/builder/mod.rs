@@ -437,8 +437,12 @@ impl QueueBuilder {
                 } else {
                     require!(self.add_due_card(card), "current review card was buried");
                 }
-                self.limits
-                    .reserve_review(current_deck_id, original_deck_id)?;
+                // Gathering exempts same-day reviews from the limit; the
+                // preserved card must not take a slot from another review.
+                if !self.card_ignores_review_limit(card) {
+                    self.limits
+                        .reserve_review(current_deck_id, original_deck_id)?;
+                }
             }
             CardQueue::Suspended | CardQueue::SchedBuried | CardQueue::UserBuried => {
                 invalid_input!("current card is not eligible for the review queue")
@@ -2766,6 +2770,57 @@ mod test {
 
             col.set_deck_same_day_reviews_ignore_review_limit(deck.id, false);
             assert!(col.queue_as_ids(deck.id).is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preserved_same_day_review_does_not_use_review_limit() -> Result<()> {
+        for order in [
+            ReviewCardOrder::Day,
+            ReviewCardOrder::RetrievabilityAscending,
+        ] {
+            let mut col = Collection::new();
+            let mut deck = col.get_or_create_normal_deck("Default")?;
+            col.set_deck_rwkv_review_order_with_options(&mut deck, order, 0.75, true);
+            col.set_deck_same_day_reviews_ignore_review_limit(deck.id, true);
+            col.set_deck_review_limit(deck.id, 1);
+
+            let timing = col.timing_today()?;
+            let interday = add_memory_state_card(
+                &mut col,
+                deck.id,
+                CardQueue::Review,
+                CardType::Review,
+                timing.days_elapsed as i32,
+                2 * 86_400,
+                30.0,
+            )?;
+            let same_day = add_memory_state_card(
+                &mut col,
+                deck.id,
+                CardQueue::Review,
+                CardType::Review,
+                timing.days_elapsed as i32,
+                2 * 86_400,
+                30.0,
+            )?;
+            let mut card = col.storage.get_card(same_day)?.unwrap();
+            card.last_review_time = Some(timing.now);
+            col.storage.update_card(&card)?;
+            col.add_review_log_today(same_day, timing)?;
+            col.set_rwkv_review_queue_scores(
+                deck.id,
+                HashMap::from([(interday, 0.20), (same_day, 0.30)]),
+            )?;
+
+            let current = col.storage.get_card(same_day)?.unwrap();
+            let queue: Vec<_> = col
+                .build_queues_with_current_card(deck.id, Some(&current))?
+                .iter()
+                .map(|entry| entry.card_id())
+                .collect();
+            assert_eq!(queue, vec![same_day, interday], "review order {order:?}");
         }
         Ok(())
     }

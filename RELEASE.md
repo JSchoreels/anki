@@ -47,6 +47,7 @@ Changes since the last published release, [build 118](https://github.com/JSchore
 - When two devices review the same FSRS card, sync reconciles its memory state using the combined history and keeps the newest review’s schedule when needed.
 - The Tiny model displays answer predictions about 11% faster with identical results.
 - The Anki-RWKV campaign menu moved from the menu bar to **Tools → Anki-RWKV data campaign**, so it no longer reads like a help menu.
+- A card shown again the same day no longer takes a slot from the review limit when **Same-day reviews ignore review limit** is on.
 
 #### New Features
 
