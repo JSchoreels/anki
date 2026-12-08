@@ -178,9 +178,9 @@ RWKV_SIZE_MODELS = {
 # The next family's size mapping (release candidate, not the default):
 # `ANKI_RWKV_NEXT_FAMILY=1` runs each size on its next-family models, for
 # testing before a release decision. Each has its own answer-time head
-# (SM200, beside its weights), so Card Info keeps its answer-time estimates;
-# the Tiny pair's instant ensemble uses its own refit weight (0.72, native
-# runtime).
+# (SM200 / SM200LO, beside its weights), so Card Info keeps its answer-time
+# estimates; the Tiny pair's instant ensemble uses its own refit weight (0.70
+# for sm197tth + sm204tio, SM200LO 732-set go; native runtime).
 # The model keys are part of the replay key, so switching rebuilds the state
 # once each way.
 RWKV_NEXT_FAMILY_SIZE_MODELS = {

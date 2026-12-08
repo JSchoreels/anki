@@ -71,6 +71,18 @@ decisive, both Big models; fix proposed, NOT applied), Tiny ensemble weight 0.72
   Stop: `touch C:/Users/jonat/workspace/rc-next-family/work/ens/STOP`.
 - Wait (background): `L=C:/Users/jonat/workspace/rc-next-family/work/ens/launch-ens-gpu.log; until grep -qE 'ENS (DONE|STOP)' $L; do sleep 300; done; tail -5 $L`
 
+## Update 2026-12-08: labels-only Instant-Only models (branch `instant-labels-only`)
+
+- `sm205sio` (Small Instant-Only cooled down without the teacher, SM205; -0.067% instant vs `sm197sio` on the 732
+  set) and `sm204tio` (six-layer Tiny Instant-Only, SM204 arm I; -0.048% vs `sm189tio`) replace the old keys in the
+  next-family size mapping (D-1206-01 / D-1206-02); old folders stay bundled.
+- Answer-time heads re-fitted (anki-rwkv run SM200LO, branch `export-instant-lo`): both pass the gate and the
+  recalibration go rules (`sm204tio` 1.9039, `sm205sio` 1.8739 time LogLoss).
+- Tiny ensemble (`sm197tth`, `sm204tio`): weight 0.70, 732-set go (-0.079% [-0.089, -0.069], 723 users):
+  `NEXT_TINY_LO_INSTANT_ENSEMBLE_WEIGHT`. Report section: `docs/rwkv-next-family-2026-12-03.MD`.
+- Pending: the Mac Python suites (`just test-py-target qt/tests/test_rwkv_model.py
+  qt/tests/test_rwkv_inference_process.py`); release build / tags / HF upload need the user's OK.
+
 ## Remaining steps
 
 1. **Ensemble read-out** (after `ENS DONE`; Sonnet medium is enough): read `work/ens/ens-result.json`. `valid` needs

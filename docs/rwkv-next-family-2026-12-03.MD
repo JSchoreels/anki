@@ -108,6 +108,31 @@ the final-test list: checked), grid 0.00..1.00 in steps of 0.01, minimum summed 
   queued after SM199 (`rc-next-family/work/ens/launch-ens-gpu.sh`, read-out `ens-result.json`). If it fails, remove
   the match arm (the pair then shows the Instant-Only model alone, as before this change).
 
+## Labels-only Instant-Only models (`sm204tio`, `sm205sio`; 2026-12-08)
+
+Since 2026-12-08 the next family's Small and Tiny Instant-Only models are the ones cooled down without the teacher
+(labels only; anki-rwkv decisions D-1206-01 and D-1206-02). `RWKV_NEXT_SMALL_INSTANT_MODEL` / `RWKV_NEXT_TINY_INSTANT_MODEL`
+point to the new keys; `sm197sio` and `sm189tio` stay bundled (no model folder was ever removed). New keys, not the old
+ones in place: a key names one checkpoint (weights sha256, replay key of saved state, build lists, fixtures).
+
+| Key | Model | Master sha256 | Instant LogLoss vs the key it replaces (732 set) |
+| --- | --- | --- | --- |
+| `sm205sio` | Small Instant-Only with session inputs cooled down without the teacher (SM205) | `27311904` | -0.067% vs `sm197sio` |
+| `sm204tio` | six-layer Tiny Instant-Only with session inputs cooled down without the teacher (SM204 arm I) | `2e2d8b16` | -0.048% vs `sm189tio` |
+
+Same layer plans, state sizes and formats as the keys they replace (Tiny T24, Small T24 with int6 factors).
+
+- Answer-time heads (SM200 recipe, run SM200LO): `sm204tio` 1.9039 held-out time LogLoss (722 users, -20.2% vs the
+  user median; `sm189tio` 1.9056), `sm205sio` 1.8739 (-21.4%; `sm197sio` 1.8770). Both pass the gate (grade outputs
+  unchanged bit for bit) and the recalibration go rules; "Good or Easy within 4 s" is reliable after the rolling
+  recalibration only, as for the keys they replace.
+- Tiny instant ensemble (`sm197tth` + `sm204tio`): refit with the SM160 protocol above, weight **0.70** (-0.091% on
+  the 100 training users); SM160's go check on the 732 set: -0.079% [-0.089, -0.069] instant LogLoss against
+  `sm204tio` alone on 723 users, oracle weight 0.70: go. `NEXT_TINY_LO_INSTANT_ENSEMBLE_WEIGHT` in
+  `rslib/src/rwkv/runtime.rs`; the old pair (`sm197tth`, `sm189tio`) keeps 0.72.
+- Tests: `next_family_tests` covers eight models (published vectors, feature builder, scorer rule at t24 / t24_q6,
+  answer-time fixtures `<key>-time-vectors.json.gz`, synthetic users 900001 / 900002 only).
+
 ## The Big curve's "ahead" residual (measured 2026-12-04; app behaviour NOT changed)
 
 The Big two-head models add a residual to the curve's logit: 128 "ahead" logits from the model, interpolated at the

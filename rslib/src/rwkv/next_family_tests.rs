@@ -126,14 +126,6 @@ const MODELS: [Model; 8] = [
     },
 ];
 
-/// INTERIM (instant-labels-only): keys whose answer-time head is not
-/// re-fitted yet (the SM200 recipe needs the GPU); empty before any push.
-const HEADS_PENDING: &[&str] = &["sm204tio", "sm205sio"];
-
-fn with_head() -> impl Iterator<Item = &'static Model> {
-    this_engine().filter(|model| !HEADS_PENDING.contains(&model.key))
-}
-
 fn this_engine() -> impl Iterator<Item = &'static Model> {
     MODELS.iter().filter(|model| model.big != SMALL_MODEL)
 }
@@ -500,6 +492,8 @@ fn answer_time_fixture(key: &str) -> Vec<AnswerTimeUser> {
         "sm197sio" => include_bytes!("testdata/sm197sio-time-vectors.json.gz"),
         "sm197tth" => include_bytes!("testdata/sm197tth-time-vectors.json.gz"),
         "sm189tio" => include_bytes!("testdata/sm189tio-time-vectors.json.gz"),
+        "sm204tio" => include_bytes!("testdata/sm204tio-time-vectors.json.gz"),
+        "sm205sio" => include_bytes!("testdata/sm205sio-time-vectors.json.gz"),
         _ => unreachable!(),
     };
     let mut data = Vec::new();
@@ -534,7 +528,7 @@ fn grade_softmax(logits: &[f32]) -> Vec<f64> {
 /// recalibration run for these models as for the 2026-11-28 heads).
 #[test]
 fn rwkv_next_family_answer_time_heads_load_beside_the_weights() {
-    for model in with_head() {
+    for model in this_engine() {
         let dir = package_dir(model);
         let formats: &[&str] = if model.big {
             &["f32"]
@@ -566,7 +560,7 @@ fn rwkv_next_family_answer_time_heads_load_beside_the_weights() {
 /// the Python reference's at every published query, same-day ones included.
 #[test]
 fn rwkv_next_family_answer_time_history_matches_published_features() {
-    for model in with_head() {
+    for model in this_engine() {
         let mut maximum = 0.0_f32;
         for user in answer_time_fixture(model.key) {
             let [cards, grades, durations, elapsed] = &user.time.revlog;
@@ -615,7 +609,7 @@ fn rwkv_next_family_answer_time_history_matches_published_features() {
 /// path's button probabilities bit for bit.
 #[test]
 fn rwkv_next_family_answer_time_head_matches_published_vectors() {
-    for model in with_head() {
+    for model in this_engine() {
         let vectors = fixture(model.key, "vectors");
         let times = answer_time_fixture(model.key);
         for format in ["f32", "int8"] {
