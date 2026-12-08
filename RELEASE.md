@@ -40,12 +40,14 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 
 #### Fixes
 
-- Desktop downloads are smaller, by about 73 MB on macOS: they no longer hold two copies of the RWKV models.
+- Desktop downloads are smaller, by about 93 MB on macOS: they no longer hold two copies of the RWKV models, or model files the app never reads.
 
 <details>
 <summary><strong>Technical details</strong></summary>
 
-- The `aqt` wheel shipped the models in `aqt/rwkv_inference/`, which the app loads, and again in an unread `_aqt/rwkv_inference/` copy. The installed app is about 77 MB smaller, and the weights' licence notice now sits in each model folder the app loads from.
+- The `aqt` wheel shipped the models in `aqt/rwkv_inference/`, which the app loads, and again in an unread `_aqt/rwkv_inference/` copy. The copy is gone, and the weights' licence notice now sits in each model folder the app loads from.
+- The wheel also leaves out the files that only tests and tools read: the int8 variants, the PyTorch checkpoint and code, and the JSON descriptions. They stay in the source tree.
+- On macOS (Apple silicon) the DMG goes from 386.5 to 293.8 MB and the installed app from 849 to 750 MB. All 25 bundled models and 6 size pairs load in the built app.
 - Installer builds start from an empty `app_packages`, so rebuilding in an existing `out/` folder no longer keeps files that the new build dropped.
 
 </details>

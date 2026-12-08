@@ -72,7 +72,10 @@ code's license: see [WEIGHTS-NOTICE.md](../qt/aqt/rwkv_inference/WEIGHTS-NOTICE.
 (the training data's research terms, open upstream question
 srs-benchmark#353). The wheel ships the weights from `aqt/rwkv_inference/` only,
 and `qt/hatch_build.py` puts a copy of the notice into every model folder there,
-so a copy sits beside every shipped weights file.
+so a copy sits beside every shipped weights file. Only what the app loads is
+shipped: the int8 variants, the PyTorch checkpoint and code, and the JSON
+descriptions stay in the source tree (the `exclude` list in
+`qt/pyproject.toml`).
 
 Deck Options → RWKV → **Advanced** offers three model sizes for the entire
 local profile (since 2026-11-11, replacing the **Use Smaller Model** switch):

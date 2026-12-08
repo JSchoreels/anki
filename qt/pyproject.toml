@@ -87,7 +87,19 @@ ankiw = "aqt:run"
 
 [tool.hatch.build.targets.wheel]
 packages = ["aqt"]
-exclude = ["aqt/data", "**/*.ui"]
+# The app runs the float32 RWKV weights through Rust. The other files listed
+# here are for tests and tools, which read them from the source tree. Files in
+# aqt/rwkv_inference/ that match none of these patterns are shipped.
+exclude = [
+  "aqt/data",
+  "**/*.ui",
+  "aqt/rwkv_inference/**/*.int8.bin",
+  "aqt/rwkv_inference/**/*time_head.json",
+  "aqt/rwkv_inference/**/architecture.json",
+  "aqt/rwkv_inference/**/manifest.json",
+  "aqt/rwkv_inference/*.pth",
+  "aqt/rwkv_inference/*.py",
+]
 
 [tool.hatch.version]
 source = "code"
