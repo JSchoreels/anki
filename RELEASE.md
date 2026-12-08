@@ -51,7 +51,7 @@ Changes since the last published release, [build 123](https://github.com/JSchore
 - Card Info's RWKV answer-time rows use history features cached in Rust and updated incrementally after an answer, undo or redo: about 9 ms instead of a 280 ms replay of 228,000 reviews while holding the collection. Card Info also no longer reloads the answered card just before the next one.
 - RWKV writes a compact JSON trace of each review cycle (state update, queue refresh steps, Card Info, undo and redo, main-thread stalls) to `logs/rwkv-trace.jsonl`, kept 14 days. A background queue refresh now waits up to 0.25 s for Card Info instead of discarding its scores, which happened on 16% of answers in a measured session.
 - At startup, RWKV validates its saved state against the review history about twice as fast (241 → 134 ms on 228,000 reviews, release build), with an identical history hash. Only cards with new reviews are re-read when checking appended reviews after sync.
-- Installers now include six release-candidate RWKV models (about 30 MB uncompressed). They are used only when `ANKI_RWKV_NEXT_FAMILY=1` is set; the default models are unchanged.
+- Downloads are about 30 to 55 MB larger than build 123 because they include six release-candidate RWKV models. These are used only when `ANKI_RWKV_NEXT_FAMILY=1` is set; the default models are unchanged.
 - Updated `serde_json` to 1.0.157, which fixes [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649) (unvalidated JSON) and [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650) (stack overflow on crafted JSON).
 
 </details>
