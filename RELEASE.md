@@ -36,6 +36,20 @@ repeated here unless they materially affect a fork feature.
 
 Changes since the last published release, [build 124](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.124).
 
+### User facing changes
+
+#### Fixes
+
+- Desktop downloads are smaller, by about 73 MB on macOS: they no longer hold two copies of the RWKV models.
+
+<details>
+<summary><strong>Technical details</strong></summary>
+
+- The `aqt` wheel shipped the models in `aqt/rwkv_inference/`, which the app loads, and again in an unread `_aqt/rwkv_inference/` copy. The installed app is about 77 MB smaller, and the weights' licence notice now sits in each model folder the app loads from.
+- Installer builds start from an empty `app_packages`, so rebuilding in an existing `out/` folder no longer keeps files that the new build dropped.
+
+</details>
+
 ## 26.11b1+fsrs7.build.124 — 2026-12-08
 
 Changes since the last published release, [build 123](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.123).
