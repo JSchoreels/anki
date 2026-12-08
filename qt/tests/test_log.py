@@ -163,7 +163,7 @@ def test_execution_log_rotates_a_file_from_a_previous_day(tmp_path: Path) -> Non
         backups = list(tmp_path.glob("execution.log.*"))
         assert len(backups) == 1
         assert backups[0].read_text() == "yesterday\n"
-        assert path.read_text() == os.linesep.join(("today", ""))
+        assert path.read_text() == "today\n"
         assert log.paths() == [backups[0], path]
     finally:
         log.close()

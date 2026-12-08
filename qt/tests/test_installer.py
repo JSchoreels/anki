@@ -697,6 +697,22 @@ def test_briefcase_calls_receive_environ(
     assert check_call.call_args.kwargs["env"] is env
 
 
+def test_build_discards_previously_installed_packages(
+    mocker, out_dir: Path, cmd_args: argparse.Namespace
+) -> None:
+    mocker.patch("tools.build_installer.get_briefcase_environ")
+    mocker.patch("tools.build_installer.prune_webengine_locales")
+    mocker.patch("tools.build_installer.compile_sources")
+    mocker.patch("tools.build_installer.subprocess.check_call")
+    leftover = get_briefcase_sources_path(out_dir) / "app_packages" / "leftover.bin"
+    leftover.parent.mkdir(parents=True)
+    leftover.touch()
+
+    build(cmd_args)
+
+    assert not leftover.exists()
+
+
 def test_linux_zip_format_supports_uv() -> None:
     from briefcase_plugins.platforms.linux.zip import LinuxZipMixin
 

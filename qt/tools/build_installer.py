@@ -363,6 +363,13 @@ def build(args: argparse.Namespace) -> None:
     (output_dir / "CHANGELOG").write_text(
         "Please see https://apps.ankiweb.net/", encoding="utf-8"
     )
+    # briefcase installs on top of an existing app_packages, and cleanup_paths
+    # drops the RECORD files uv needs to remove what a newer wheel no longer
+    # ships, so start from an empty folder.
+    shutil.rmtree(
+        get_briefcase_sources_path(output_dir, portable=args.portable) / "app_packages",
+        ignore_errors=True,
+    )
     subprocess.check_call(
         [
             sys.executable,

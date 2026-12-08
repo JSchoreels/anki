@@ -2,6 +2,7 @@
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
 import os
+import shutil
 import sys
 from pathlib import Path
 from typing import Any, Dict
@@ -32,6 +33,9 @@ class CustomBuildHook(BuildHookInterface):
 
         assert generated_root.exists(), "you should build with --wheel"
         self._add_aqt_files(force_include, generated_root)
+        self._add_rwkv_weights_notices(
+            force_include, project_root / "out" / "qt" / "rwkv_notices"
+        )
 
     def _set_anki_dependency(self, version: str, build_data: Dict[str, Any]) -> None:
         # Get current dependencies and replace 'anki' with exact version
@@ -61,9 +65,32 @@ class CustomBuildHook(BuildHookInterface):
         for path in aqt_root.rglob("*"):
             if path.is_file() and not self._should_exclude(path):
                 relative_path = path.relative_to(aqt_root)
+                # Models ship from aqt/rwkv_inference/ only; ninja never removes
+                # the outputs of a deleted rule, so an out/ folder built before
+                # can still hold the old second copy.
+                if relative_path.parts[0] == "rwkv_inference":
+                    continue
                 # Place files under _aqt/ in the distribution
                 dist_path = "_aqt" / relative_path
                 force_include[str(path)] = str(dist_path)
+
+    def _add_rwkv_weights_notices(
+        self, force_include: Dict[str, str], staging: Path
+    ) -> None:
+        """Put the licence notice beside every shipped RWKV weights file.
+
+        The weights are not under the code's license. The source tree holds one
+        notice at the top of aqt/rwkv_inference/; each model folder gets a copy
+        in the distribution. force_include maps each source to one target, hence
+        the staged copies.
+        """
+        inference = Path(self.root) / "aqt" / "rwkv_inference"
+        notice = inference / "WEIGHTS-NOTICE.md"
+        for folder in sorted({weights.parent for weights in inference.glob("*/*.bin")}):
+            copy = staging / folder.name / notice.name
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(notice, copy)
+            force_include[str(copy)] = f"aqt/rwkv_inference/{folder.name}/{notice.name}"
 
     def _should_exclude(self, path: Path) -> bool:
         """Check if a file should be excluded from the wheel."""

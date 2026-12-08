@@ -7,6 +7,7 @@ import contextvars
 import json
 import logging
 import stat
+import sys
 import threading
 from collections.abc import Iterator
 from concurrent.futures import Future
@@ -63,7 +64,9 @@ def test_event_writes_documented_fields_as_one_json_line(trace_file: Path) -> No
 def test_trace_file_is_private_and_not_propagated(trace_file: Path) -> None:
     rwkv_trace.event("x")
 
-    assert stat.S_IMODE(trace_file.stat().st_mode) == 0o600
+    # Windows has no POSIX permission bits.
+    if sys.platform != "win32":
+        assert stat.S_IMODE(trace_file.stat().st_mode) == 0o600
     assert logging.getLogger("aqt.rwkv_trace").propagate is False
 
 
