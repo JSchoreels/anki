@@ -228,6 +228,13 @@ _FSRS_REVIEW_RETRIEVABILITY_CACHE_TABLE = "search_stats_fsrs_review_retrievabili
 _RWKV_REVIEW_RETRIEVABILITY_CACHE_TABLE = "search_stats_rwkv_review_retrievability"
 _RWKV_REVIEW_UNDO_LIMIT = 30
 _RWKV_STATS_WARMUP_WAIT_TIMEOUT_SECS = 120.0
+# Stats scoring and publication wait this long for a busy backend before
+# answering PENDING, so a short queue/answer claim does not cost a 2 s retry.
+_RWKV_STATS_BACKEND_WAIT_SECS = 0.5
+# One stats open scores the same search more than once (core graphs, add-ons);
+# READY results stay reusable this long while every key generation is unchanged.
+_RWKV_STATS_RESULT_MEMO_TTL_SECS = 30.0
+_RWKV_STATS_RESULT_MEMO_LIMIT = 2
 _RWKV_STATS_WARMUP_WAIT_INTERVAL_SECS = 0.05
 _RWKV_INSTANT_R_SEARCH_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_])prop:rwkv:r(?=[<>=!])",
@@ -417,6 +424,12 @@ _rwkv_stats_prepare_in_flight: dict[
     RwkvStatsPrepareKey,
     Future[RwkvStatsPreparationStatus],
 ] = {}
+# Leaf lock: nothing else is acquired while it is held.
+_rwkv_stats_result_memo_lock = threading.Lock()
+_rwkv_stats_result_memo: OrderedDict[
+    RwkvStatsResultMemoKey,
+    tuple[RwkvStatsSearchScoreResult, float],
+] = OrderedDict()
 _rwkv_score_prewarm_lock = threading.Lock()
 _rwkv_score_prewarm_in_flight: set[RwkvScorePrewarmKey] = set()
 _rwkv_startup_prompt_shown = False
@@ -1275,6 +1288,8 @@ RwkvStatsPrepareKey = tuple[
     bool,
     bool,
 ]
+# (prepare key, publish key, collection mod)
+RwkvStatsResultMemoKey = tuple[RwkvStatsPrepareKey, str, int]
 RwkvScorePrewarmKey = tuple[int, int, int, int, tuple[int, ...]]
 RwkvFirstReviewElapsedStateCacheKey = tuple[tuple[object, bool], ...]
 RwkvReviewQueueCollectionKey = tuple[int, int]
@@ -3851,6 +3866,7 @@ def set_reviewer_backend(
         _reviewer_backend = backend
         _reviewer_backend_assignment_generation += 1
     _rwkv_score_prewarm_in_flight.clear()
+    _clear_rwkv_stats_result_memo()
     return previous
 
 
@@ -7156,7 +7172,7 @@ def prepare_browser_retrievability_scores(
     return prepare_stats_retrievability_scores(reviewer, search)
 
 
-def prepare_stats_retrievability_scores(  # noqa: PLR0911
+def prepare_stats_retrievability_scores(
     reviewer: object,
     search: str,
     *,
@@ -7172,6 +7188,68 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
 
     Scores are published under `snapshot_key`, or under `search` by default.
     """
+
+    status, _result = _prepare_stats_retrievability_score_result(
+        reviewer,
+        search,
+        warm_up_if_needed=warm_up_if_needed,
+        allow_full_replay=allow_full_replay,
+        wait_for_warmup=wait_for_warmup,
+        prepare_instant_due=prepare_instant_due,
+        prepare_curve_due=prepare_curve_due,
+        prepare_curve_retrievability=prepare_curve_retrievability,
+        snapshot_key=snapshot_key,
+    )
+    return status
+
+
+def stats_retrievability_score_result(
+    reviewer: object,
+    search: str,
+    *,
+    warm_up_if_needed: bool = False,
+    allow_full_replay: bool = True,
+    wait_for_warmup: bool = True,
+    prepare_instant_due: bool = False,
+    prepare_curve_due: bool = False,
+    prepare_curve_retrievability: bool = False,
+    snapshot_key: str | None = None,
+) -> tuple[RwkvStatsPreparationStatus, RwkvStatsSearchScoreResult | None]:
+    """Prepare and publish scores like `prepare_stats_retrievability_scores`,
+    and also return them, so callers must not score the search again.
+
+    The result is None unless the status is READY and the scores came from
+    search scoring; the card-id fallback path publishes scores but returns
+    None. A result reused from a recent identical preparation carries the
+    input counters but not the per-card inputs. Treat it as read-only: it may
+    be shared with other callers.
+    """
+
+    return _prepare_stats_retrievability_score_result(
+        reviewer,
+        search,
+        warm_up_if_needed=warm_up_if_needed,
+        allow_full_replay=allow_full_replay,
+        wait_for_warmup=wait_for_warmup,
+        prepare_instant_due=prepare_instant_due,
+        prepare_curve_due=prepare_curve_due,
+        prepare_curve_retrievability=prepare_curve_retrievability,
+        snapshot_key=snapshot_key,
+    )
+
+
+def _prepare_stats_retrievability_score_result(  # noqa: PLR0911
+    reviewer: object,
+    search: str,
+    *,
+    warm_up_if_needed: bool,
+    allow_full_replay: bool,
+    wait_for_warmup: bool,
+    prepare_instant_due: bool,
+    prepare_curve_due: bool,
+    prepare_curve_retrievability: bool,
+    snapshot_key: str | None,
+) -> tuple[RwkvStatsPreparationStatus, RwkvStatsSearchScoreResult | None]:
 
     prepare_instant_due = (
         prepare_instant_due
@@ -7195,7 +7273,7 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
         )
     if _reviewer_backend is None:
         _set_rwkv_stats_graph_scores(reviewer, publish_key, [])
-        return RwkvStatsPreparationStatus.UNAVAILABLE
+        return RwkvStatsPreparationStatus.UNAVAILABLE, None
 
     start = time.monotonic()
     prepare_key: RwkvStatsPrepareKey | None = None
@@ -7204,8 +7282,12 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
     state_token: _ReviewerBackendPredictionStateToken | None = None
     owns_prepare = False
     prepare_status = RwkvStatsPreparationStatus.FAILED
+    memo_key: RwkvStatsResultMemoKey | None = None
     prediction_access = ExitStack()
     phase = "warmup"
+    # Filtered-deck builds hold the execution lock already (re-entrant); other
+    # stats callers wait briefly for it instead of failing fast.
+    backend_wait_secs = None if warm_up_if_needed else _RWKV_STATS_BACKEND_WAIT_SECS
 
     def stopped(
         reason: str,
@@ -7288,15 +7370,15 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
                 and not allow_full_replay
                 and not _reviewer_backend_warmup_pending(reviewer)
             ):
-                return stopped("state_cold", RwkvStatsPreparationStatus.COLD)
+                return stopped("state_cold", RwkvStatsPreparationStatus.COLD), None
             if warm_up_if_needed and _reviewer_backend is not None:
-                return stopped("warmup_not_ready")
+                return stopped("warmup_not_ready"), None
             return stopped(
                 "warmup_not_ready",
                 RwkvStatsPreparationStatus.PENDING
                 if _reviewer_backend_warmup_pending(reviewer)
                 else RwkvStatsPreparationStatus.UNAVAILABLE,
-            )
+            ), None
         phase = "state_capture"
         state_token = _capture_reviewer_backend_prediction_state_token(reviewer)
         if state_token is None:
@@ -7305,7 +7387,7 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
                 "backend state unavailable search=%r",
                 search,
             )
-            return stopped("state_unavailable")
+            return stopped("state_unavailable"), None
         prepare_key = _rwkv_stats_prepare_key(
             reviewer,
             search if snapshot_key is None else f"{snapshot_key}\n{search}",
@@ -7316,28 +7398,35 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
             wait_for_backend=warm_up_if_needed,
         )
         prepare_generation = state_token.state_generation
+        memo_key = (
+            _rwkv_stats_result_memo_key(reviewer, prepare_key, publish_key)
+            if prepare_key is not None
+            else None
+        )
+        phase = "recent_publication"
+        recent_result = _republish_recent_rwkv_stats_result(
+            reviewer,
+            memo_key,
+            publish_key,
+            search=search,
+            state_token=state_token,
+            instant_due=prepare_instant_due,
+            wait_timeout_seconds=backend_wait_secs,
+        )
+        if recent_result is not None:
+            return RwkvStatsPreparationStatus.READY, recent_result
         if prepare_key is not None:
             prepare_future, owns_prepare = _begin_rwkv_stats_prepare(prepare_key)
             if not owns_prepare:
                 phase = "shared_preparation"
-                wait_start = time.monotonic()
-                logger.debug(
-                    "RWKV stats preparation waiting for in-flight result: search=%r",
-                    search,
+                shared = _await_in_flight_rwkv_stats_prepare(
+                    prepare_future,
+                    memo_key,
+                    search=search,
                 )
-                prepare_status = prepare_future.result()
-                logger.debug(
-                    "RWKV stats preparation reused in-flight result: search=%r "
-                    "status=%s elapsed_ms=%.1f",
-                    search,
-                    prepare_status.value,
-                    (time.monotonic() - wait_start) * 1000,
-                )
-                return (
-                    prepare_status
-                    if _reviewer_backend_prediction_state_token_is_current(state_token)
-                    else stopped("state_changed")
-                )
+                if not _reviewer_backend_prediction_state_token_is_current(state_token):
+                    return stopped("state_changed"), None
+                return shared
         if warm_up_if_needed:
             phase = "backend_access"
             # Claim access after coalescing: an existing owner may need this
@@ -7363,6 +7452,7 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
             prepare_instant_due=prepare_instant_due,
             prepare_curve_due=prepare_curve_due,
             prepare_curve_retrievability=prepare_curve_retrievability,
+            backend_wait_timeout_seconds=backend_wait_secs,
         )
         search_score_elapsed_ms = (time.monotonic() - search_score_start) * 1000
         if search_score_result is not None:
@@ -7386,6 +7476,7 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
                 curve_retrievabilities_by_card_id=dict(
                     search_score_result.curve_scores
                 ),
+                wait_timeout_seconds=backend_wait_secs,
             ):
                 if _reviewer_backend_prediction_state_token_is_current(state_token):
                     prepare_status = RwkvStatsPreparationStatus.PENDING
@@ -7393,12 +7484,12 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
                         "deferred RWKV stats scores while backend was busy: search=%r",
                         search,
                     )
-                    return stopped("backend_busy", prepare_status)
+                    return stopped("backend_busy", prepare_status), None
                 logger.debug(
                     "discarded RWKV stats scores after state change: search=%r",
                     search,
                 )
-                return stopped("state_changed")
+                return stopped("state_changed"), None
             set_elapsed_ms = (time.monotonic() - set_start) * 1000
             logger.debug(
                 "prepared RWKV stats retrievability scores from backend search: "
@@ -7412,14 +7503,17 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
                 set_elapsed_ms,
                 (time.monotonic() - start) * 1000,
             )
+            if memo_key is not None:
+                # Before the finally block resolves the in-flight future.
+                _remember_rwkv_stats_result(memo_key, search_score_result)
             prepare_status = RwkvStatsPreparationStatus.READY
-            return prepare_status
+            return prepare_status, search_score_result
         if not _reviewer_backend_prediction_state_token_is_current(state_token):
             logger.debug(
                 "discarded RWKV stats search fallback after state change: search=%r",
                 search,
             )
-            return stopped("state_changed")
+            return stopped("state_changed"), None
         phase = "candidate_search"
         card_ids_start = time.monotonic()
         card_ids = _stats_graph_card_ids(reviewer, search)
@@ -7447,6 +7541,7 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
             scores,
             state_token=state_token,
             instant_due=prepare_instant_due,
+            wait_timeout_seconds=backend_wait_secs,
         ):
             if _reviewer_backend_prediction_state_token_is_current(state_token):
                 prepare_status = RwkvStatsPreparationStatus.PENDING
@@ -7454,12 +7549,12 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
                     "deferred RWKV stats scores while backend was busy: search=%r",
                     search,
                 )
-                return stopped("backend_busy", prepare_status)
+                return stopped("backend_busy", prepare_status), None
             logger.debug(
                 "discarded RWKV stats scores after state change: search=%r",
                 search,
             )
-            return stopped("state_changed")
+            return stopped("state_changed"), None
         set_elapsed_ms = (time.monotonic() - set_start) * 1000
         logger.debug(
             "prepared RWKV stats retrievability scores: search=%r candidates=%s scored=%s "
@@ -7475,14 +7570,14 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
             (time.monotonic() - start) * 1000,
         )
         prepare_status = RwkvStatsPreparationStatus.READY
-        return prepare_status
+        return prepare_status, None
     except _ReviewerBackendPredictionBusy:
         prepare_status = RwkvStatsPreparationStatus.PENDING
         logger.debug("RWKV stats retrievability scoring deferred: backend busy")
-        return stopped("backend_busy", prepare_status)
+        return stopped("backend_busy", prepare_status), None
     except _ReviewerBackendPredictionAborted:
         logger.debug("RWKV stats retrievability scoring aborted: backend stale")
-        return stopped("state_changed")
+        return stopped("state_changed"), None
     except Exception:
         logger.exception(
             "RWKV stats retrievability scoring failed: phase=%s search=%r",
@@ -7499,7 +7594,7 @@ def prepare_stats_retrievability_scores(  # noqa: PLR0911
                 [],
                 state_token=state_token,
             )
-        return stopped("exception")
+        return stopped("exception"), None
     finally:
         try:
             prediction_access.close()
@@ -7941,6 +8036,136 @@ def _finish_rwkv_stats_prepare(
     with _rwkv_stats_prepare_lock:
         if _rwkv_stats_prepare_in_flight.get(key) is future:
             del _rwkv_stats_prepare_in_flight[key]
+
+
+def _rwkv_stats_result_memo_key(
+    reviewer: object,
+    prepare_key: RwkvStatsPrepareKey,
+    publish_key: str,
+) -> RwkvStatsResultMemoKey | None:
+    collection_mod = _rwkv_collection_modified(reviewer)
+    if collection_mod is None:
+        return None
+    return (prepare_key, publish_key, collection_mod)
+
+
+def _purge_expired_rwkv_stats_results_locked(now: float) -> None:
+    expired = [
+        key
+        for key, (_result, stored_at) in _rwkv_stats_result_memo.items()
+        if now - stored_at >= _RWKV_STATS_RESULT_MEMO_TTL_SECS
+    ]
+    for key in expired:
+        del _rwkv_stats_result_memo[key]
+
+
+def _remember_rwkv_stats_result(
+    key: RwkvStatsResultMemoKey,
+    result: RwkvStatsSearchScoreResult,
+) -> None:
+    # Keep the counters only: the per-card inputs are large and no reader of
+    # a reused result needs them.
+    slim_result = replace(
+        result,
+        input_build=replace(
+            result.input_build,
+            inputs_by_batch_size={},
+            elapsed_since_secs_by_card_id={},
+        ),
+    )
+    now = time.monotonic()
+    with _rwkv_stats_result_memo_lock:
+        _purge_expired_rwkv_stats_results_locked(now)
+        _rwkv_stats_result_memo[key] = (slim_result, now)
+        _rwkv_stats_result_memo.move_to_end(key)
+        while len(_rwkv_stats_result_memo) > _RWKV_STATS_RESULT_MEMO_LIMIT:
+            _rwkv_stats_result_memo.popitem(last=False)
+
+
+def _recent_rwkv_stats_result(
+    key: RwkvStatsResultMemoKey,
+) -> tuple[RwkvStatsSearchScoreResult, float] | None:
+    """Return a remembered READY result and its age in seconds."""
+
+    now = time.monotonic()
+    with _rwkv_stats_result_memo_lock:
+        _purge_expired_rwkv_stats_results_locked(now)
+        entry = _rwkv_stats_result_memo.get(key)
+        if entry is None:
+            return None
+        _rwkv_stats_result_memo.move_to_end(key)
+    result, stored_at = entry
+    return result, now - stored_at
+
+
+def _await_in_flight_rwkv_stats_prepare(
+    future: Future[RwkvStatsPreparationStatus],
+    memo_key: RwkvStatsResultMemoKey | None,
+    *,
+    search: str,
+) -> tuple[RwkvStatsPreparationStatus, RwkvStatsSearchScoreResult | None]:
+    wait_start = time.monotonic()
+    logger.debug(
+        "RWKV stats preparation waiting for in-flight result: search=%r",
+        search,
+    )
+    status = future.result()
+    logger.debug(
+        "RWKV stats preparation reused in-flight result: search=%r "
+        "status=%s elapsed_ms=%.1f",
+        search,
+        status.value,
+        (time.monotonic() - wait_start) * 1000,
+    )
+    if status != RwkvStatsPreparationStatus.READY or memo_key is None:
+        return status, None
+    # The owner remembers a READY result before it resolves the future.
+    recent = _recent_rwkv_stats_result(memo_key)
+    return status, recent[0] if recent is not None else None
+
+
+def _republish_recent_rwkv_stats_result(
+    reviewer: object,
+    memo_key: RwkvStatsResultMemoKey | None,
+    publish_key: str,
+    *,
+    search: str,
+    state_token: _ReviewerBackendPredictionStateToken,
+    instant_due: bool,
+    wait_timeout_seconds: float | None,
+) -> RwkvStatsSearchScoreResult | None:
+    """Publish a remembered READY result again and return it, or None."""
+
+    recent = _recent_rwkv_stats_result(memo_key) if memo_key is not None else None
+    if recent is None:
+        return None
+    result, age_secs = recent
+    # Re-publish: the Rust store keeps only a few searches, and the graphs
+    # request reads the entry for this publish key.
+    if not _set_rwkv_stats_graph_scores_if_current(
+        reviewer,
+        publish_key,
+        result.scores,
+        state_token=state_token,
+        instant_due=instant_due,
+        target_retentions_by_card_id=result.target_retentions_by_card_id,
+        intervening_reviews_by_card_id=result.intervening_reviews_by_card_id,
+        curve_due_card_ids=result.curve_due_card_ids,
+        curve_retrievabilities_by_card_id=dict(result.curve_scores),
+        wait_timeout_seconds=wait_timeout_seconds,
+    ):
+        return None
+    logger.debug(
+        "RWKV stats preparation reused recent result: search=%r age_ms=%.1f",
+        search,
+        age_secs * 1000,
+    )
+    return result
+
+
+def _clear_rwkv_stats_result_memo() -> None:
+    with _rwkv_stats_result_memo_lock:
+        _rwkv_stats_result_memo.clear()
 
 
 def _rwkv_stats_prepare_generation_is_current(
@@ -24470,6 +24695,7 @@ def _clear_rwkv_review_queue_score_cache() -> None:
     _rwkv_review_queue_target_maps.clear()
     _rwkv_review_queue_score_generations.clear()
     _rwkv_review_queue_score_config_keys.clear()
+    _clear_rwkv_stats_result_memo()
 
 
 def _ensure_rwkv_review_collection_scope(
@@ -24703,6 +24929,7 @@ def dynamic_desired_retention_did_change(mw: object) -> None:
 def collection_content_did_change(mw: object, initiator: object | None) -> None:
     """Refresh content-dependent inputs without discarding unchanged RWKV state."""
 
+    _clear_rwkv_stats_result_memo()
     reviewer = SimpleNamespace(mw=mw)
     reconciled_change = _take_reconciled_collection_change(reviewer)
     if reconciled_change is not None:
@@ -24893,6 +25120,7 @@ where r.cid in {ids2str(card_ids)}
 def fsrs_preset_resolution_did_change(mw: object) -> None:
     """Discard resident state and preset assignments after collection changes."""
 
+    _clear_rwkv_stats_result_memo()
     reviewer = SimpleNamespace(mw=mw)
     reconciled_change = _take_reconciled_collection_change(reviewer)
     if reconciled_change is not None:
@@ -25009,6 +25237,8 @@ def study_queues_did_change(
 
     global _rwkv_study_queue_generation
 
+    # Undo does not bump the collection modification time used by its key.
+    _clear_rwkv_stats_result_memo()
     reviewer = getattr(mw, "reviewer", None)
     if reviewer is not None:
         setattr(reviewer, _RWKV_REVIEW_QUEUE_SCORES_PRUNED_ATTR, False)
@@ -26393,6 +26623,7 @@ def _rwkv_stats_graph_scores_for_search(
     prepare_instant_due: bool = False,
     prepare_curve_due: bool = False,
     prepare_curve_retrievability: bool = False,
+    backend_wait_timeout_seconds: float | None = None,
 ) -> RwkvStatsSearchScoreResult | None:
     start = time.monotonic()
     if not _reviewer_backend_accepts_review_inputs(
@@ -26432,6 +26663,7 @@ def _rwkv_stats_graph_scores_for_search(
                     batch,
                     batch_size=_RWKV_REVIEW_RESCHEDULE_BATCH_SIZE,
                     state_token=state_token,
+                    wait_timeout_seconds=backend_wait_timeout_seconds,
                 )
                 if predictions is None:
                     return None
@@ -26484,6 +26716,7 @@ def _rwkv_stats_graph_scores_for_search(
             inputs_by_card_id,
             batch_size=batch_size,
             state_token=state_token,
+            wait_timeout_seconds=backend_wait_timeout_seconds,
         )
         if input_scores is None:
             return None
@@ -27251,10 +27484,12 @@ def _rwkv_review_scores_for_inputs(
     batch_size: int,
     state_token: _ReviewerBackendPredictionStateToken | None = None,
     wait_for_access: bool = False,
+    wait_timeout_seconds: float | None = None,
 ) -> list[tuple[int, float]] | None:
     with _try_reviewer_backend_prediction_access(
         expected_state_token=state_token,
         wait_for_access=wait_for_access,
+        wait_timeout_seconds=wait_timeout_seconds,
     ) as backend:
         if backend is None:
             logger.debug("RWKV input scoring skipped: backend busy")
@@ -27468,9 +27703,11 @@ def _rwkv_review_predictions_for_inputs(
     *,
     batch_size: int,
     state_token: _ReviewerBackendPredictionStateToken | None = None,
+    wait_timeout_seconds: float | None = None,
 ) -> list[RwkvReviewPrediction | None] | None:
     with _try_reviewer_backend_prediction_access(
         expected_state_token=state_token,
+        wait_timeout_seconds=wait_timeout_seconds,
     ) as backend:
         if backend is None:
             logger.debug("RWKV input prediction skipped: backend busy")
@@ -30330,8 +30567,13 @@ def _set_rwkv_stats_graph_scores_if_current(
     curve_due_card_ids: AbstractSet[int] = frozenset(),
     curve_retrievabilities_by_card_id: Mapping[int, float] | None = None,
     instant_due: bool = False,
+    wait_timeout_seconds: float | None = None,
 ) -> bool:
-    """Publish stats only while the complete prediction state is unchanged."""
+    """Publish stats only while the complete prediction state is unchanged.
+
+    `wait_timeout_seconds` bounds the wait for a busy backend; by default a
+    busy backend fails the publication at once.
+    """
 
     if (
         getattr(reviewer, "mw", None) is not state_token.collection_owner
@@ -30340,6 +30582,7 @@ def _set_rwkv_stats_graph_scores_if_current(
         return False
     with _try_reviewer_backend_prediction_access(
         expected_state_token=state_token,
+        wait_timeout_seconds=wait_timeout_seconds,
     ) as backend:
         if backend is None:
             return False
