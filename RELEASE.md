@@ -34,6 +34,10 @@ repeated here unless they materially affect a fork feature.
 
 ## Unreleased
 
+Changes since the last published release, [build 124](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.124).
+
+## 26.11b1+fsrs7.build.124 — 2026-12-08
+
 Changes since the last published release, [build 123](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.123).
 
 ### User facing changes
