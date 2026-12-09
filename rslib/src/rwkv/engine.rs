@@ -5070,6 +5070,10 @@ struct ReviewCurve {
     /// `s_space` per weight for the non-power (basis) form, derived from the
     /// weight index by `new`.
     basis_scales: Option<Vec<f32>>,
+    /// Big ahead-residual curves only: the monotone rule's per-cell values
+    /// (`AppCurveFloor`), computed on the first query above 1 day. Derived
+    /// data like `basis_scales`: not part of the state-cache format.
+    app_floor: std::sync::OnceLock<AppCurveFloor>,
 }
 
 impl ReviewCurve {
@@ -5107,7 +5111,20 @@ impl ReviewCurve {
             power,
             power_terms,
             basis_scales,
+            app_floor: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The Big two-head models (architecture.json `"ahead_residual": true`,
+    /// the softmax mixture): 128 ahead logits next to the mixture weights.
+    /// The power mixture (Small, Tiny) has no residual.
+    fn has_ahead_residual(&self) -> bool {
+        self.power.is_none() && self.ahead_logits.len() == AHEAD_POINTS
+    }
+
+    fn app_floor(&self) -> &AppCurveFloor {
+        self.app_floor
+            .get_or_init(|| AppCurveFloor::new(&self.weights, &self.ahead_logits))
     }
 
     #[cfg(test)]
@@ -6971,6 +6988,26 @@ fn predict_curve(curve: &ReviewCurve, elapsed_seconds: f32) -> f32 {
         let raw = 1e-5 + (1.0 - 2e-5) * raw;
         return sigmoid((raw / (1.0 - raw)).ln() + 1e-5);
     }
+    let raw = basis_mixture(curve, elapsed_seconds);
+    if !curve.has_ahead_residual() {
+        return raw;
+    }
+    // Big: the residual curve the training code scores, and above 1 day the
+    // monotone rule (user decision 2026-12-09; anki-rwkv
+    // `release/package/big/reference/app_curve.py` is the definition and
+    // made the test vectors).
+    let base_logit = (raw / (1.0 - raw)).ln();
+    let residual = ahead_residual_logit(&curve.ahead_logits, elapsed_seconds);
+    if elapsed_seconds <= APP_CURVE_FROM_SECONDS {
+        return sigmoid(base_logit + residual);
+    }
+    sigmoid(curve.app_floor().logit(elapsed_seconds, base_logit, residual))
+}
+
+/// The softmax mixture of 128 exponential curves (`forgetting_curve` of the
+/// training code): `1e-5 + (1 - 2e-5) * sum w_j 0.9^(t / s_j)`. Before
+/// 2026-12-09 this alone was the Big app curve.
+fn basis_mixture(curve: &ReviewCurve, elapsed_seconds: f32) -> f32 {
     let scales = curve
         .basis_scales
         .as_ref()
@@ -6980,6 +7017,156 @@ fn predict_curve(curve: &ReviewCurve, elapsed_seconds: f32) -> f32 {
         raw_probability += weight * 0.9_f32.powf(elapsed_seconds / *s_space);
     }
     1e-5 + (1.0 - 2e-5) * raw_probability
+}
+
+/// The Big residual's knots (architecture.json `num_points`).
+const AHEAD_POINTS: usize = 128;
+/// The monotone rule applies above 1 day.
+const APP_CURVE_FROM_SECONDS: f32 = 86_400.0;
+
+/// The knots and the grid of the Big app curve's monotone rule, shared by all
+/// curves.
+struct AppCurveGrid {
+    /// `0.5 + (exp(18.5 k / 127) - 1) e^2.5` seconds, `k = 0..127`: the
+    /// training code's `interp` points (`point_min`, `point_spread`, `max_e`).
+    knots: [f32; AHEAD_POINTS],
+    /// Index of the first knot above 1 day (61, about 1.02 days).
+    first_knot: usize,
+    /// The rule's grid: 1 day, then `knots[first_knot..]` (68 points).
+    points: Vec<f32>,
+    /// `0.9^(point / s_j)` per grid point (rows) and basis curve (columns):
+    /// the factors `basis_mixture` multiplies the weights by at that time, so
+    /// the mixture at a grid point is bit-identical to `basis_mixture` there.
+    basis: Vec<f32>,
+}
+
+fn app_curve_grid() -> &'static AppCurveGrid {
+    static GRID: std::sync::OnceLock<AppCurveGrid> = std::sync::OnceLock::new();
+    GRID.get_or_init(|| {
+        let knots = std::array::from_fn(|index| {
+            0.5 + (linspace_exp(index, AHEAD_POINTS, 18.5) - 1.0) * (21.0_f32 - 18.5).exp()
+        });
+        let first_knot = knots.partition_point(|&knot| knot <= APP_CURVE_FROM_SECONDS);
+        let points: Vec<f32> = std::iter::once(APP_CURVE_FROM_SECONDS)
+            .chain(knots[first_knot..].iter().copied())
+            .collect();
+        let scales: Vec<f32> = (0..AHEAD_POINTS)
+            .map(|index| 0.1 + (linspace_exp(index, 128, 18.5) - 1.0) * (22.0_f32 - 18.5).exp())
+            .collect();
+        let basis = points
+            .iter()
+            .flat_map(|&point| scales.iter().map(move |s_space| 0.9_f32.powf(point / *s_space)))
+            .collect();
+        AppCurveGrid {
+            knots,
+            first_knot,
+            points,
+            basis,
+        }
+    })
+}
+
+/// The ahead residual logit at `elapsed_seconds` (>= 1): the training code's
+/// `interp`, `1e-5 + (1 - 2e-5) * lerp`, linear in t between the knots, the
+/// time clamped at the top knot (~41.8 years).
+fn ahead_residual_logit(ahead_logits: &[f32], elapsed_seconds: f32) -> f32 {
+    let knots = &app_curve_grid().knots;
+    let t = elapsed_seconds.min(knots[AHEAD_POINTS - 1]);
+    let right = knots
+        .partition_point(|&knot| knot < t)
+        .clamp(1, AHEAD_POINTS - 1);
+    let left = right - 1;
+    let (yl, yr) = (ahead_logits[left], ahead_logits[right]);
+    1e-5 + (1.0 - 2e-5) * (yl + (yr - yl) * (t - knots[left]) / (knots[right] - knots[left]))
+}
+
+/// The Big app curve's monotone rule from 1 day, per curve. Grid `g_0` = 1
+/// day, `g_i` = the knots above 1 day; cell `i` = `(g_i, g_(i+1)]`, the last
+/// cell everything above the top knot. With `L` the mixture's logit and `r`
+/// the residual:
+///
+/// - `left[i]`: the residual at the left end of cell `i` (`r(1 day)`, then
+///   `1e-5 + (1 - 2e-5) * ahead[k]` for the cell starting at knot `k`);
+/// - `floor[0] = L(1 day) + r(1 day)`, `floor[i + 1] = min(floor[i],
+///   L(g_(i+1)) + min(left[i], r(g_(i+1))))`;
+/// - above 1 day the curve's logit is `min(floor[i], L(t) + min(left[i],
+///   r(t)))` for `t` in cell `i`.
+///
+/// Inside a cell the residual is held at its left value while it rises, so
+/// each piece is non-increasing (the mixture is), and the pieces meet at the
+/// grid points: the curve never rises after 1 day, in float arithmetic too.
+/// At or below 1 day the curve is the residual curve the scorer reports.
+#[derive(Clone)]
+struct AppCurveFloor {
+    floor: Vec<f32>,
+    left: Vec<f32>,
+}
+
+impl AppCurveFloor {
+    fn new(weights: &[f32], ahead_logits: &[f32]) -> Self {
+        let grid = app_curve_grid();
+        let cells = grid.points.len();
+        let base_logit = |cell: usize| {
+            let basis = &grid.basis[cell * AHEAD_POINTS..(cell + 1) * AHEAD_POINTS];
+            let mut raw_probability = 0.0;
+            for (weight, factor) in weights.iter().zip(basis) {
+                raw_probability += weight * factor;
+            }
+            let raw = 1e-5 + (1.0 - 2e-5) * raw_probability;
+            (raw / (1.0 - raw)).ln()
+        };
+        let residual: Vec<f32> = grid
+            .points
+            .iter()
+            .map(|&point| ahead_residual_logit(ahead_logits, point))
+            .collect();
+        let left: Vec<f32> = std::iter::once(residual[0])
+            .chain(
+                ahead_logits[grid.first_knot..]
+                    .iter()
+                    .map(|&logit| 1e-5 + (1.0 - 2e-5) * logit),
+            )
+            .collect();
+        let mut floor = Vec::with_capacity(cells);
+        floor.push(base_logit(0) + residual[0]);
+        for cell in 1..cells {
+            let candidate = base_logit(cell) + left[cell - 1].min(residual[cell]);
+            floor.push(floor[cell - 1].min(candidate));
+        }
+        Self { floor, left }
+    }
+
+    /// The app curve's logit at `elapsed_seconds` (> 1 day), given the
+    /// mixture's logit and the residual there.
+    fn logit(&self, elapsed_seconds: f32, base_logit: f32, residual: f32) -> f32 {
+        let cell = app_curve_grid()
+            .points
+            .partition_point(|&point| point < elapsed_seconds)
+            - 1;
+        self.floor[cell].min(base_logit + self.left[cell].min(residual))
+    }
+}
+
+/// The Big residual curve without the monotone rule (what the training
+/// code's scorer reports as `p_curve`); other curves as `predict_curve`.
+#[cfg(test)]
+fn predict_scored_curve(curve: &ReviewCurve, elapsed_seconds: f32) -> f32 {
+    let elapsed_seconds = elapsed_seconds.max(1.0);
+    if !curve.has_ahead_residual() {
+        return predict_curve(curve, elapsed_seconds);
+    }
+    let raw = basis_mixture(curve, elapsed_seconds);
+    sigmoid((raw / (1.0 - raw)).ln() + ahead_residual_logit(&curve.ahead_logits, elapsed_seconds))
+}
+
+/// The mixture alone for Big (the Big app curve before 2026-12-09, the
+/// scorer's `curve_raw`); other curves as `predict_curve`.
+#[cfg(test)]
+fn predict_base_curve(curve: &ReviewCurve, elapsed_seconds: f32) -> f32 {
+    if curve.power.is_some() {
+        return predict_curve(curve, elapsed_seconds);
+    }
+    basis_mixture(curve, elapsed_seconds.max(1.0))
 }
 
 fn linspace_exp(index: usize, count: usize, point_spread: f32) -> f32 {
@@ -12857,19 +13044,253 @@ order by e.id, e.cid
         }
     }
 
-    #[test]
-    fn predict_curve_ignores_ahead_logits_and_is_monotonic() {
-        let curve = ReviewCurve::new(vec![-20.0, 20.0, -20.0, 20.0], vec![0.2, 0.3, 0.5], None);
-        let same_weights =
-            ReviewCurve::new(vec![20.0, -20.0, 20.0, -20.0], curve.weights.clone(), None);
-        let elapsed_seconds = [1.0, 60.0, 3_600.0, 86_400.0, 2_592_000.0];
-        let values = elapsed_seconds.map(|seconds| predict_curve(&curve, seconds));
+    /// `predict_curve` before the Big app curve (2026-12-09), kept verbatim:
+    /// curves without the Big residual must give these bits.
+    fn predict_curve_before_ahead_rule(curve: &ReviewCurve, elapsed_seconds: f32) -> f32 {
+        let elapsed_seconds = elapsed_seconds.max(1.0);
+        if curve.power.is_some() {
+            let (scales, decays) = curve.power_terms.as_ref().unwrap();
+            let raw: f32 = curve
+                .weights
+                .iter()
+                .zip(scales)
+                .zip(decays)
+                .map(|((&w, &scale), &decay)| {
+                    w * (-decay * (elapsed_seconds / scale).ln_1p()).exp()
+                })
+                .sum();
+            let raw = 1e-5 + (1.0 - 2e-5) * raw;
+            return sigmoid((raw / (1.0 - raw)).ln() + 1e-5);
+        }
+        let scales = curve.basis_scales.as_ref().unwrap();
+        let mut raw_probability = 0.0;
+        for (weight, s_space) in curve.weights.iter().zip(scales) {
+            raw_probability += weight * 0.9_f32.powf(elapsed_seconds / *s_space);
+        }
+        1e-5 + (1.0 - 2e-5) * raw_probability
+    }
 
-        assert_eq!(
-            values,
-            elapsed_seconds.map(|seconds| predict_curve(&same_weights, seconds))
+    /// Times from 1 s to 100 years: 4,000 log-spaced points, every rule grid
+    /// point and knot, and points just around them.
+    fn app_curve_test_times() -> Vec<f32> {
+        let grid = app_curve_grid();
+        let mut times: Vec<f32> = (0..4_000)
+            .map(|index| (index as f32 / 3_999.0 * (3.156e9_f32).ln()).exp())
+            .collect();
+        for &point in grid.points.iter().chain(&grid.knots) {
+            times.extend([point, point * 0.999, point * 1.001, point.next_up_f32()]);
+        }
+        times.extend([86_399.0, 86_400.5, 86_401.0, grid.knots[AHEAD_POINTS - 1] * 3.0]);
+        times.retain(|time| *time >= 1.0);
+        times.sort_by(f32::total_cmp);
+        times.dedup();
+        times
+    }
+
+    trait NextUp {
+        fn next_up_f32(self) -> f32;
+    }
+
+    impl NextUp for f32 {
+        fn next_up_f32(self) -> f32 {
+            f32::from_bits(self.to_bits() + 1)
+        }
+    }
+
+    /// Seeded synthetic Big curves: softmax weights and ahead logits that
+    /// rise, fall and oscillate (a small linear congruential generator, no
+    /// data).
+    fn synthetic_big_curves(count: usize) -> Vec<ReviewCurve> {
+        let mut state = 0x2026_1209_u64;
+        let mut uniform = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 40) as f32) / (1u64 << 24) as f32
+        };
+        (0..count)
+            .map(|index| {
+                let centre = 20.0 + 100.0 * uniform();
+                let width = 3.0 + 25.0 * uniform();
+                let logits: Vec<f32> = (0..AHEAD_POINTS)
+                    .map(|k| 2.0 * uniform() - ((k as f32 - centre) / width).powi(2))
+                    .collect();
+                let amplitude = 2.0 * uniform();
+                let ahead = (0..AHEAD_POINTS)
+                    .map(|k| match index % 4 {
+                        0 => amplitude * if k % 2 == 0 { 1.0 } else { -1.0 },
+                        1 => amplitude * ((k as f32 - centre) / width).sin(),
+                        2 => amplitude * (k as f32 / 127.0) + 0.1 * uniform(),
+                        _ => amplitude * (uniform() - 0.5),
+                    })
+                    .collect();
+                ReviewCurve::new(ahead, softmax(&logits), None)
+            })
+            .collect()
+    }
+
+    /// Curves without the Big residual (the power mixture of Small and Tiny,
+    /// and mixtures without 128 ahead logits) are bit-identical to the
+    /// runtime before the Big app curve.
+    #[test]
+    fn predict_curve_without_ahead_residual_is_unchanged() {
+        let power = ReviewCurve::new(
+            vec![],
+            vec![0.2, 0.3, 0.5],
+            Some((vec![1.0, 5.0, 12.0], vec![-0.5, 0.3, 1.2])),
         );
-        assert!(values.windows(2).all(|pair| pair[0] >= pair[1]));
+        let short_ahead = ReviewCurve::new(vec![-20.0, 20.0, -20.0, 20.0], vec![0.2, 0.3, 0.5], None);
+        let no_ahead = ReviewCurve::new(vec![], softmax(&[0.5; AHEAD_POINTS]), None);
+        for curve in [&power, &short_ahead, &no_ahead] {
+            assert!(!curve.has_ahead_residual());
+            for seconds in app_curve_test_times() {
+                assert_eq!(
+                    predict_curve(curve, seconds).to_bits(),
+                    predict_curve_before_ahead_rule(curve, seconds).to_bits()
+                );
+            }
+        }
+        // the Big helpers fall back to the same curve
+        assert_eq!(predict_base_curve(&power, 9e5), predict_curve(&power, 9e5));
+        assert_eq!(predict_scored_curve(&power, 9e5), predict_curve(&power, 9e5));
+    }
+
+    /// The Big app curve against `app_curve.py` (anki-rwkv
+    /// `artifacts/small-model/sm213/make_app_curve_vectors.py`, 41 synthetic
+    /// curves x 868 times from 1 s to 100 years): the rule, the residual curve
+    /// without the rule, and the mixture alone, each within 2e-6.
+    #[test]
+    fn big_app_curve_matches_reference_vectors() {
+        #[derive(serde::Deserialize)]
+        struct Curve {
+            ahead: Vec<f32>,
+            weights: Vec<f32>,
+            base: Vec<f32>,
+            scored: Vec<f32>,
+            app: Vec<f32>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Vectors {
+            times: Vec<f32>,
+            grid: Vec<f32>,
+            first_knot: usize,
+            curves: Vec<Curve>,
+        }
+        use std::io::Read;
+        let mut data = Vec::new();
+        flate2::read::GzDecoder::new(&include_bytes!("testdata/big-app-curve-vectors.json.gz")[..])
+            .read_to_end(&mut data)
+            .unwrap();
+        let vectors: Vectors = serde_json::from_slice(&data).unwrap();
+        let grid = app_curve_grid();
+        assert_eq!(grid.first_knot, vectors.first_knot);
+        assert_eq!(grid.points.len(), vectors.grid.len());
+        for (ours, theirs) in grid.points.iter().zip(&vectors.grid) {
+            assert!((ours - theirs).abs() <= theirs * 1e-6, "{ours} {theirs}");
+        }
+        let mut maximum = [0.0_f32; 3];
+        for (index, case) in vectors.curves.iter().enumerate() {
+            let curve = ReviewCurve::new(case.ahead.clone(), case.weights.clone(), None);
+            assert!(curve.has_ahead_residual());
+            for (column, &seconds) in vectors.times.iter().enumerate() {
+                for (which, (actual, expected)) in [
+                    (predict_curve(&curve, seconds), case.app[column]),
+                    (predict_scored_curve(&curve, seconds), case.scored[column]),
+                    (predict_base_curve(&curve, seconds), case.base[column]),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let error = (actual - expected).abs();
+                    maximum[which] = maximum[which].max(error);
+                    assert!(
+                        error <= 2e-6,
+                        "curve {index} t {seconds} ({which}): {actual} != {expected}"
+                    );
+                }
+            }
+        }
+        println!("Big app curve vectors: maximum error app / scored / base {maximum:?}");
+    }
+
+    /// From 1 day on the Big app curve never rises (exact float comparison on
+    /// a dense grid up to 100 years); at or below 1 day it is the residual
+    /// curve the scorer reports, bit for bit; it is never above that curve.
+    #[test]
+    fn big_app_curve_is_non_increasing_from_one_day() {
+        let times = app_curve_test_times();
+        let mut scored_rises = 0;
+        for (index, curve) in synthetic_big_curves(200).iter().enumerate() {
+            let mut previous = f32::INFINITY;
+            let mut previous_scored = f32::INFINITY;
+            for &seconds in &times {
+                let app = predict_curve(curve, seconds);
+                let scored = predict_scored_curve(curve, seconds);
+                assert!(app <= scored, "curve {index} t {seconds}: {app} > {scored}");
+                if seconds <= APP_CURVE_FROM_SECONDS {
+                    assert_eq!(app.to_bits(), scored.to_bits(), "curve {index} t {seconds}");
+                } else {
+                    assert!(app <= previous, "curve {index} rises at t {seconds}: {previous} -> {app}");
+                    if scored > previous_scored {
+                        scored_rises += 1;
+                    }
+                }
+                previous = app;
+                previous_scored = scored;
+            }
+        }
+        // the synthetic residuals do make the unruled curve rise
+        assert!(scored_rises > 1_000, "{scored_rises}");
+    }
+
+    /// The interval search on a Big curve whose residual rises after 1 day:
+    /// the crossing lies on the app curve (at or below the target, above it
+    /// just before), and the app curve stays at or below the target after it.
+    #[test]
+    fn big_app_curve_intervals_take_the_only_crossing() {
+        for curve in synthetic_big_curves(60) {
+            for target in [0.95, 0.9, 0.8, 0.7] {
+                let crossing = unrounded_interval_for_curve(&curve, target, 36_500).unwrap();
+                let at = |days: f32| predict_curve(&curve, days * SECONDS_PER_DAY as f32);
+                if crossing >= 36_500.0 {
+                    assert!(at(36_500.0) > target - 1e-6);
+                    continue;
+                }
+                assert!(at(crossing) <= target + 1e-6, "{target}: {crossing}");
+                if crossing > 1.0 {
+                    let earlier = crossing - 5.0 / SECONDS_PER_DAY as f32 - crossing * 2e-6;
+                    assert!(at(earlier) > target, "{target}: {crossing}");
+                    for later in [1.01, 1.5, 3.0, 10.0, 100.0] {
+                        assert!(at(crossing * later) <= at(crossing), "{target}: {crossing}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The runtime's residual rule keys on the curve form: every bundled
+    /// model's architecture.json says `"ahead_residual": true` exactly when
+    /// its curve head is the softmax mixture (the Big engine's curves, 128
+    /// ahead logits), and false for the power mixture (no residual).
+    #[test]
+    fn bundled_ahead_residual_flag_matches_the_curve_head() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../qt/aqt/rwkv_inference");
+        let mut checked = 0;
+        for entry in fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path().join("architecture.json");
+            if !path.exists() {
+                continue;
+            }
+            let spec: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let softmax_mixture = spec["curve_head"] == "softmax_mixture";
+            assert_eq!(spec["ahead_residual"], softmax_mixture, "{}", path.display());
+            if softmax_mixture {
+                assert_eq!(spec["num_points"], AHEAD_POINTS, "{}", path.display());
+                assert_eq!(spec["num_curves"], AHEAD_POINTS, "{}", path.display());
+            }
+            checked += 1;
+        }
+        assert!(checked >= 20, "{checked}");
     }
 
     #[test]

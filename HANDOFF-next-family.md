@@ -119,6 +119,7 @@ decisive, both Big models; fix proposed, NOT applied), Tiny ensemble weight 0.72
 1. (answered 12-04: heads trained in SM200, all six pass; bundled on fork main with tests.)
 2. (answered 12-04: Big F6 rows existed in SM198; see COMPARISON.md.)
 3. (12-04: weight refit, 0.72; 732-set go check queued.)
-4. Big ahead residual: measured 12-04 (+0.23% curve LogLoss at F6, 732 set); apply the proposed runtime fix?
+4. (answered 12-09: yes, with a monotone rule from 1 day; done on fork main from branch `big-app-curve`, see the
+   fork report's ahead-residual section.)
 5. Known live-path drift from SM161 (Learning cards shown on a later day get whole days) still shows in the emulated
    reviewer rule: 4.9% of queries, about +0.01% instant LogLoss.

@@ -186,15 +186,19 @@ fn input(row: &Row) -> ReviewInput {
     }
 }
 
-fn outputs(heads: &ReviewHeads, elapsed: f32, sweep: &[f32]) -> Vec<f32> {
+/// Instant recall, the four buttons, then the curve at the row's time and
+/// the sweep times from `curve` (`predict_curve`, or for Big the curve its
+/// fixture holds: `predict_scored_curve` / `predict_base_curve`).
+fn outputs(
+    heads: &ReviewHeads,
+    elapsed: f32,
+    sweep: &[f32],
+    curve: fn(&ReviewCurve, f32) -> f32,
+) -> Vec<f32> {
     let mut out = vec![heads.retrievability.clamp(1e-5, 1.0 - 1e-5)];
     out.extend(heads.button_probabilities);
-    out.push(predict_curve(&heads.curve, elapsed));
-    out.extend(
-        sweep
-            .iter()
-            .map(|&elapsed| predict_curve(&heads.curve, elapsed)),
-    );
+    out.push(curve(&heads.curve, elapsed));
+    out.extend(sweep.iter().map(|&elapsed| curve(&heads.curve, elapsed)));
     out
 }
 
@@ -232,11 +236,11 @@ fn rwkv_next_family_keys_and_packages() {
 
 /// The reference's outputs at float32 weights (and int8 weights where the
 /// package has them) from the published 98 inputs, within 1e-5. The Big
-/// fixtures' curve columns come from the NumPy reference, which adds the
-/// big model's "ahead" logit residual that the runtime never uses
-/// (`predict_curve`); for Big only the instant recall and the four buttons
-/// are compared here, and the curve is checked against the scorer in
-/// `rwkv_next_family_state_matches_the_scorer`.
+/// fixtures' curve columns come from the NumPy reference: the residual curve
+/// the scorer reports (`predict_scored_curve`, all seven columns). The app
+/// curve (`predict_curve`) is that curve at or below 1 day, and at most that
+/// curve above it (the monotone rule; the rule itself is checked against
+/// `app_curve.py` by the engine's `big_app_curve_*` tests).
 #[test]
 fn rwkv_next_family_matches_published_vectors() {
     for model in this_engine() {
@@ -248,21 +252,36 @@ fn rwkv_next_family_matches_published_vectors() {
                 continue;
             }
             let loaded = load(model, format);
-            let compared = if model.big { 5 } else { 12 };
+            let curve = if model.big {
+                predict_scored_curve
+            } else {
+                predict_curve
+            };
             let mut maximum = 0.0_f32;
             for user in &vectors {
                 let mut states = ReviewStateMaps::default();
                 for (index, row) in user.rows.iter().enumerate() {
                     let input = input(row);
                     let heads = loaded.review(&row.features, states.state_ref(&input));
-                    let actual = outputs(&heads, row.elapsed, &user.sweep);
+                    let actual = outputs(&heads, row.elapsed, &user.sweep, curve);
+                    if model.big {
+                        let times = std::iter::once(row.elapsed).chain(user.sweep.iter().copied());
+                        for (seconds, &scored) in times.zip(&actual[5..]) {
+                            let app = predict_curve(&heads.curve, seconds);
+                            if seconds <= 86_400.0 {
+                                assert_eq!(app, scored, "{} row {index} t {seconds}", model.key);
+                            } else {
+                                assert!(app <= scored, "{} row {index} t {seconds}", model.key);
+                            }
+                        }
+                    }
                     let expected = if format == "f32" {
                         &row.fp32
                     } else {
                         &row.int8
                     };
                     assert_eq!(actual.len(), expected.len());
-                    for (head, (&a, &b)) in actual.iter().zip(expected).take(compared).enumerate() {
+                    for (head, (&a, &b)) in actual.iter().zip(expected).enumerate() {
                         maximum = maximum.max((a - b).abs());
                         assert!(
                             (a - b).abs() <= 1e-5,
@@ -378,7 +397,14 @@ fn rwkv_next_family_state_matches_the_scorer() {
                 for (index, row) in user.rows.iter().enumerate() {
                     let input = input(row);
                     let heads = loaded.review(&row.features, states.state_ref(&input));
-                    let actual = outputs(&heads, row.elapsed, &user.sweep);
+                    // Big: these scorer rows hold the mixture alone (the Big
+                    // app curve before 2026-12-09)
+                    let curve = if model.big {
+                        predict_base_curve
+                    } else {
+                        predict_curve
+                    };
+                    let actual = outputs(&heads, row.elapsed, &user.sweep, curve);
                     let expected = match label {
                         "fp32" => &row.fp32,
                         "t24" => &row.t24,

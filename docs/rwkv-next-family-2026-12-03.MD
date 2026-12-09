@@ -133,7 +133,22 @@ Same layer plans, state sizes and formats as the keys they replace (Tiny T24, Sm
 - Tests: `next_family_tests` covers eight models (published vectors, feature builder, scorer rule at t24 / t24_q6,
   answer-time fixtures `<key>-time-vectors.json.gz`, synthetic users 900001 / 900002 only).
 
-## The Big curve's "ahead" residual (measured 2026-12-04; app behaviour NOT changed)
+## The Big curve's "ahead" residual (measured 2026-12-04; applied in the app 2026-12-09)
+
+**Update 2026-12-09 (user OK 12-09 ~22:40, branch `big-app-curve`):** `predict_curve` now uses the residual for the
+Big two-head models (curves with 128 ahead logits = architecture.json `"ahead_residual": true`), with a monotone rule
+from 1 day. At or below 1 day the app curve is the scored residual curve; above 1 day it is
+`min(floor[i], L(t) + min(left[i], r(t)))` on the grid "1 day, then the residual knots above 1 day" (cell `i`), where
+`floor` is the running minimum over the grid and the residual is held at its cell's left value while it rises, so the
+curve never rises after 1 day (exactly, in float32 too). The definition and the test vectors come from anki-rwkv
+`release/package/big/reference/app_curve.py` (branch `big-app-curve`); on SM211's 30-user CPU dump the rule gives
+-0.116% [-0.226, -0.007] curve LogLoss against the mixture alone (the residual curve without a rule: -0.113%).
+Small and Tiny (power mixture) are bit-identical. Interval search, grade order (PAVA), Card Info retrievability and
+the workload forecast all read `predict_curve`, so they follow. The pool-wide effect is scored in SM213 (anki-rwkv).
+Tests: `big_app_curve_*`, `predict_curve_without_ahead_residual_is_unchanged`,
+`bundled_ahead_residual_flag_matches_the_curve_head` (engine.rs); the Big next-family vectors now compare all seven
+curve columns with the scored residual curve, and the older Big fixtures (raw-curve columns) check the mixture with
+`predict_base_curve`. The text below is the 12-04 measurement, kept as it was.
 
 The Big two-head models add a residual to the curve's logit: 128 "ahead" logits from the model, interpolated at the
 elapsed time (`interp` in the training code). The runtime computes those logits and even keeps them in the state

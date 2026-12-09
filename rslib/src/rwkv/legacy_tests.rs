@@ -105,9 +105,12 @@ fn vector_input(row: &VectorRow) -> ReviewInput {
 }
 
 /// Instant recall, the four button probabilities, curve recall at the row's
-/// elapsed time and at the sweep times match the training code. The curve is
-/// the trainer's raw forgetting curve: the runtime ignores the big model's
-/// "ahead" logit residual (`predict_curve`).
+/// elapsed time and at the sweep times match the training code. The curve
+/// columns of these vectors are the trainer's raw forgetting curve (the
+/// mixture alone, the Big app curve before 2026-12-09), so they check
+/// `predict_base_curve`; the residual and the app rule on top of it are
+/// checked by the engine's `big_app_curve_*` tests and by the next-family
+/// Big vectors (`rwkv_next_family_matches_published_vectors`).
 #[test]
 fn rwkv_legacy_matches_published_vectors() {
     let (rows, maximum, _) = check_published_vectors(&legacy_model(), legacy_vectors());
@@ -139,11 +142,11 @@ fn check_published_vectors(model: &SrsModel, vectors: Vec<Vectors>) -> (usize, f
             let heads = model.review(&row.features, states.state_ref(&input));
             let mut actual = vec![heads.retrievability.clamp(1e-5, 1.0 - 1e-5)];
             actual.extend(heads.button_probabilities);
-            actual.push(predict_curve(&heads.curve, row.elapsed));
+            actual.push(predict_base_curve(&heads.curve, row.elapsed));
             actual.extend(
                 user.sweep
                     .iter()
-                    .map(|&elapsed| predict_curve(&heads.curve, elapsed)),
+                    .map(|&elapsed| predict_base_curve(&heads.curve, elapsed)),
             );
             assert_eq!(actual.len(), row.fp32.len());
             for (head, (&a, &b)) in actual.iter().zip(&row.fp32).enumerate() {
@@ -310,11 +313,13 @@ fn compact_input(row: &CompactVectorRow) -> ReviewInput {
 fn compact_outputs(heads: &ReviewHeads, elapsed: f32, sweep: &[f32]) -> Vec<f32> {
     let mut out = vec![heads.retrievability.clamp(1e-5, 1.0 - 1e-5)];
     out.extend(heads.button_probabilities);
-    out.push(predict_curve(&heads.curve, elapsed));
+    // the scorer rows of these vectors hold the mixture alone (the Big app
+    // curve before 2026-12-09)
+    out.push(predict_base_curve(&heads.curve, elapsed));
     out.extend(
         sweep
             .iter()
-            .map(|&elapsed| predict_curve(&heads.curve, elapsed)),
+            .map(|&elapsed| predict_base_curve(&heads.curve, elapsed)),
     );
     out
 }
