@@ -52,6 +52,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 - The wheel also leaves out the files that only tests and tools read: the int8 variants, the PyTorch checkpoint and code, and the JSON descriptions. They stay in the source tree.
 - On macOS (Apple silicon) the DMG goes from 386.5 to 293.8 MB and the installed app from 849 to 750 MB. All 25 bundled models and 6 size pairs load in the built app.
 - Installer builds start from an empty `app_packages`, so rebuilding in an existing `out/` folder no longer keeps files that the new build dropped.
+- Next family (opt-in `ANKI_RWKV_NEXT_FAMILY=1`, not the default sizes): the Tiny two-head model is now `sm209tth`, the six-layer Tiny two-head with session inputs cooled down with the session-aware teacher plus a curve-weighted extra pass (SM207 arm T, SM209 arm X2), in place of `sm197tth` (which stays bundled): instant LogLoss -0.094%, curve -0.008% on the 732 set. It has its own answer-time head (1.9096 time LogLoss vs 1.9123), and the Tiny instant ensemble with `sm204tio` uses weight 0.66 (-0.091% vs `sm204tio` alone, -0.012% vs the previous pair). The model key changes, so the next-family Tiny state is rebuilt once.
 
 </details>
 

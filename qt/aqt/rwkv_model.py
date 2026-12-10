@@ -137,12 +137,17 @@ RWKV_NEXT_SMALL_TWO_HEAD_MODEL = "sm195th"
 # D-1206-01, D-1206-02): the Small Instant-Only with session inputs (SM205)
 # and the six-layer Tiny Instant-Only with session inputs (SM204 arm I).
 RWKV_NEXT_SMALL_INSTANT_MODEL = "sm205sio"
-RWKV_NEXT_TINY_TWO_HEAD_MODEL = "sm197tth"
+# The six-layer Tiny two-head with session inputs, the session-aware teacher
+# and a curve-weighted extra pass (SM209 arm X2; D-1209-03, D-1210-01).
+RWKV_NEXT_TINY_TWO_HEAD_MODEL = "sm209tth"
 RWKV_NEXT_TINY_INSTANT_MODEL = "sm204tio"
 # The next family's Instant-Only models until 2026-12-06 (one extra pass,
 # SM197 / SM189). No longer used; they stay bundled.
 RWKV_NEXT_SMALL_INSTANT_MODEL_SM197 = "sm197sio"
 RWKV_NEXT_TINY_INSTANT_MODEL_SM189 = "sm189tio"
+# The next family's Tiny two-head model until 2026-12-10 (SM183 + one extra
+# pass, SM197). No longer used; it stays bundled.
+RWKV_NEXT_TINY_TWO_HEAD_MODEL_SM197 = "sm197tth"
 # Models whose curve head is untrained: they serve RWKV-Instant only.
 RWKV_INSTANT_ONLY_MODELS = (
     RWKV_INSTANT_ONLY_MODEL,
@@ -179,8 +184,8 @@ RWKV_SIZE_MODELS = {
 # `ANKI_RWKV_NEXT_FAMILY=1` runs each size on its next-family models, for
 # testing before a release decision. Each has its own answer-time head
 # (SM200 / SM200LO, beside its weights), so Card Info keeps its answer-time
-# estimates; the Tiny pair's instant ensemble uses its own refit weight (0.70
-# for sm197tth + sm204tio, SM200LO 732-set go; native runtime).
+# estimates; the Tiny pair's instant ensemble uses its own refit weight (0.66
+# for sm209tth + sm204tio, SM214 732-set go; native runtime).
 # The model keys are part of the replay key, so switching rebuilds the state
 # once each way.
 RWKV_NEXT_FAMILY_SIZE_MODELS = {
@@ -228,10 +233,11 @@ RWKV_MODEL_FILES = {
     RWKV_NEXT_BIG_INSTANT_MODEL: Path("sm188/weights.f32.bin"),
     RWKV_NEXT_SMALL_TWO_HEAD_MODEL: Path("sm195th/weights.f32.bin"),
     RWKV_NEXT_SMALL_INSTANT_MODEL: Path("sm205sio/weights.f32.bin"),
-    RWKV_NEXT_TINY_TWO_HEAD_MODEL: Path("sm197tth/weights.f32.bin"),
+    RWKV_NEXT_TINY_TWO_HEAD_MODEL: Path("sm209tth/weights.f32.bin"),
     RWKV_NEXT_TINY_INSTANT_MODEL: Path("sm204tio/weights.f32.bin"),
     RWKV_NEXT_SMALL_INSTANT_MODEL_SM197: Path("sm197sio/weights.f32.bin"),
     RWKV_NEXT_TINY_INSTANT_MODEL_SM189: Path("sm189tio/weights.f32.bin"),
+    RWKV_NEXT_TINY_TWO_HEAD_MODEL_SM197: Path("sm197tth/weights.f32.bin"),
 }
 
 

@@ -133,6 +133,35 @@ Same layer plans, state sizes and formats as the keys they replace (Tiny T24, Sm
 - Tests: `next_family_tests` covers eight models (published vectors, feature builder, scorer rule at t24 / t24_q6,
   answer-time fixtures `<key>-time-vectors.json.gz`, synthetic users 900001 / 900002 only).
 
+## SM209 Tiny two-head (`sm209tth`; 2026-12-10)
+
+Since 2026-12-10 the next family's Tiny two-head model is the six-layer Tiny two-head with session inputs cooled down
+with the session-aware teacher (the Big two-head with session inputs, SM187; SM207 arm T), plus SM197's extra pass
+with the curve loss weighted 2 (SM209 arm X2, seed a) (anki-rwkv decisions D-1209-03 and D-1210-01; Small keeps
+`sm195th`). `RWKV_NEXT_TINY_TWO_HEAD_MODEL` points to `sm209tth`; `sm197tth` stays bundled
+(`RWKV_NEXT_TINY_TWO_HEAD_MODEL_SM197`). Same layer plan, state size and format (T24) as `sm197tth`.
+
+| Key | Model | Master sha256 | vs the key it replaces (732 set, 723 users, REF) |
+| --- | --- | --- | --- |
+| `sm209tth` | six-layer Tiny two-head with session inputs, session-aware teacher and a curve-weighted extra pass (SM207 arm T, SM209 arm X2) | `ec767ed6` | instant -0.094% [-0.126, -0.066], curve -0.008% [-0.025, +0.007] |
+
+The comparison is against SM209's retrained control (SM183 + SM197's extra pass, within 0.0003% of `sm197tth`); at
+T24 instant -0.096%, curve -0.010%; on the decisive users (761) instant -0.104%, curve +0.005%.
+
+- Package: parity PyTorch vs NumPy reference on 3 held-out users, f32 <= 1.4e-6 and int8 <= 1.6e-6 (rule 1e-5);
+  `check_testvectors.py` PASS; fixtures `sm209tth-vectors.json.gz` and `sm209tth-lowrank-vectors.json.gz` (t24),
+  synthetic users 900001 / 900002 only.
+- Answer-time head (SM200 recipe, run SM214): 1.9096 held-out time LogLoss (722 users, -19.9% vs the user median;
+  `sm197tth`'s head 1.9123, paired -0.142% [-0.224, -0.073]). Grades unchanged bit for bit; recalibration go
+  (reliable 2-10 s cells 12 of 21 raw, 21 of 21 after the rolling recalibration, as for `sm197tth`). Fixture
+  `sm209tth-time-vectors.json.gz`.
+- Tiny instant ensemble (`sm209tth` + `sm204tio`): refit with the SM160 protocol above, weight **0.66** (-0.105% on
+  the 100 training users); SM160's go check on the 732 set: -0.091% [-0.100, -0.081] instant LogLoss against
+  `sm204tio` alone on 723 users, oracle weight 0.66: go. Against the pair it replaces (`sm197tth` + `sm204tio` at
+  0.70): -0.012% [-0.016, -0.008]. `NEXT_TINY_SM209_INSTANT_ENSEMBLE_WEIGHT` in `rslib/src/rwkv/runtime.rs`; the
+  older pairs keep 0.70 (`sm197tth`, `sm204tio`) and 0.72 (`sm197tth`, `sm189tio`).
+- Tests: `next_family_tests` covers nine models.
+
 ## The Big curve's "ahead" residual (measured 2026-12-04; applied in the app 2026-12-09)
 
 **Update 2026-12-09 (user OK 12-09 ~22:40, branch `big-app-curve`):** `predict_curve` now uses the residual for the

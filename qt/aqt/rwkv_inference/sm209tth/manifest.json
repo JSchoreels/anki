@@ -1,0 +1,631 @@
+{
+ "label": "sm209tth",
+ "created": "2026-12-10 09:30:58",
+ "checkpoint": {
+  "path": "<workspace>/wt/sm209/work/sm209-train/sm209-x2/master.pth",
+  "bytes": 805763,
+  "sha256": "ec767ed658ed2a50ea134c85e36481c08291452569309e80e3f2985411f2bc33"
+ },
+ "parameters": 185825,
+ "architecture": {
+  "format": "anki-rwkv small-model export",
+  "spec_version": 1,
+  "architecture": "w64-c1-d2p1u1",
+  "d_model": 64,
+  "card_features": 98,
+  "features_fc_dim": 128,
+  "head_fc_dim": 128,
+  "curve_head": "power_mixture",
+  "num_curves": 3,
+  "num_points": 128,
+  "ahead_residual": false,
+  "zero_features": [
+   22
+  ],
+  "layer_schedule": "interleaved",
+  "layer_steps": [
+   [
+    0,
+    0
+   ],
+   [
+    1,
+    0
+   ],
+   [
+    2,
+    0
+   ],
+   [
+    3,
+    0
+   ],
+   [
+    4,
+    0
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "streams": [
+   {
+    "name": "card_id",
+    "n_layers": 1,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [],
+    "value_lora_stripped_layer0": true
+   },
+   {
+    "name": "deck_id",
+    "n_layers": 2,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [
+     1
+    ],
+    "value_lora_stripped_layer0": true
+   },
+   {
+    "name": "note_id",
+    "n_layers": 1,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [],
+    "value_lora_stripped_layer0": true
+   },
+   {
+    "name": "preset_id",
+    "n_layers": 1,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [
+     0
+    ],
+    "value_lora_stripped_layer0": true
+   },
+   {
+    "name": "user_id",
+    "n_layers": 1,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [
+     0
+    ],
+    "value_lora_stripped_layer0": true
+   }
+  ],
+  "constants": {
+   "layer_norm_eps": 1e-05,
+   "group_norm_eps": 0.00064,
+   "normalize_eps": 1e-12,
+   "softplus_threshold": 20.0,
+   "prob_clamp": 1e-05,
+   "s_point_spread": 18.5,
+   "s_max": 22.0,
+   "s_min": 0.1,
+   "curve_base": 0.9,
+   "point_spread": 18.5,
+   "max_e": 21.0,
+   "point_min": 0.5,
+   "power_clamp": 25.0,
+   "power_s_eps": 1e-07,
+   "min_elapsed_seconds": 1.0
+  },
+  "inputs": {
+   "streams_order": [
+    "card_id",
+    "deck_id",
+    "note_id",
+    "preset_id",
+    "user_id"
+   ],
+   "features": "98 card features: the 92 of rwkv.prepare_batch / rwkv.data_processing with the 6 session columns of rwkv/extra_inputs.py (SM179_INPUTS=session) inserted after the 24 deterministic features (indices 24..29: sm179_gap, sm179_n10, sm179_n60, sm179_sess_min, sm179_sess_pos, sm179_sess_again); the codes and calendar move to 30..97",
+   "label_elapsed_seconds": "curve query time in seconds (labels[..., 0])",
+   "extra_columns": [
+    "sm179_gap",
+    "sm179_n10",
+    "sm179_n60",
+    "sm179_sess_min",
+    "sm179_sess_pos",
+    "sm179_sess_again"
+   ],
+   "session_scale": {
+    "sm179_gap": [
+     0.5174,
+     1.6065
+    ],
+    "sm179_n10": [
+     3.3827,
+     1.2234
+    ],
+    "sm179_n60": [
+     4.1561,
+     1.3916
+    ],
+    "sm179_sess_min": [
+     2.9301,
+     1.3054
+    ],
+    "sm179_sess_pos": [
+     4.2047,
+     1.5089
+    ],
+    "sm179_sess_again": [
+     0.1575,
+     0.2165
+    ]
+   },
+   "session_gap_seconds": 1800,
+   "again_window": 10
+  },
+  "outputs": {
+   "p_curve": "recall probability at the queried elapsed time (ahead / curve head)",
+   "p_imm": "1 - P(again) of the 4-rating head (instant head), clamped to [1e-5, 1 - 1e-5]",
+   "p_rating": "softmax over again/hard/good/easy"
+  },
+  "extra_inputs": "session"
+ },
+ "training": {
+  "checkpoint_folder_result": {
+   "status": "complete",
+   "arm": "ctl",
+   "arch": "w64-c1-d2p1u1",
+   "loss": "both",
+   "source": "user_id:0",
+   "users": 5500,
+   "steps": 2750,
+   "reviews": 222527100,
+   "training_seconds": 2725.5,
+   "reviews_per_second": 81645,
+   "peak_allocated_mib": 8066,
+   "phase_a_users": 500,
+   "phase_b_users": 5000,
+   "args": {
+    "arm": "ctl",
+    "base": "<workspace>/wt/sm179-run/artifacts/small-model/sm207-th-t187-p2/run/E89-F65e-F77a/master.pth",
+    "out": "<workspace>/wt/sm209/work/sm209-train/sm209-x2",
+    "arch": "w64-c1-d2p1u1",
+    "loss": "both",
+    "source": "user_id:0",
+    "phase_a_users": 500,
+    "phase_b_users": 5000,
+    "max_reviews": 81920,
+    "accum_users": 2,
+    "lr_new": 0.0015,
+    "lr_head": 0.00025,
+    "lr_trunk": 0.00014,
+    "picard": 3,
+    "unroll": 2,
+    "seed": 2025,
+    "workers": 6,
+    "memory_fraction": 0.8,
+    "smoke": 0,
+    "users": "",
+    "log_every": 100
+   },
+   "commit": "7b7a86c7ca6be9bbbdbb14e07ac55453dda4e090",
+   "dirty": false,
+   "base": "<workspace>/wt/sm179-run/artifacts/small-model/sm207-th-t187-p2/run/E89-F65e-F77a/master.pth",
+   "base_sha256": "b3146611b6b7b257d9ebf1018fd933210dbb60f627acf9f5962d9c565b5cc893",
+   "sm179_inputs": "session",
+   "argv": [
+    "--arm",
+    "ctl",
+    "--arch",
+    "w64-c1-d2p1u1",
+    "--loss",
+    "both",
+    "--source",
+    "user_id:0",
+    "--base",
+    "<workspace>/wt/sm179-run/artifacts/small-model/sm207-th-t187-p2/run/E89-F65e-F77a/master.pth",
+    "--out",
+    "<workspace>/wt/sm209/work/sm209-train/sm209-x2",
+    "--max-reviews",
+    "81920",
+    "--seed",
+    "2025",
+    "--workers",
+    "6",
+    "--memory-fraction",
+    "0.8",
+    "--log-every",
+    "100"
+   ],
+   "trunk_parameters": 185825,
+   "writer_parameters": 0,
+   "master_sha256": "ec767ed658ed2a50ea134c85e36481c08291452569309e80e3f2985411f2bc33",
+   "ported_from": "Logiquo/anki-rwkv@e3ea08ff7afd0cabafe8e0a4bd0d563a9b31e9a0",
+   "curve_loss_weight": 2.0,
+   "sm209_wrapper_sha256": "d50af1ab5469c2401c1266d2e507cf8de6c07487f88fe8491df118a141236af1"
+  }
+ },
+ "parity": {
+  "checkpoint": "<workspace>/wt/sm209/work/sm209-train/sm209-x2/master.pth",
+  "users": [
+   4676,
+   1745,
+   516
+  ],
+  "dtype": "float32",
+  "variants": {
+   "fp32": {
+    "max_abs_dp_labelled": {
+     "p_curve": 1.043081283569336e-06,
+     "p_imm": 8.940696716308594e-07,
+     "p_rating": 1.430511474609375e-06
+    },
+    "per_user": [
+     {
+      "user": 4676,
+      "reviews": 3716,
+      "labelled": 5676,
+      "torch_seconds": 1.33,
+      "numpy_seconds": 0.68,
+      "p_curve": 4.172325134277344e-07,
+      "p_curve_all_positions": 4.172325134277344e-07,
+      "p_imm": 3.5762786865234375e-07,
+      "p_imm_all_positions": 6.556510925292969e-07,
+      "p_rating": 1.2516975402832031e-06,
+      "p_rating_all_positions": 1.2516975402832031e-06
+     },
+     {
+      "user": 1745,
+      "reviews": 4144,
+      "labelled": 7410,
+      "torch_seconds": 1.54,
+      "numpy_seconds": 0.9,
+      "p_curve": 1.043081283569336e-06,
+      "p_curve_all_positions": 1.043081283569336e-06,
+      "p_imm": 8.940696716308594e-07,
+      "p_imm_all_positions": 1.1324882507324219e-06,
+      "p_rating": 1.341104507446289e-06,
+      "p_rating_all_positions": 1.6838312149047852e-06
+     },
+     {
+      "user": 516,
+      "reviews": 4601,
+      "labelled": 6498,
+      "torch_seconds": 1.15,
+      "numpy_seconds": 0.83,
+      "p_curve": 7.152557373046875e-07,
+      "p_curve_all_positions": 7.152557373046875e-07,
+      "p_imm": 5.364418029785156e-07,
+      "p_imm_all_positions": 1.0728836059570312e-06,
+      "p_rating": 1.430511474609375e-06,
+      "p_rating_all_positions": 1.430511474609375e-06
+     }
+    ],
+    "pass_1e-5": true
+   },
+   "w8": {
+    "max_abs_dp_labelled": {
+     "p_curve": 1.0132789611816406e-06,
+     "p_imm": 1.1920928955078125e-06,
+     "p_rating": 1.5795230865478516e-06
+    },
+    "per_user": [
+     {
+      "user": 4676,
+      "reviews": 3716,
+      "labelled": 5676,
+      "torch_seconds": 1.2,
+      "numpy_seconds": 0.74,
+      "p_curve": 4.172325134277344e-07,
+      "p_curve_all_positions": 4.172325134277344e-07,
+      "p_imm": 5.364418029785156e-07,
+      "p_imm_all_positions": 5.364418029785156e-07,
+      "p_rating": 1.0132789611816406e-06,
+      "p_rating_all_positions": 1.0132789611816406e-06
+     },
+     {
+      "user": 1745,
+      "reviews": 4144,
+      "labelled": 7410,
+      "torch_seconds": 1.44,
+      "numpy_seconds": 0.78,
+      "p_curve": 1.0132789611816406e-06,
+      "p_curve_all_positions": 1.0132789611816406e-06,
+      "p_imm": 1.1920928955078125e-06,
+      "p_imm_all_positions": 1.1920928955078125e-06,
+      "p_rating": 1.5795230865478516e-06,
+      "p_rating_all_positions": 1.6391277313232422e-06
+     },
+     {
+      "user": 516,
+      "reviews": 4601,
+      "labelled": 6498,
+      "torch_seconds": 1.21,
+      "numpy_seconds": 0.77,
+      "p_curve": 7.748603820800781e-07,
+      "p_curve_all_positions": 7.748603820800781e-07,
+      "p_imm": 7.152557373046875e-07,
+      "p_imm_all_positions": 7.152557373046875e-07,
+      "p_rating": 1.1622905731201172e-06,
+      "p_rating_all_positions": 1.1920928955078125e-06
+     }
+    ],
+    "pass_1e-5": true
+   }
+  }
+ },
+ "files": {
+  "architecture.json": {
+   "bytes": 9822,
+   "sha256": "0832619757c6467d65e194337821ae81b3831f6432c1446358ef71259b3c928b"
+  },
+  "master.pth": {
+   "bytes": 805763,
+   "sha256": "ec767ed658ed2a50ea134c85e36481c08291452569309e80e3f2985411f2bc33"
+  },
+  "parity.json": {
+   "bytes": 3124,
+   "sha256": "56c1a860464ce53135165c1bafaafa52c5544326acce4c2b9a8f103d8ed8f927"
+  },
+  "weights.f32.bin": {
+   "bytes": 755481,
+   "sha256": "f84efb927009e52d0fc24ec3567fd7661151c0d8332cd7fb91e44682accf7b2c"
+  },
+  "weights.int8.bin": {
+   "bytes": 239353,
+   "sha256": "7f70472a0c82e6294f40b49a78d3291059f8cf6a07d2f67f18f4234e0ddefe4a"
+  },
+  "testvectors/user_900001.npz": {
+   "bytes": 785329,
+   "sha256": "c7f6087781ba95640395a995718617b9edb089e165066ecc21bf23742332e886"
+  },
+  "testvectors/user_900002.npz": {
+   "bytes": 692663,
+   "sha256": "7623b6373f7c781fa4de0b6c921ac3a831c6c9fc6a0014a4774581b4cecf10a7"
+  },
+  "WEIGHTS-NOTICE.md": {
+   "bytes": 1778,
+   "sha256": "d5602f6ee846c04a77bab3ff5c1af6ad0b7fcd5592ba54ce567391169c730a06"
+  }
+ },
+ "provenance": {
+  "captured_utc": "2026-12-10T08:31:00.350689+00:00",
+  "git_commit": "e08776c9f654e8f6dd9fba39623ac8a1fd5d490f",
+  "git_dirty": false,
+  "git_status_porcelain_z": "",
+  "source_tree_sha256": "21986ac1219b6b5598b30c0d6e31961bb4973a4ed2cd17980a947703f83a1f3a",
+  "source_archive": "artifacts/sources/experiment-sources/21986ac1219b6b5598b30c0d6e31961bb4973a4ed2cd17980a947703f83a1f3a/source.zip",
+  "source_paths": [
+   "rwkv",
+   "rwkv-small",
+   "scripts",
+   "configs",
+   "pyproject.toml",
+   "uv.lock",
+   "justfile",
+   "upstream.json"
+  ]
+ },
+ "model": "the six-layer Tiny two-head model with session inputs, session-aware teacher and a curve-weighted extra pass (SM207 arm T, SM209 arm X2)",
+ "size": "Tiny",
+ "evaluation": {
+  "scoring": "show-time inputs (e2s-query), leak-free (deleted cards: neighbour), the six session inputs on (SM179_INPUTS=session), int8 per-channel weights + int8 card/note state + int8 shift vectors (w8+s8hx8, REF) unless the set names the shipped state format (F6 = w8+lr2.16.4q6x8, T24 = w8+lr2.16.4q8x8), review-weighted LogLoss, paired user bootstrap 2,000 resamples, 95% intervals; value = 100 x (new / ref - 1) in %, negative = better",
+  "source": "anki-rwkv branch sm209, artifacts/small-model/sm209/RESULT.md and sm209-result.json (rule x2 seed_alone a, report_only x2_vs_sm197tth); export choice and answer-time head: branch sm214, RESULT.md",
+  "against": "next-family Tiny two-head retrained in this run (SM183 + SM197's extra pass, seed 2025; SM209 G1) (control c1; scores within 0.0003% of sm197tth)",
+  "rule": "free change: GO when one head changes by <= -0.02% with the CI upper bound below 0 on all three sets (732 set at REF, 732 set at T24, decisive users at REF) and the other head is no worse (change <= +0.02%, CI upper bound <= +0.05%); the arm passed with two seeds and each seed passed alone; this package is seed a",
+  "verdict": "GO (instant)",
+  "pre_registered": true,
+  "seed": "a",
+  "sets": {
+   "732_ref": {
+    "rule_users": 723,
+    "seeds": 1,
+    "instant": {
+     "value": -0.0937,
+     "ci": [
+      -0.1259,
+      -0.0659
+     ],
+     "new_logloss": 0.278037,
+     "control_logloss": 0.278298,
+     "users_better": 442,
+     "users_worse": 281
+    },
+    "curve": {
+     "value": -0.0083,
+     "ci": [
+      -0.0245,
+      0.0073
+     ],
+     "new_logloss": 0.303248,
+     "control_logloss": 0.303273,
+     "users_better": 360,
+     "users_worse": 363
+    }
+   },
+   "732_t24": {
+    "rule_users": 723,
+    "seeds": 1,
+    "instant": {
+     "value": -0.0961,
+     "ci": [
+      -0.1283,
+      -0.0684
+     ],
+     "new_logloss": 0.278252,
+     "control_logloss": 0.278519,
+     "users_better": 446,
+     "users_worse": 275
+    },
+    "curve": {
+     "value": -0.0097,
+     "ci": [
+      -0.0257,
+      0.0052
+     ],
+     "new_logloss": 0.303377,
+     "control_logloss": 0.303406,
+     "users_better": 355,
+     "users_worse": 367
+    }
+   },
+   "decisive_ref": {
+    "rule_users": 761,
+    "seeds": 1,
+    "instant": {
+     "value": -0.1039,
+     "ci": [
+      -0.1661,
+      -0.0612
+     ],
+     "new_logloss": 0.27919,
+     "control_logloss": 0.279481,
+     "users_better": 476,
+     "users_worse": 281
+    },
+    "curve": {
+     "value": 0.0052,
+     "ci": [
+      -0.0057,
+      0.0144
+     ],
+     "new_logloss": 0.303479,
+     "control_logloss": 0.303464,
+     "users_better": 351,
+     "users_worse": 410
+    }
+   }
+  },
+  "versus_replaced": {
+   "key": "sm197tth",
+   "against": "next-family Tiny two-head: SM183 + one extra pass (SM197, sm197tth)",
+   "report_only": true,
+   "arm": "SM207 arm T + SM197's extra pass with curve weight 2 (SM209 arm X2, two seeds)",
+   "sets": {
+    "732_ref": {
+     "rule_users": 723,
+     "seeds": 2,
+     "instant": {
+      "value": -0.0896,
+      "ci": [
+       -0.1222,
+       -0.0622
+      ],
+      "new_logloss": 0.278049,
+      "control_logloss": 0.278298,
+      "users_better": 432,
+      "users_worse": 290
+     },
+     "curve": {
+      "value": -0.0025,
+      "ci": [
+       -0.0219,
+       0.0155
+      ],
+      "new_logloss": 0.303264,
+      "control_logloss": 0.303272,
+      "users_better": 358,
+      "users_worse": 365
+     }
+    },
+    "732_t24": {
+     "rule_users": 723,
+     "seeds": 2,
+     "instant": {
+      "value": -0.0884,
+      "ci": [
+       -0.1209,
+       -0.0609
+      ],
+      "new_logloss": 0.278272,
+      "control_logloss": 0.278519,
+      "users_better": 425,
+      "users_worse": 297
+     },
+     "curve": {
+      "value": -0.003,
+      "ci": [
+       -0.0219,
+       0.0141
+      ],
+      "new_logloss": 0.303397,
+      "control_logloss": 0.303406,
+      "users_better": 355,
+      "users_worse": 368
+     }
+    },
+    "decisive_ref": {
+     "rule_users": 761,
+     "seeds": 2,
+     "instant": {
+      "value": -0.1016,
+      "ci": [
+       -0.1643,
+       -0.0589
+      ],
+      "new_logloss": 0.279198,
+      "control_logloss": 0.279481,
+      "users_better": 475,
+      "users_worse": 286
+     },
+     "curve": {
+      "value": 0.0054,
+      "ci": [
+       -0.0067,
+       0.0194
+      ],
+      "new_logloss": 0.303479,
+      "control_logloss": 0.303463,
+      "users_better": 359,
+      "users_worse": 402
+     }
+    }
+   }
+  }
+ },
+ "use": {
+  "heads": [
+   "curve",
+   "instant",
+   "rating"
+  ],
+  "rule": "two-head model: the six-layer Tiny two-head model with session inputs cooled down with the session-aware teacher, the Big two-head model with session inputs (SM187) (SM207 arm T, seed 2025), then SM197's extra pass (5,500 user passes, 2,750 steps, seed 2025, hard labels, no teacher, session inputs on) with the curve loss weighted 2 (SM209 arm X2, seed a; GO, D-1209-03, D-1210-01). Its curve head (p_curve, intervals, S90) and its instant / rating head (p_imm, p_rating) are both the product. In the Anki fork it is the next family's Tiny two-head model, in the place of the six-layer Tiny two-head model with session inputs plus one extra pass (SM197, sm197tth).",
+  "architecture": "w64-c1-d2p1u1: the six-layer Tiny (streams card 1, deck 2, note 1, preset 1, user 1 layers, six interleaved layer steps) with 98 inputs; same card and note state as the six-layer Tiny (SM130)"
+ },
+ "inputs": {
+  "show_time_intervals": true,
+  "rule": "trained with show-time intervals: the instant query row of review j and the curve query for review j use floor(max(elapsed_seconds_j - duration_j / 1000, 0)) seconds (previous answer to the moment review j is shown), its sin / cos, and the cumulative interval = the card's earlier answer-to-answer intervals + that show-time interval; update rows keep the answer-to-answer interval. The test vectors are built this way (testvectors/make_testvectors.py, the held-out scorer's --inputs e2s-query rows).",
+  "session_inputs": "98 inputs (architecture.json card_features 98, extra_inputs \"session\"): the six session columns of the training code's rwkv/extra_inputs.py (SM179_INPUTS=session) at input indices 24..29 (sm179_gap, sm179_n10, sm179_n60, sm179_sess_min, sm179_sess_pos, sm179_sess_again), from the show time (review id - duration, ms) and answer time of this user's earlier reviews, z-scored with architecture.json inputs.session_scale; the same values on a review's query row and update row; the card / note / deck / preset codes and the calendar move to 30..97. Test vectors carry show_millis, duration_millis and ease per row.",
+  "leak_free": "RWKV_DELETED_CARDS=neighbour: missing-ID flags (features 13-15) always 0"
+ },
+ "testvectors": {
+  "users": [
+   900001,
+   900002
+  ],
+  "source": "synthetic users (no dataset data): scripts/synthetic_testvector_users.py (and its --show-time-layout copy for the show times), read through RWKV_TESTVECTOR_DATA and SM179_TIME_DATA; testvectors/check_testvectors.py PASS"
+ }
+}

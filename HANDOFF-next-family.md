@@ -83,6 +83,19 @@ decisive, both Big models; fix proposed, NOT applied), Tiny ensemble weight 0.72
 - Pending: the Mac Python suites (`just test-py-target qt/tests/test_rwkv_model.py
   qt/tests/test_rwkv_inference_process.py`); release build / tags / HF upload need the user's OK.
 
+## Update 2026-12-10: SM209 Tiny two-head (branch `sm209tth-export`)
+
+- `sm209tth` (six-layer Tiny two-head with session inputs, session-aware teacher and a curve-weighted extra pass,
+  SM207 arm T + SM209 arm X2, seed a) replaces `sm197tth` in the next-family size mapping (D-1209-03 / D-1210-01:
+  instant -0.094%, curve -0.008% on the 732 set vs SM197's path); `sm197tth` stays bundled. Small unchanged.
+- Answer-time head re-fitted (anki-rwkv run SM214, branches `sm214` / `sm214-run`): gate pass, 1.9096 time LogLoss
+  (`sm197tth` 1.9123), recalibration go.
+- Tiny ensemble (`sm209tth`, `sm204tio`): weight 0.66, 732-set go (-0.091% [-0.100, -0.081] vs `sm204tio` alone,
+  723 users; -0.012% vs the old pair at 0.70): `NEXT_TINY_SM209_INSTANT_ENSEMBLE_WEIGHT`. Report section:
+  `docs/rwkv-next-family-2026-12-03.MD`.
+- Pending: the Mac Python suites (`just test-py-target qt/tests/test_rwkv_model.py
+  qt/tests/test_rwkv_inference_process.py`); release build / tags / HF upload need the user's OK.
+
 ## Remaining steps
 
 1. **Ensemble read-out** (after `ENS DONE`; Sonnet medium is enough): read `work/ens/ens-result.json`. `valid` needs

@@ -1,7 +1,7 @@
 // Copyright: Anki Software, LLC and contributors
 // License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
-//! The next family (D-1203-03, D-1203-05): six models trained with the six
+//! The next family (D-1203-03, D-1203-05): models trained with the six
 //! session inputs (SM179, 98 inputs). Compiled into both engines; each test
 //! checks the models of its engine's architecture (Big on the big engine,
 //! Small and the six-layer Tiny on the small engine).
@@ -73,7 +73,7 @@ const Q6: (&str, StatePrecision) = (
 );
 const Q8: (&str, StatePrecision) = ("t24", StatePrecision::CompactLowRank(RankSchedule::DEFAULT));
 
-const MODELS: [Model; 8] = [
+const MODELS: [Model; 9] = [
     Model {
         key: "sm187",
         kind: ModelKind::Sm187,
@@ -124,6 +124,14 @@ const MODELS: [Model; 8] = [
         big: false,
         shipped: Q6,
     },
+    // The SM209 Tiny two-head (D-1209-03, D-1210-01): the next family's Tiny
+    // two-head model since 2026-12-10.
+    Model {
+        key: "sm209tth",
+        kind: ModelKind::Sm209Tth,
+        big: false,
+        shipped: Q8,
+    },
 ];
 
 fn this_engine() -> impl Iterator<Item = &'static Model> {
@@ -140,6 +148,7 @@ fn fixture(key: &str, kind: &str) -> Vec<User> {
         ("sm189tio", "vectors") => include_bytes!("testdata/sm189tio-vectors.json.gz"),
         ("sm204tio", "vectors") => include_bytes!("testdata/sm204tio-vectors.json.gz"),
         ("sm205sio", "vectors") => include_bytes!("testdata/sm205sio-vectors.json.gz"),
+        ("sm209tth", "vectors") => include_bytes!("testdata/sm209tth-vectors.json.gz"),
         ("sm187", "lowrank") => include_bytes!("testdata/sm187-lowrank-vectors.json.gz"),
         ("sm188", "lowrank") => include_bytes!("testdata/sm188-lowrank-vectors.json.gz"),
         ("sm195th", "lowrank") => include_bytes!("testdata/sm195th-lowrank-vectors.json.gz"),
@@ -148,6 +157,7 @@ fn fixture(key: &str, kind: &str) -> Vec<User> {
         ("sm189tio", "lowrank") => include_bytes!("testdata/sm189tio-lowrank-vectors.json.gz"),
         ("sm204tio", "lowrank") => include_bytes!("testdata/sm204tio-lowrank-vectors.json.gz"),
         ("sm205sio", "lowrank") => include_bytes!("testdata/sm205sio-lowrank-vectors.json.gz"),
+        ("sm209tth", "lowrank") => include_bytes!("testdata/sm209tth-lowrank-vectors.json.gz"),
         _ => unreachable!(),
     };
     let mut data = Vec::new();
@@ -520,6 +530,7 @@ fn answer_time_fixture(key: &str) -> Vec<AnswerTimeUser> {
         "sm189tio" => include_bytes!("testdata/sm189tio-time-vectors.json.gz"),
         "sm204tio" => include_bytes!("testdata/sm204tio-time-vectors.json.gz"),
         "sm205sio" => include_bytes!("testdata/sm205sio-time-vectors.json.gz"),
+        "sm209tth" => include_bytes!("testdata/sm209tth-time-vectors.json.gz"),
         _ => unreachable!(),
     };
     let mut data = Vec::new();
@@ -565,7 +576,7 @@ fn rwkv_next_family_answer_time_heads_load_beside_the_weights() {
             let weights = dir.join(format!("weights.{format}.bin"));
             let inputs = answer_time_inputs(load(model, format).layer_plan);
             let expected = match model.key {
-                "sm197tth" | "sm189tio" | "sm204tio" => 346,
+                "sm197tth" | "sm189tio" | "sm204tio" | "sm209tth" => 346,
                 "sm195th" | "sm197sio" | "sm205sio" => 474,
                 _ => 1306,
             };
