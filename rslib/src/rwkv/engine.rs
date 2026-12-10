@@ -7001,7 +7001,11 @@ fn predict_curve(curve: &ReviewCurve, elapsed_seconds: f32) -> f32 {
     if elapsed_seconds <= APP_CURVE_FROM_SECONDS {
         return sigmoid(base_logit + residual);
     }
-    sigmoid(curve.app_floor().logit(elapsed_seconds, base_logit, residual))
+    sigmoid(
+        curve
+            .app_floor()
+            .logit(elapsed_seconds, base_logit, residual),
+    )
 }
 
 /// The softmax mixture of 128 exponential curves (`forgetting_curve` of the
@@ -7055,7 +7059,11 @@ fn app_curve_grid() -> &'static AppCurveGrid {
             .collect();
         let basis = points
             .iter()
-            .flat_map(|&point| scales.iter().map(move |s_space| 0.9_f32.powf(point / *s_space)))
+            .flat_map(|&point| {
+                scales
+                    .iter()
+                    .map(move |s_space| 0.9_f32.powf(point / *s_space))
+            })
             .collect();
         AppCurveGrid {
             knots,
@@ -7087,8 +7095,8 @@ fn ahead_residual_logit(ahead_logits: &[f32], elapsed_seconds: f32) -> f32 {
 ///
 /// - `left[i]`: the residual at the left end of cell `i` (`r(1 day)`, then
 ///   `1e-5 + (1 - 2e-5) * ahead[k]` for the cell starting at knot `k`);
-/// - `floor[0] = L(1 day) + r(1 day)`, `floor[i + 1] = min(floor[i],
-///   L(g_(i+1)) + min(left[i], r(g_(i+1))))`;
+/// - `floor[0] = L(1 day) + r(1 day)`, `floor[i + 1] = min(floor[i], L(g_(i+1))
+///   + min(left[i], r(g_(i+1))))`;
 /// - above 1 day the curve's logit is `min(floor[i], L(t) + min(left[i],
 ///   r(t)))` for `t` in cell `i`.
 ///
@@ -13080,7 +13088,12 @@ order by e.id, e.cid
         for &point in grid.points.iter().chain(&grid.knots) {
             times.extend([point, point * 0.999, point * 1.001, point.next_up_f32()]);
         }
-        times.extend([86_399.0, 86_400.5, 86_401.0, grid.knots[AHEAD_POINTS - 1] * 3.0]);
+        times.extend([
+            86_399.0,
+            86_400.5,
+            86_401.0,
+            grid.knots[AHEAD_POINTS - 1] * 3.0,
+        ]);
         times.retain(|time| *time >= 1.0);
         times.sort_by(f32::total_cmp);
         times.dedup();
@@ -13139,7 +13152,8 @@ order by e.id, e.cid
             vec![0.2, 0.3, 0.5],
             Some((vec![1.0, 5.0, 12.0], vec![-0.5, 0.3, 1.2])),
         );
-        let short_ahead = ReviewCurve::new(vec![-20.0, 20.0, -20.0, 20.0], vec![0.2, 0.3, 0.5], None);
+        let short_ahead =
+            ReviewCurve::new(vec![-20.0, 20.0, -20.0, 20.0], vec![0.2, 0.3, 0.5], None);
         let no_ahead = ReviewCurve::new(vec![], softmax(&[0.5; AHEAD_POINTS]), None);
         for curve in [&power, &short_ahead, &no_ahead] {
             assert!(!curve.has_ahead_residual());
@@ -13152,7 +13166,10 @@ order by e.id, e.cid
         }
         // the Big helpers fall back to the same curve
         assert_eq!(predict_base_curve(&power, 9e5), predict_curve(&power, 9e5));
-        assert_eq!(predict_scored_curve(&power, 9e5), predict_curve(&power, 9e5));
+        assert_eq!(
+            predict_scored_curve(&power, 9e5),
+            predict_curve(&power, 9e5)
+        );
     }
 
     /// The Big app curve against `app_curve.py` (anki-rwkv
@@ -13230,7 +13247,10 @@ order by e.id, e.cid
                 if seconds <= APP_CURVE_FROM_SECONDS {
                     assert_eq!(app.to_bits(), scored.to_bits(), "curve {index} t {seconds}");
                 } else {
-                    assert!(app <= previous, "curve {index} rises at t {seconds}: {previous} -> {app}");
+                    assert!(
+                        app <= previous,
+                        "curve {index} rises at t {seconds}: {previous} -> {app}"
+                    );
                     if scored > previous_scored {
                         scored_rises += 1;
                     }
@@ -13281,9 +13301,15 @@ order by e.id, e.cid
             if !path.exists() {
                 continue;
             }
-            let spec: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let spec: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             let softmax_mixture = spec["curve_head"] == "softmax_mixture";
-            assert_eq!(spec["ahead_residual"], softmax_mixture, "{}", path.display());
+            assert_eq!(
+                spec["ahead_residual"],
+                softmax_mixture,
+                "{}",
+                path.display()
+            );
             if softmax_mixture {
                 assert_eq!(spec["num_points"], AHEAD_POINTS, "{}", path.display());
                 assert_eq!(spec["num_curves"], AHEAD_POINTS, "{}", path.display());
