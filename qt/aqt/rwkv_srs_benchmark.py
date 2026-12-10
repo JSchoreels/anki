@@ -2064,56 +2064,20 @@ class _SrsBenchmarkProcessAdapter:
         return getattr(self._process, name)
 
     def predict_func(self, curve: tuple[Any, Any], elapsed_seconds: int) -> Any:
-        elapsed_seconds_tensor = self._torch.tensor(
-            elapsed_seconds,
-            device=self._process.device,
-        ).view(1, 1)
+        # The upstream runner is the Big two-head model: schedule on the Big
+        # app curve like the app's Rust `predict_curve` (the trained ahead
+        # residual, never rising after 1 day; anki-rwkv issue #5, reported by
+        # mcgrizzz). The residual's time is clamped at its top knot, so
+        # Anki's 36,500-day maximum stays inside the upstream grid.
+        from aqt.rwkv_inference.app_curve import big_app_curve_probability
+
         out_ahead_logits, out_w = curve
-        curve_probs_raw = self._process.rnn.forgetting_curve(
-            out_w, elapsed_seconds_tensor
-        )
-        curve_logits_raw = self._torch.log(curve_probs_raw / (1 - curve_probs_raw))
-        ahead_logit_residual = _safe_srs_benchmark_interp(
-            self._torch,
-            self._process.rnn,
+        return big_app_curve_probability(
+            self._process.rnn.forgetting_curve,
+            out_w,
             out_ahead_logits,
-            elapsed_seconds_tensor,
+            elapsed_seconds,
         )
-        return self._torch.sigmoid(curve_logits_raw + ahead_logit_residual)
-
-
-def _safe_srs_benchmark_interp(
-    torch: Any,
-    rnn: Any,
-    out_ahead_logits: Any,
-    elapsed_seconds: Any,
-) -> Any:
-    elapsed_seconds = torch.clamp(elapsed_seconds.contiguous(), min=1)
-    point_space_raw = torch.exp(
-        torch.linspace(
-            0,
-            rnn.point_spread,
-            rnn.num_points,
-            device=out_ahead_logits.device,
-        )
-    )
-    point_space = 0.5 + (point_space_raw - 1) * (
-        math.e ** (rnn.max_e - rnn.point_spread)
-    )
-    # The upstream interpolation indexes past this grid for Anki's 36,500-day
-    # maximum. Clamp only the ahead residual; the forgetting curve still uses
-    # the actual elapsed time.
-    interpolation_elapsed_seconds = torch.minimum(elapsed_seconds, point_space[-1])
-    right_idx = torch.searchsorted(point_space, interpolation_elapsed_seconds)
-    right_idx = torch.clamp(right_idx, min=1, max=rnn.num_points - 1)
-    left_idx = right_idx - 1
-    xl, xr = point_space[left_idx], point_space[right_idx]
-    yl = torch.gather(out_ahead_logits, dim=-1, index=left_idx)
-    yr = torch.gather(out_ahead_logits, dim=-1, index=right_idx)
-    result = 1e-5 + (1 - 2 * 1e-5) * (
-        yl + (yr - yl) * (interpolation_elapsed_seconds - xl) / (xr - xl)
-    )
-    return result.squeeze(-1)
 
 
 def _torch_dtype(torch: Any, dtype: str) -> Any:

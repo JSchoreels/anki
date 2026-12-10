@@ -102,8 +102,10 @@ decisive, both Big models; fix proposed, NOT applied), Tiny ensemble weight 0.72
    - Only then: merge `next-family` into fork `main` (fetch + merge origin/main first; other agents push campaign work
      there), run the Rust lib tests again, push.
 3. **User decisions (not the agent's):** (a) (done 12-04: answer-time heads trained in SM200 and bundled, see the
-   report's "Answer-time heads" section); (b) apply the Big ahead-residual fix (changes the released Big curve too;
-   +0.15% to +0.24% curve LogLoss recovered); (c) release build / tags / GitHub release / HF upload.
+   report's "Answer-time heads" section); (b) (done: Big ahead-residual fix approved 12-09, on fork main
+   `55b007114`; reported by mcgrizzz in anki-rwkv issue #5; SM213: -0.21% curve LogLoss on the 732 set, -0.12% on the
+   decisive users, the app curve now equal to the published one); (c) release build / tags / GitHub release / HF
+   upload.
 
 ## Decisions taken (by the agent)
 
@@ -119,7 +121,10 @@ decisive, both Big models; fix proposed, NOT applied), Tiny ensemble weight 0.72
 1. (answered 12-04: heads trained in SM200, all six pass; bundled on fork main with tests.)
 2. (answered 12-04: Big F6 rows existed in SM198; see COMPARISON.md.)
 3. (12-04: weight refit, 0.72; 732-set go check queued.)
-4. (answered 12-09: yes, with a monotone rule from 1 day; done on fork main from branch `big-app-curve`, see the
-   fork report's ahead-residual section.)
+4. (closed 12-10: yes, with a monotone rule from 1 day; done on fork main from branch `big-app-curve` (Rust
+   `predict_curve`) and branch `curve-fix-align` (the PyTorch developer runners); reported by mcgrizzz in
+   [anki-rwkv issue #5](https://github.com/JSchoreels/anki-rwkv/issues/5). SM213 on the benchmark reviews: the app
+   curve was +0.220% / +0.224% above the published Big curve (732 set; SM91s2 / SM187), now +0.011% / +0.012%,
+   statistically zero. See the fork report's ahead-residual section.)
 5. Known live-path drift from SM161 (Learning cards shown on a later day get whole days) still shows in the emulated
    reviewer rule: 4.9% of queries, about +0.01% instant LogLoss.

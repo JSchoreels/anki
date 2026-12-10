@@ -150,6 +150,22 @@ Tests: `big_app_curve_*`, `predict_curve_without_ahead_residual_is_unchanged`,
 curve columns with the scored residual curve, and the older Big fixtures (raw-curve columns) check the mixture with
 `predict_base_curve`. The text below is the 12-04 measurement, kept as it was.
 
+**Credit and result (2026-12-10, user OK 12-10 to integrate it):** the gap between the app curve and the published
+Big curve was reported by mcgrizzz in [anki-rwkv issue #5](https://github.com/JSchoreels/anki-rwkv/issues/5). SM213
+scored the three curves on the benchmark reviews (the published curve metric, 95% paired bootstrap):
+
+| Model | Set | Users | App before 12-09 vs published | App with the fix vs published | Fix vs before |
+| --- | --- | --- | --- | --- | --- |
+| Shipped show-time big model (SM91s2) | 732 set | 716 | +0.220% [+0.149, +0.317] | +0.011% [-0.028, +0.047] | -0.209% [-0.302, -0.138] |
+| Big with session inputs (SM187) | 732 set | 716 | +0.224% [+0.150, +0.323] | +0.012% [-0.024, +0.048] | -0.212% [-0.308, -0.139] |
+| Shipped show-time big model (SM91s2) | decisive 765 users | 765 | +0.157% [+0.099, +0.217] | +0.037% [-0.009, +0.088] | -0.120% [-0.184, -0.060] |
+| Big with session inputs (SM187) | decisive 765 users | 765 | +0.162% [+0.104, +0.225] | +0.037% [-0.009, +0.088] | -0.125% [-0.191, -0.064] |
+
+With the fix the app's Big curve is statistically equal to the published one. The PyTorch developer runners
+(`RwkvInferenceProcess.predict_func` in `qt/aqt/rwkv_inference/process.py` and the optional `srs-benchmark` bridge in
+`qt/aqt/rwkv_srs_benchmark.py`) use the same rule since 12-10 (`qt/aqt/rwkv_inference/app_curve.py`, tested on the
+same vectors in `qt/tests/test_rwkv_inference_process.py`); they are not shipped in the app.
+
 The Big two-head models add a residual to the curve's logit: 128 "ahead" logits from the model, interpolated at the
 elapsed time (`interp` in the training code). The runtime computes those logits and even keeps them in the state
 cache (`ReviewCurve::ahead_logits`), but `predict_curve` leaves them out, for the 2026-11-28 Big model and for the new

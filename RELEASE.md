@@ -40,10 +40,13 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 
 #### Fixes
 
+- With the Big model, RWKV-Curve now schedules on the forgetting curve as it was trained and benchmarked, instead of a simplified version that was about 0.2% less accurate; the curve still never rises after 1 day. Intervals, Card Info and the workload forecast follow. Thanks to @mcgrizzz ([anki-rwkv #5](https://github.com/JSchoreels/anki-rwkv/issues/5)).
 - Desktop downloads are smaller, by about 93 MB on macOS: they no longer hold two copies of the RWKV models, or model files the app never reads.
 
 <details>
 <summary><strong>Technical details</strong></summary>
+
+- Big app curve (anki-rwkv issue #5, reported by @mcgrizzz): for the Big two-head models (architecture.json `"ahead_residual": true`) `predict_curve` adds the trained ahead residual to the mixture's logit, as the training code's scorer does, and above 1 day applies a monotone rule (running minimum on the grid "1 day, then the residual knots", residual held at its cell's left value while it rises), so the curve never rises after 1 day, exactly in float32. The definition is anki-rwkv `release/package/big/reference/app_curve.py`; synthetic test vectors in `rslib/src/rwkv/testdata/big-app-curve-vectors.json.gz`. Small and Tiny are bit-identical; no state or cache format change. Scored on the benchmark reviews (SM213, 732 set, 716 users): before the fix the app curve was +0.220% curve LogLoss above the published curve for the shipped show-time big model (SM91s2) and +0.224% for the next Big (SM187); with it +0.011% / +0.012% (statistically zero), a gain of -0.209% / -0.212%. Decisive 765 users: +0.157% / +0.162% before, +0.037% after, -0.120% / -0.125% gained. The PyTorch developer runners (`qt/aqt/rwkv_inference/process.py` and the optional `srs-benchmark` bridge) use the same rule (`qt/aqt/rwkv_inference/app_curve.py`).
 
 - The `aqt` wheel shipped the models in `aqt/rwkv_inference/`, which the app loads, and again in an unread `_aqt/rwkv_inference/` copy. The copy is gone, and the weights' licence notice now sits in each model folder the app loads from.
 - The wheel also leaves out the files that only tests and tools read: the int8 variants, the PyTorch checkpoint and code, and the JSON descriptions. They stay in the source tree.

@@ -1115,10 +1115,7 @@ def test_rwkv_inference_process_preserves_large_elapsed_seconds(
     class FakeRnn:
         def forgetting_curve(self, weights: object, elapsed_seconds: object) -> object:
             elapsed_tensors.append(elapsed_seconds)
-            return torch.tensor([0.8])
-
-        def interp(self, ahead_logits: object, elapsed_seconds: object) -> object:
-            return torch.zeros(1)
+            return torch.full((elapsed_seconds.shape[0],), 0.8)
 
     process = object.__new__(process_module.RwkvInferenceProcess)
     process.device = torch.device("cpu")
@@ -1135,6 +1132,81 @@ def test_rwkv_inference_process_preserves_large_elapsed_seconds(
     assert torch.isfinite(prediction).all()
     assert elapsed_tensors[0].dtype == torch.int64
     assert elapsed_tensors[0].item() == elapsed_seconds
+
+
+def _big_app_curve_vectors() -> dict[str, object]:
+    import gzip
+    import json
+
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "rslib/src/rwkv/testdata/big-app-curve-vectors.json.gz"
+    )
+    with gzip.open(path, "rt", encoding="utf-8") as file:
+        return json.load(file)
+
+
+def _big_mixture() -> object:
+    from functools import partial
+
+    srs_model_rnn = importlib.import_module("rwkv_inference.srs_model_rnn")
+    # The model's own `forgetting_curve` (it reads only these three constants).
+    return partial(
+        srs_model_rnn.SrsRWKVRnn.forgetting_curve,
+        SimpleNamespace(s_point_spread=18.5, num_curves=128, s_max=22),
+    )
+
+
+def test_rwkv_inference_process_big_curve_matches_app_curve_vectors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The PyTorch runner schedules on the Big app curve (anki-rwkv issue #5,
+    reported by mcgrizzz): the trained ahead residual, never rising after
+    1 day. Same synthetic vectors as the Rust `predict_curve` test
+    (anki-rwkv release/package/big/reference/app_curve.py)."""
+    torch = pytest.importorskip("torch")
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "aqt"))
+    process_module = importlib.import_module("rwkv_inference.process")
+    app_curve = importlib.import_module("rwkv_inference.app_curve")
+    vectors = _big_app_curve_vectors()
+    grid, first_knot = app_curve.app_curve_grid()
+    assert first_knot == vectors["first_knot"]
+    assert grid.tolist() == pytest.approx(vectors["grid"], rel=2e-6)
+
+    process = object.__new__(process_module.RwkvInferenceProcess)
+    process.device = torch.device("cpu")
+    process.dtype = torch.float32
+    process.rnn = SimpleNamespace(forgetting_curve=_big_mixture())
+    times = vectors["times"]
+    worst = 0.0
+    changed = 0
+    for curve in vectors["curves"]:
+        weights = torch.tensor(curve["weights"], dtype=torch.float32).view(1, -1)
+        ahead = torch.tensor(curve["ahead"], dtype=torch.float32).view(1, -1)
+        after_one_day = []
+        for elapsed, app, scored in zip(
+            times, curve["app"], curve["scored"], strict=True
+        ):
+            seconds = int(elapsed) if float(elapsed).is_integer() else elapsed
+            predicted = process.predict_func((ahead, weights), seconds)
+            assert predicted.shape == (1,)
+            value = predicted.item()
+            worst = max(worst, abs(value - app))
+            if elapsed <= app_curve.DAY_SECONDS:
+                assert app == scored
+            else:
+                after_one_day.append(value)
+                changed += app != scored
+        # Never rising after 1 day (the float sums of the grid and of a single
+        # time may round apart by an ulp).
+        rises = [b - a for a, b in zip(after_one_day, after_one_day[1:]) if b > a]
+        assert max(rises, default=0.0) <= 1e-7
+    # Knots from torch's float32 exp sit up to 1.1e-6 (relative) from the
+    # reference's numpy knots.
+    assert worst <= 5e-6
+    # The synthetic curves are shaped to make the residual rise after 1 day.
+    assert changed > 0
 
 
 def test_rsbridge_rwkv_answer_time_head_is_optional() -> None:

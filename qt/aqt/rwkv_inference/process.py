@@ -10,6 +10,7 @@ from typing import Any, cast
 
 import torch  # type: ignore[import-not-found]
 
+from .app_curve import big_app_curve_probability
 from .architecture import DEFAULT_ANKI_RWKV_CONFIG
 from .config import DAY_OFFSET_ENCODE_PERIODS, ID_ENCODE_DIMS, ID_SPLIT, RWKV_SUBMODULES
 from .features import (
@@ -150,16 +151,13 @@ class RwkvInferenceProcess:
     def predict_func(
         self, curve: tuple[torch.Tensor, torch.Tensor], elapsed_seconds: int
     ) -> torch.Tensor:
-        elapsed_seconds_tensor = torch.tensor(
-            elapsed_seconds,
-            device=self.device,
-        ).view(1, 1)
+        # The Big app curve: the trained ahead residual on the mixture, never
+        # rising after 1 day (anki-rwkv issue #5, reported by mcgrizzz), the
+        # same rule as the app's Rust `predict_curve`.
         out_ahead_logits, out_w = curve
-        curve_probs_raw = self.rnn.forgetting_curve(out_w, elapsed_seconds_tensor)
-        curve_logits_raw = torch.log(curve_probs_raw / (1 - curve_probs_raw))
-        ahead_logit_residual = self.rnn.interp(out_ahead_logits, elapsed_seconds_tensor)
-        curve_logits = curve_logits_raw + ahead_logit_residual
-        return torch.sigmoid(curve_logits)
+        return big_app_curve_probability(
+            self.rnn.forgetting_curve, out_w, out_ahead_logits, elapsed_seconds
+        )
 
     def _get_tensor(self, row: Mapping[str, object]) -> torch.Tensor:
         features = torch.tensor(

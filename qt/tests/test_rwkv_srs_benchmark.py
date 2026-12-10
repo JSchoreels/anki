@@ -203,9 +203,11 @@ def test_srs_benchmark_adapter_supports_anki_max_interval() -> None:
         num_points = 128
 
         def forgetting_curve(self, weights: Any, elapsed_seconds: Any) -> Any:
-            elapsed_inputs.append(float(elapsed_seconds.item()))
-            elapsed_dtypes.append(elapsed_seconds.dtype)
-            return torch.tensor([0.8])
+            # One query time, or the Big app curve's 68 grid points.
+            if elapsed_seconds.numel() == 1:
+                elapsed_inputs.append(float(elapsed_seconds.item()))
+                elapsed_dtypes.append(elapsed_seconds.dtype)
+            return torch.full((elapsed_seconds.shape[0],), 0.8)
 
     class FakeProcess:
         device = torch.device("cpu")

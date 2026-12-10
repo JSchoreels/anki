@@ -539,7 +539,11 @@ Deck Options → RWKV → Advanced offers three sizes:
   on the time since the last review measured when the card is shown, the time
   Anki gives the model. On those inputs its Instant LogLoss is 0.35% lower and
   its Curve LogLoss 0.06% lower (a tie) than the big model (1 leak-free epoch)
-  (722 held-out users).
+  (722 held-out users). Since 2026-12-09 the app schedules on Big's curve as
+  it was trained and scored, with its learned correction and never rising after
+  1 day; before, the app left the correction out and its Big curve was about
+  0.2% less accurate than the published figures. Reported by mcgrizzz in
+  [anki-rwkv issue #5](https://github.com/JSchoreels/anki-rwkv/issues/5).
 
 The show-time retrain of the release (SM92) stays a preserved choice for profiles
 that already hold it (Deck Options lists it only for them): it is the small

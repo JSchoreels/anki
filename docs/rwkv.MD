@@ -1760,13 +1760,24 @@ When RWKV-Curve is enabled and the desktop RWKV backend is available, the
 reviewer computes each answer button by simulating that rating from the current
 RWKV state. The embedded runtime evaluates the current query plus hypothetical
 Again, Hard, Good, and Easy answer states. Each hypothetical answer state
-returns an RWKV-Curve. Anki evaluates SM40's monotonic power-mixture curve and
-uses it to find the interval at the target retention for that grade. SM40 has
-no learned ahead correction; its constant 1e-5 logit residual is applied as in
-the published reference. The legacy comparison continues to ignore its learned
-piecewise `ahead_logits`, which can make retrievability increase with elapsed
-time. The interval is the first sampled downward crossing of the target; if the
-curve never reaches the target, the configured maximum interval is used.
+returns an RWKV-Curve. Anki evaluates that curve and uses it to find the
+interval at the target retention for that grade. The Small and Tiny models
+(and SM40) use their monotonic power-mixture curve with the constant 1e-5 logit
+residual, as in the published reference; they have no learned ahead correction.
+The Big two-head models (architecture.json `"ahead_residual": true`) add their
+learned piecewise `ahead_logits` residual to the exponential mixture, as the
+training code's scorer does, and since 2026-12-09 the app uses it too (before,
+it ignored the residual and scheduled about 0.2% worse in curve LogLoss than
+the published Big curve; reported by mcgrizzz in
+[anki-rwkv issue #5](https://github.com/JSchoreels/anki-rwkv/issues/5)). The
+residual alone can make retrievability rise with elapsed time, so above 1 day
+`predict_curve` applies a monotone rule: a running minimum on the grid "1 day,
+then the residual knots above 1 day", with the residual held at its cell's left
+value while it rises. The curve then never rises after 1 day, exactly in
+float32; at or below 1 day it is the scored residual curve. The definition is
+anki-rwkv `release/package/big/reference/app_curve.py`. The interval is the
+first sampled downward crossing of the target; if the curve never reaches the
+target, the configured maximum interval is used.
 
 **Enforce Again ≤ Hard ≤ Good ≤ Easy intervals** is enabled by default. It keeps
 `Again <= Hard <= Good <= Easy` for both the target-retention intervals and the
