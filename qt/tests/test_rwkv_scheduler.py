@@ -29030,3 +29030,23 @@ class TestReviewQueueScoresForSessionPreview:
             ),
         ):
             pytest.fail("unscored preview")
+
+
+def test_prewarm_stats_page_scores_matches_graphs_request(monkeypatch) -> None:
+    calls: list[tuple[object, str, dict[str, object]]] = []
+
+    def fake_prepare(reviewer: object, search: str, **kwargs: object) -> str:
+        calls.append((reviewer, search, kwargs))
+        return "ready"
+
+    monkeypatch.setattr(
+        rwkv_scheduler, "prepare_stats_retrievability_scores", fake_prepare
+    )
+    mw = SimpleNamespace(reviewer=None)
+
+    assert rwkv_scheduler.prewarm_stats_page_scores(mw) == "ready"
+
+    ((reviewer, search, kwargs),) = calls
+    assert reviewer.mw is mw
+    assert search == "deck:current"
+    assert kwargs == {"wait_for_warmup": False}

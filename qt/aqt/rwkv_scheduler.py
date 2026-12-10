@@ -7162,6 +7162,10 @@ def search_needs_rwkv_scores(mw: object, search: str) -> bool:
     return _search_needs_smart_due_scores(reviewer, search)
 
 
+# Initial search of the Statistics page (ts/routes/graphs/+page.svelte).
+STATS_PAGE_INITIAL_SEARCH = "deck:current"
+
+
 def prepare_browser_retrievability_scores(
     mw: object,
     search: str,
@@ -7170,6 +7174,24 @@ def prepare_browser_retrievability_scores(
 
     reviewer = getattr(mw, "reviewer", None) or SimpleNamespace(mw=mw)
     return prepare_stats_retrievability_scores(reviewer, search)
+
+
+def prewarm_stats_page_scores(mw: object) -> RwkvStatsPreparationStatus:
+    """Prepare the scores the Statistics page's first graphs request will ask for."""
+
+    start = time.monotonic()
+    reviewer = getattr(mw, "reviewer", None) or SimpleNamespace(mw=mw)
+    status = prepare_stats_retrievability_scores(
+        reviewer,
+        STATS_PAGE_INITIAL_SEARCH,
+        wait_for_warmup=False,
+    )
+    logger.debug(
+        "RWKV stats page prewarm finished: status=%s elapsed_ms=%.1f",
+        status,
+        (time.monotonic() - start) * 1000,
+    )
+    return status
 
 
 def prepare_stats_retrievability_scores(

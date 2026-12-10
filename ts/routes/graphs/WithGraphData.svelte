@@ -198,12 +198,19 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         days: number,
         requestId: number,
     ): Promise<void> {
+        const start = performance.now();
+        // Start the slow graphs request now, so it overlaps the preferences
+        // round trip. Preferences are still applied before the data below.
+        const dataPromise = graphData(search, days);
+        // If this request is superseded while preferences load, nothing awaits
+        // the promise: avoid an unhandled rejection. Errors still reach the
+        // await in the try block below.
+        dataPromise.catch(() => {});
         // ensure the fast-loading preferences come first
         await prefsPromise;
         if (requestId !== activeRequestId) {
             return;
         }
-        const start = performance.now();
         let applied = false;
         let slowTimer: number | undefined;
         loading = true;
@@ -224,7 +231,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             }, 2000);
         }
         try {
-            const data = await graphData(search, days);
+            const data = await dataPromise;
             logGraphTiming("graphs data received", {
                 search,
                 days,

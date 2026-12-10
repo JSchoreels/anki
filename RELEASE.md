@@ -42,7 +42,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 
 - With the Big model, RWKV-Curve now schedules on the forgetting curve as it was trained and benchmarked, instead of a simplified version that was about 0.2% less accurate; the curve still never rises after 1 day. Intervals, Card Info and the workload forecast follow. Thanks to @mcgrizzz ([anki-rwkv #5](https://github.com/JSchoreels/anki-rwkv/issues/5)).
 - Desktop downloads are smaller, by about 93 MB on macOS: they no longer hold two copies of the RWKV models, or model files the app never reads.
-- With RWKV, the Statistics page opens faster: it no longer scores the same cards several times or pauses 2 s to retry while the reviewer is busy.
+- With RWKV, the Statistics page opens faster: it starts scoring as soon as Statistics opens, no longer scores the same cards several times, and no longer pauses 2 s to retry while the reviewer is busy.
 
 <details>
 <summary><strong>Technical details</strong></summary>

@@ -2,9 +2,11 @@
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 from __future__ import annotations
 
+import logging
 import os
 import time
 from collections.abc import Callable
+from concurrent.futures import Future
 from typing import Any
 
 import aqt
@@ -26,6 +28,8 @@ from aqt.utils import (
     tr,
 )
 from aqt.webview import LegacyStatsWebView
+
+logger = logging.getLogger(__name__)
 
 
 class NewDeckStats(QDialog):
@@ -146,7 +150,27 @@ class NewDeckStats(QDialog):
         return path
 
     def refresh(self) -> None:
+        self._start_rwkv_prewarm()
         self.form.web.load_sveltekit_page(self._graphs_page_path(), cache_bust=True)
+
+    def _start_rwkv_prewarm(self) -> None:
+        """Score the page's initial search while the web view starts up."""
+        if self.mw.col is None:
+            return
+
+        def on_done(future: Future) -> None:
+            try:
+                future.result()
+            except Exception:
+                logger.debug("RWKV stats page prewarm failed", exc_info=True)
+
+        import aqt.rwkv_scheduler
+
+        self.mw.taskman.run_in_background(
+            lambda: aqt.rwkv_scheduler.prewarm_stats_page_scores(self.mw),
+            on_done,
+            uses_collection=False,
+        )
 
 
 class DeckStats(QDialog):
