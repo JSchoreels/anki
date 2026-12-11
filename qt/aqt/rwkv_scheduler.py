@@ -3978,6 +3978,25 @@ def _require_reviewer_backend_warmup_current(
         raise _ReviewerBackendWarmupInvalidated
 
 
+@dataclass
+class _BackendWaitBudget:
+    """Share a limit on execution lock contention across one request."""
+
+    remaining_seconds: float
+
+    def acquire_execution_lock(self) -> bool:
+        lock = _reviewer_backend_execution_lock
+        if lock.acquire(blocking=False):
+            return True
+        if self.remaining_seconds <= 0:
+            return False
+        start = time.monotonic()
+        acquired = lock.acquire(timeout=self.remaining_seconds)
+        waited = time.monotonic() - start
+        self.remaining_seconds = max(0.0, self.remaining_seconds - waited)
+        return acquired
+
+
 @contextmanager
 def _try_reviewer_backend_prediction_access(
     *,
@@ -3990,6 +4009,7 @@ def _try_reviewer_backend_prediction_access(
     wait_for_access: bool = False,
     raise_on_busy: bool = False,
     wait_timeout_seconds: float | None = None,
+    wait_budget: _BackendWaitBudget | None = None,
 ) -> Iterator[RwkvReviewerBackend | None]:
     """Claim access to resident backend state for prediction."""
 
@@ -4010,11 +4030,14 @@ def _try_reviewer_backend_prediction_access(
     ):
         yield None
         return
-    acquired = (
-        _reviewer_backend_execution_lock.acquire(timeout=wait_timeout_seconds)
-        if wait_timeout_seconds is not None
-        else _reviewer_backend_execution_lock.acquire(blocking=wait_for_access)
-    )
+    if wait_budget is not None:
+        acquired = wait_budget.acquire_execution_lock()
+    elif wait_timeout_seconds is not None:
+        acquired = _reviewer_backend_execution_lock.acquire(
+            timeout=wait_timeout_seconds
+        )
+    else:
+        acquired = _reviewer_backend_execution_lock.acquire(blocking=wait_for_access)
     if not acquired:
         if raise_on_busy:
             raise _ReviewerBackendPredictionBusy
@@ -7276,6 +7299,8 @@ def _stats_status_after_warmup_miss(
         if _reviewer_backend_warmup_pending(reviewer):
             status = RwkvStatsPreparationStatus.PENDING
         elif _reviewer_backend_warmup_key(reviewer) in _reviewer_backend_warmup_states:
+            # Deleting a reviewer card defers cache restore, but the reviewer
+            # and Statistics can still use the state already in memory.
             return RwkvStatsPreparationStatus.READY
         else:
             status = RwkvStatsPreparationStatus.UNAVAILABLE
@@ -7475,12 +7500,12 @@ def _prepare_stats_retrievability_score_result(  # noqa: PLR0911
             )
             if backend is None:
                 _raise_reviewer_backend_prediction_unavailable(state_token)
-        # Filtered-deck builds already hold the execution lock. All batches
-        # and publication for other requests share one contention deadline.
-        deadline = (
+        # Filtered-deck builds already hold the execution lock. For Statistics,
+        # only time waiting for that lock counts against the shared budget.
+        wait_budget = (
             None
             if warm_up_if_needed
-            else time.monotonic() + _RWKV_STATS_BACKEND_WAIT_SECS
+            else _BackendWaitBudget(_RWKV_STATS_BACKEND_WAIT_SECS)
         )
         phase = "search_scoring"
         search_score_start = time.monotonic()
@@ -7495,7 +7520,7 @@ def _prepare_stats_retrievability_score_result(  # noqa: PLR0911
                 prepare_instant_due=prepare_instant_due,
                 prepare_curve_due=prepare_curve_due,
                 prepare_curve_retrievability=prepare_curve_retrievability,
-                backend_wait_deadline=deadline,
+                wait_budget=wait_budget,
             )
         search_score_elapsed_ms = (time.monotonic() - search_score_start) * 1000
         if search_score_result is not None:
@@ -7518,7 +7543,7 @@ def _prepare_stats_retrievability_score_result(  # noqa: PLR0911
                 curve_due_card_ids=search_score_result.curve_due_card_ids,
                 curve_scores=search_score_result.curve_scores,
                 reuse_generation=recent.generation if recent is not None else 0,
-                wait_timeout_seconds=_remaining_rwkv_stats_wait(deadline),
+                wait_budget=wait_budget,
             )
             if generation is None:
                 _raise_reviewer_backend_prediction_unavailable(state_token)
@@ -7576,7 +7601,7 @@ def _prepare_stats_retrievability_score_result(  # noqa: PLR0911
             scores,
             state_token=state_token,
             instant_due=prepare_instant_due,
-            wait_timeout_seconds=_remaining_rwkv_stats_wait(deadline),
+            wait_budget=wait_budget,
         )
         if generation is None:
             _raise_reviewer_backend_prediction_unavailable(state_token)
@@ -8158,10 +8183,6 @@ def _await_in_flight_rwkv_stats_prepare(
     # The owner remembers a READY result before it resolves the future.
     recent = _recent_rwkv_stats_result(memo_key)
     return status, recent.result if recent is not None else None
-
-
-def _remaining_rwkv_stats_wait(deadline: float | None) -> float | None:
-    return None if deadline is None else max(0.0, deadline - time.monotonic())
 
 
 def _clear_rwkv_stats_result_memo() -> None:
@@ -26624,7 +26645,7 @@ def _rwkv_stats_graph_scores_for_search(
     prepare_instant_due: bool = False,
     prepare_curve_due: bool = False,
     prepare_curve_retrievability: bool = False,
-    backend_wait_deadline: float | None = None,
+    wait_budget: _BackendWaitBudget | None = None,
 ) -> RwkvStatsSearchScoreResult | None:
     start = time.monotonic()
     if not _reviewer_backend_accepts_review_inputs(
@@ -26664,9 +26685,7 @@ def _rwkv_stats_graph_scores_for_search(
                     batch,
                     batch_size=_RWKV_REVIEW_RESCHEDULE_BATCH_SIZE,
                     state_token=state_token,
-                    wait_timeout_seconds=_remaining_rwkv_stats_wait(
-                        backend_wait_deadline
-                    ),
+                    wait_budget=wait_budget,
                 )
                 if predictions is None:
                     return None
@@ -26719,7 +26738,7 @@ def _rwkv_stats_graph_scores_for_search(
             inputs_by_card_id,
             batch_size=batch_size,
             state_token=state_token,
-            wait_timeout_seconds=_remaining_rwkv_stats_wait(backend_wait_deadline),
+            wait_budget=wait_budget,
         )
         if input_scores is None:
             return None
@@ -27487,12 +27506,12 @@ def _rwkv_review_scores_for_inputs(
     batch_size: int,
     state_token: _ReviewerBackendPredictionStateToken | None = None,
     wait_for_access: bool = False,
-    wait_timeout_seconds: float | None = None,
+    wait_budget: _BackendWaitBudget | None = None,
 ) -> list[tuple[int, float]] | None:
     with _try_reviewer_backend_prediction_access(
         expected_state_token=state_token,
         wait_for_access=wait_for_access,
-        wait_timeout_seconds=wait_timeout_seconds,
+        wait_budget=wait_budget,
     ) as backend:
         if backend is None:
             logger.debug("RWKV input scoring skipped: backend busy")
@@ -27706,11 +27725,11 @@ def _rwkv_review_predictions_for_inputs(
     *,
     batch_size: int,
     state_token: _ReviewerBackendPredictionStateToken | None = None,
-    wait_timeout_seconds: float | None = None,
+    wait_budget: _BackendWaitBudget | None = None,
 ) -> list[RwkvReviewPrediction | None] | None:
     with _try_reviewer_backend_prediction_access(
         expected_state_token=state_token,
-        wait_timeout_seconds=wait_timeout_seconds,
+        wait_budget=wait_budget,
     ) as backend:
         if backend is None:
             logger.debug("RWKV input prediction skipped: backend busy")
@@ -30571,12 +30590,11 @@ def _set_rwkv_stats_graph_scores_if_current(
     curve_scores: Sequence[tuple[int, float]] = (),
     instant_due: bool = False,
     reuse_generation: int = 0,
-    wait_timeout_seconds: float | None = None,
+    wait_budget: _BackendWaitBudget | None = None,
 ) -> int | None:
     """Return the installed generation, or None if publication was unsafe.
 
-    `wait_timeout_seconds` bounds the wait for a busy backend; by default a
-    busy backend fails the publication at once.
+    Without a wait budget, a busy backend fails publication immediately.
     """
 
     if (
@@ -30586,7 +30604,7 @@ def _set_rwkv_stats_graph_scores_if_current(
         return None
     with _try_reviewer_backend_prediction_access(
         expected_state_token=state_token,
-        wait_timeout_seconds=wait_timeout_seconds,
+        wait_budget=wait_budget,
     ) as backend:
         if backend is None:
             return None

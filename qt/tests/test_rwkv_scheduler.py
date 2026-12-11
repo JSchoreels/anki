@@ -26999,7 +26999,7 @@ def test_stats_multi_batch_discards_scores_after_prediction_state_change(
         state_token: (
             rwkv_scheduler._ReviewerBackendPredictionStateToken | None
         ) = None,
-        wait_timeout_seconds: float | None = None,
+        wait_budget: rwkv_scheduler._BackendWaitBudget | None = None,
     ) -> list[tuple[int, float]] | None:
         nonlocal lock_thread, predict_calls
         second_contended_batch = mutation == "contention" and predict_calls == 1
@@ -27008,7 +27008,7 @@ def test_stats_multi_batch_discards_scores_after_prediction_state_change(
                 inputs_by_card_id,
                 batch_size=batch_size,
                 state_token=state_token,
-                wait_timeout_seconds=wait_timeout_seconds,
+                wait_budget=wait_budget,
             )
         finally:
             if second_contended_batch:
@@ -27107,8 +27107,8 @@ class _StatsMemoHarness:
         )
         monkeypatch.setattr(
             rwkv_scheduler,
-            "_prepare_reviewer_backend_for_stats",
-            lambda _reviewer: True,
+            "_reviewer_backend_cacheable",
+            lambda _backend=None: True,
         )
         monkeypatch.setattr(
             rwkv_scheduler,
@@ -27218,6 +27218,30 @@ def test_stats_reuses_prewarm_that_completed_after_warmup_check(
     assert [len(call["scores"]) for call in harness.rpc.stats_calls] == [2]
 
 
+def test_stats_uses_only_resident_state_when_cache_restore_is_deferred(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = _StatsMemoHarness(monkeypatch)
+    restore = MagicMock()
+    monkeypatch.setattr(rwkv_scheduler, "_restore_reviewer_backend_cache", restore)
+    with harness.active():
+        rwkv_scheduler.defer_reviewer_backend_cache_restore(
+            harness.reviewer, reason="reviewer card deleted"
+        )
+        status, result = harness.score()
+        rwkv_scheduler._invalidate_reviewer_backend_state(
+            harness.reviewer, reason="state discarded", preserve_cold_fallback=True
+        )
+        cold_status, cold_result = harness.score()
+
+    assert status == rwkv_scheduler.RwkvStatsPreparationStatus.READY
+    assert result is not None
+    assert cold_status == rwkv_scheduler.RwkvStatsPreparationStatus.UNAVAILABLE
+    assert cold_result is None
+    assert harness.backend.prediction_calls == [[1, 2]]
+    restore.assert_not_called()
+
+
 def test_stats_reuses_result_completed_just_before_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -27273,30 +27297,67 @@ def test_stats_busy_republication_defers_without_reloading_inputs(
     assert [len(call["scores"]) for call in harness.rpc.stats_calls] == [2, 0, 2]
 
 
-def test_stats_scoring_and_publication_share_one_deadline(
+@pytest.mark.parametrize("publication_wait", (0.05, 0.25))
+def test_stats_only_charges_lock_waits_to_shared_budget(
     monkeypatch: pytest.MonkeyPatch,
+    publication_wait: float,
 ) -> None:
     harness = _StatsMemoHarness(monkeypatch)
     now = 100.0
-    waits: list[float] = []
-    access = rwkv_scheduler._try_reviewer_backend_prediction_access
+    delays = iter((0.25, 0.125, publication_wait))
+    timeouts: list[float] = []
+    predict = harness.backend.predict_review_requests
 
-    def claim(**kwargs: Any) -> Any:
+    def acquire(blocking: bool = True, timeout: float = -1) -> bool:
         nonlocal now
-        waits.append(kwargs["wait_timeout_seconds"])
-        now += 0.375
-        return access(**kwargs)
+        if not blocking:
+            return False
+        timeouts.append(timeout)
+        delay = next(delays)
+        now += min(timeout, delay)
+        return delay <= timeout
 
+    def slow_load() -> None:
+        nonlocal now
+        now += 0.6
+
+    def slow_predict(
+        requests: Sequence[RwkvReviewPredictionRequest],
+    ) -> list[RwkvReviewPrediction]:
+        nonlocal now
+        now += 0.6
+        return predict(requests)
+
+    harness.on_load = slow_load
+    monkeypatch.setattr(harness.backend, "predict_review_requests", slow_predict)
+    # Score the first card with a curve prediction and the second normally.
+    monkeypatch.setattr(
+        rwkv_scheduler,
+        "_rwkv_curve_enabled_input_build",
+        lambda _, build: replace(
+            build, inputs_by_batch_size={64: build.inputs_by_batch_size[64][:1]}
+        ),
+    )
     monkeypatch.setattr(rwkv_scheduler.time, "monotonic", lambda: now)
     monkeypatch.setattr(rwkv_scheduler, "_RWKV_STATS_BACKEND_WAIT_SECS", 0.5)
     monkeypatch.setattr(
-        rwkv_scheduler, "_try_reviewer_backend_prediction_access", claim
+        rwkv_scheduler,
+        "_reviewer_backend_execution_lock",
+        SimpleNamespace(acquire=acquire, release=lambda: None),
     )
     with harness.active():
-        status, _result = harness.score()
+        status, _result = rwkv_scheduler.stats_retrievability_score_result(
+            harness.reviewer, "deck:current", prepare_curve_retrievability=True
+        )
 
-    assert status == rwkv_scheduler.RwkvStatsPreparationStatus.READY
-    assert waits == [0.5, 0.125]
+    assert timeouts == [0.5, 0.25, 0.125]
+    assert harness.backend.prediction_calls == [[1], [2]]
+    if publication_wait <= 0.125:
+        assert status == rwkv_scheduler.RwkvStatsPreparationStatus.READY
+        assert harness.published_searches() == ["deck:current"]
+    else:
+        assert status == rwkv_scheduler.RwkvStatsPreparationStatus.PENDING
+        assert harness.published_searches() == []
 
 
 @pytest.mark.parametrize(
