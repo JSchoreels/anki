@@ -267,8 +267,9 @@ fn remaining_rwkv_review_minimum(deck: &Deck, config: Option<&DeckConfig>, today
         .filter(|config| config.inner.rwkv_review_instant_order_enabled)
         .map(|config| config.inner.rwkv_review_minimum_reviews_per_day)
         .unwrap_or_default();
-    let (_, reviewed_today) = deck.new_rev_counts(today);
-    (i64::from(minimum) - i64::from(reviewed_today)).clamp(0, u32::MAX as i64) as u32
+    // Not the studied count itself: Custom study lowers it to raise the
+    // review limit, which must not raise the minimum (anki-rwkv issue #7).
+    minimum.saturating_sub(deck.rwkv_reviews_studied_today(today))
 }
 
 #[derive(Debug, Clone)]

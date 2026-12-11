@@ -5139,4 +5139,169 @@ mod test {
         }
         Ok(())
     }
+
+    /// An RWKV-Instant deck for the issue #7 tests (JSchoreels/anki-rwkv):
+    /// review limit `review_limit`, daily minimum `minimum`, and one review
+    /// card per score, all due by FSRS today, so only the RWKV scores decide
+    /// which are due. Returns the card ids in score order.
+    fn issue7_instant_deck(
+        col: &mut Collection,
+        review_limit: u32,
+        minimum: u32,
+        scores: &[f32],
+    ) -> Result<(DeckId, Vec<CardId>)> {
+        let mut deck = col.get_or_create_normal_deck("Default")?;
+        col.set_current_deck(deck.id)?;
+        col.set_deck_rwkv_review_order_with_desired_retention(
+            &mut deck,
+            ReviewCardOrder::RetrievabilityAscending,
+            0.9,
+        );
+        col.set_deck_review_limit(deck.id, review_limit);
+        col.set_deck_rwkv_minimum_reviews(deck.id, minimum);
+        let timing = col.timing_today()?;
+        let mut cards = Vec::new();
+        let mut entries = HashMap::new();
+        for &score in scores {
+            let card_id = add_memory_state_card(
+                col,
+                deck.id,
+                CardQueue::Review,
+                CardType::Review,
+                timing.days_elapsed as i32,
+                2 * 86_400,
+                30.0,
+            )?;
+            cards.push(card_id);
+            entries.insert(
+                card_id,
+                RwkvReviewQueueScoreEntry {
+                    retrievability: score,
+                    intervening_reviews: None,
+                    target_retention: Some(0.9),
+                },
+            );
+        }
+        col.set_rwkv_review_queue_score_entries(deck.id, entries)?;
+        Ok((deck.id, cards))
+    }
+
+    fn issue7_extend_review_limit(col: &mut Collection, deck_id: DeckId, delta: i32) -> Result<()> {
+        col.custom_study(anki_proto::scheduler::CustomStudyRequest {
+            deck_id: deck_id.0,
+            value: Some(
+                anki_proto::scheduler::custom_study_request::Value::ReviewLimitDelta(delta),
+            ),
+        })?;
+        Ok(())
+    }
+
+    fn issue7_record_reviews_today(
+        col: &mut Collection,
+        deck_id: DeckId,
+        reviews: i32,
+    ) -> Result<()> {
+        let today = col.timing_today()?.days_elapsed;
+        let usn = col.usn()?;
+        col.update_deck_stats(
+            today,
+            usn,
+            anki_proto::scheduler::UpdateStatsRequest {
+                deck_id: deck_id.0,
+                review_delta: reviews,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn issue7_increasing_the_review_limit_does_not_pull_every_review_card() -> Result<()> {
+        let mut col = Collection::new();
+        let (deck_id, cards) = issue7_instant_deck(&mut col, 9999, 0, &[0.50, 0.95, 0.96, 0.97])?;
+        assert_eq!(col.queue_as_ids(deck_id), vec![cards[0]]);
+
+        issue7_extend_review_limit(&mut col, deck_id, 9999)?;
+
+        // Only the card RWKV-Instant considers due; the extension raises the
+        // cap and must not become a 9,999-review daily minimum.
+        assert_eq!(col.queue_as_ids(deck_id), vec![cards[0]]);
+        Ok(())
+    }
+
+    #[test]
+    fn issue7_daily_minimum_counts_real_reviews_after_a_review_limit_increase() -> Result<()> {
+        let mut col = Collection::new();
+        let (deck_id, cards) = issue7_instant_deck(&mut col, 9999, 3, &[0.50, 0.95, 0.96, 0.97])?;
+        issue7_record_reviews_today(&mut col, deck_id, 1)?;
+        // Minimum 3, one review done: the due card and one pulled card.
+        assert_eq!(col.queue_as_ids(deck_id), vec![cards[0], cards[1]]);
+
+        issue7_extend_review_limit(&mut col, deck_id, 50)?;
+        assert_eq!(col.queue_as_ids(deck_id), vec![cards[0], cards[1]]);
+
+        // A later review still counts toward the minimum.
+        issue7_record_reviews_today(&mut col, deck_id, 1)?;
+        assert_eq!(col.queue_as_ids(deck_id), vec![cards[0]]);
+
+        // Lowering the limit through Custom study does not count as reviews.
+        issue7_extend_review_limit(&mut col, deck_id, -5)?;
+        assert_eq!(col.queue_as_ids(deck_id), vec![cards[0]]);
+        Ok(())
+    }
+
+    #[test]
+    fn issue7_increasing_the_review_limit_still_raises_the_cap() -> Result<()> {
+        let mut col = Collection::new();
+        let (deck_id, cards) = issue7_instant_deck(&mut col, 1, 0, &[0.50, 0.60, 0.97])?;
+        assert_eq!(col.queue_as_ids(deck_id), vec![cards[0]]);
+
+        issue7_extend_review_limit(&mut col, deck_id, 1)?;
+
+        assert_eq!(col.queue_as_ids(deck_id), vec![cards[0], cards[1]]);
+        Ok(())
+    }
+
+    #[test]
+    fn issue7_congrats_review_limit_message_follows_rwkv_instant() -> Result<()> {
+        let mut col = Collection::new();
+        // Both cards are due by FSRS, neither by RWKV-Instant.
+        let (deck_id, _) = issue7_instant_deck(&mut col, 9999, 0, &[0.95, 0.97])?;
+        assert!(col.queue_as_ids(deck_id).is_empty());
+        assert!(!col.congrats_info()?.review_remaining);
+        // Custom study offers no extra reviews either.
+        assert_eq!(col.custom_study_defaults(deck_id)?.available_review, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn issue7_congrats_reports_rwkv_due_reviews_held_back_by_the_limit() -> Result<()> {
+        let mut col = Collection::new();
+        let (deck_id, cards) = issue7_instant_deck(&mut col, 2, 0, &[0.40, 0.50, 0.95])?;
+        // Two reviews done today use up the limit of 2.
+        issue7_record_reviews_today(&mut col, deck_id, 2)?;
+        assert!(col.queue_as_ids(deck_id).is_empty());
+        assert!(col.congrats_info()?.review_remaining);
+        assert_eq!(col.custom_study_defaults(deck_id)?.available_review, 2);
+
+        // Once the RWKV-due cards are no longer due, nothing is held back,
+        // even though the FSRS due date says otherwise.
+        col.set_rwkv_review_queue_score_entries(
+            deck_id,
+            cards
+                .iter()
+                .map(|&card_id| {
+                    (
+                        card_id,
+                        RwkvReviewQueueScoreEntry {
+                            retrievability: 0.95,
+                            intervening_reviews: None,
+                            target_retention: Some(0.9),
+                        },
+                    )
+                })
+                .collect(),
+        )?;
+        assert!(!col.congrats_info()?.review_remaining);
+        Ok(())
+    }
 }

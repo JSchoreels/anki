@@ -41,6 +41,10 @@ use crate::text::sanitize_html_no_images;
 define_newtype!(DeckId, i64);
 
 const RWKV_RESPECT_SUBDECK_MINIMUMS_KEY: &str = "jschoreels.rwkv.respect_subdeck_minimums";
+/// Today's net Custom study change to the deck's review limit, stored as
+/// `{"day": <day>, "reviews": <delta>}`. Custom study changes the limit by
+/// lowering the deck's studied count, which the RWKV daily minimum also reads.
+const RWKV_REVIEW_LIMIT_EXTENSION_KEY: &str = "jschoreels.rwkv.review_limit_extension";
 
 impl DeckId {
     pub(crate) fn or(self, other: DeckId) -> Self {
@@ -73,6 +77,20 @@ impl Deck {
                     .and_then(serde_json::Value::as_bool)
             })
             .unwrap_or(false)
+    }
+
+    /// Reviews studied in this deck today, for the RWKV daily minimum: the
+    /// studied count without today's Custom study review-limit changes. A
+    /// change made by a client that does not record it can only make the
+    /// count negative, which counts as no reviews.
+    pub(crate) fn rwkv_reviews_studied_today(&self, today: u32) -> u32 {
+        let (_, studied) = self.new_rev_counts(today);
+        let extension = if self.common.last_day_studied == today {
+            rwkv_review_limit_extension(&self.common, today)
+        } else {
+            0
+        };
+        (i64::from(studied) + extension).clamp(0, i64::from(u32::MAX)) as u32
     }
 
     pub(crate) fn set_rwkv_respect_subdeck_minimums(&mut self, enabled: bool) -> Result<()> {
@@ -193,6 +211,43 @@ impl Deck {
     }
 }
 
+/// Today's recorded Custom study review-limit change, or 0.
+fn rwkv_review_limit_extension(common: &DeckCommon, today: u32) -> i64 {
+    serde_json::from_slice::<serde_json::Value>(&common.other)
+        .ok()
+        .and_then(|other| {
+            let extension = other.get(RWKV_REVIEW_LIMIT_EXTENSION_KEY)?;
+            (extension.get("day")?.as_u64()? == u64::from(today))
+                .then(|| extension.get("reviews")?.as_i64())
+                .flatten()
+        })
+        .unwrap_or(0)
+}
+
+/// Records a Custom study review-limit change of `delta` reviews made today,
+/// so the RWKV daily minimum can tell it apart from reviews. Call it with the
+/// same delta that is subtracted from the studied count.
+pub(crate) fn record_rwkv_review_limit_extension(common: &mut DeckCommon, today: u32, delta: i32) {
+    if delta == 0 {
+        return;
+    }
+    let mut other: serde_json::Map<String, serde_json::Value> = if common.other.is_empty() {
+        Default::default()
+    } else if let Ok(other) = serde_json::from_slice(&common.other) {
+        other
+    } else {
+        return;
+    };
+    let reviews = rwkv_review_limit_extension(common, today) + i64::from(delta);
+    other.insert(
+        RWKV_REVIEW_LIMIT_EXTENSION_KEY.into(),
+        serde_json::json!({ "day": today, "reviews": reviews }),
+    );
+    if let Ok(bytes) = serde_json::to_vec(&other) {
+        common.other = bytes;
+    }
+}
+
 impl Collection {
     pub fn get_or_create_normal_deck(&mut self, human_name: &str) -> Result<Deck> {
         let name = NativeDeckName::from_human_name(human_name);
@@ -259,6 +314,47 @@ mod test {
             serde_json::from_slice::<serde_json::Value>(&deck.common.other)?,
             serde_json::json!({"addon": {"keep": true}})
         );
+        Ok(())
+    }
+
+    #[test]
+    fn rwkv_reviews_studied_today_ignores_review_limit_extensions() -> Result<()> {
+        const TODAY: u32 = 100;
+        let mut deck = Deck::new_normal();
+        deck.common.other = br#"{"addon":{"keep":true}}"#.to_vec();
+        deck.common.last_day_studied = TODAY;
+        deck.common.review_studied = 3;
+        // Custom study: +50, then -10, as `extend_limits` applies them.
+        for delta in [50, -10] {
+            deck.common.review_studied -= delta;
+            super::record_rwkv_review_limit_extension(&mut deck.common, TODAY, delta);
+        }
+        assert_eq!(deck.common.review_studied, -37);
+        assert_eq!(deck.rwkv_reviews_studied_today(TODAY), 3);
+
+        // Survives the legacy JSON used by sync.
+        let legacy: DeckSchema11 = deck.clone().into();
+        let restored: Deck =
+            serde_json::from_slice::<DeckSchema11>(&serde_json::to_vec(&legacy)?)?.into();
+        assert_eq!(restored.rwkv_reviews_studied_today(TODAY), 3);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&restored.common.other)?["addon"],
+            serde_json::json!({"keep": true})
+        );
+
+        // Yesterday's record does not apply to a new day.
+        deck.common.last_day_studied = TODAY + 1;
+        deck.common.review_studied = 2;
+        assert_eq!(deck.rwkv_reviews_studied_today(TODAY + 1), 2);
+        super::record_rwkv_review_limit_extension(&mut deck.common, TODAY + 1, 5);
+        deck.common.review_studied -= 5;
+        assert_eq!(deck.rwkv_reviews_studied_today(TODAY + 1), 2);
+
+        // An unrecorded increase (another client) counts as no reviews.
+        let mut other_client = Deck::new_normal();
+        other_client.common.last_day_studied = TODAY;
+        other_client.common.review_studied = -9_939;
+        assert_eq!(other_client.rwkv_reviews_studied_today(TODAY), 0);
         Ok(())
     }
 

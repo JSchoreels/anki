@@ -56,6 +56,9 @@ impl Collection {
         let mutator = |c: &mut DeckCommon| {
             c.new_studied -= new_delta;
             c.review_studied -= review_delta;
+            // Keeps a review-limit increase from raising the RWKV daily minimum
+            // (anki-rwkv issue #7).
+            super::record_rwkv_review_limit_extension(c, today, review_delta);
         };
         if let Some(mut deck) = self.storage.get_deck(did)? {
             self.update_deck_stats_single(today, usn, &mut deck, mutator)?;

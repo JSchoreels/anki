@@ -357,6 +357,15 @@ minimums** appear in Daily Limits in either layout; **New cards ignore minimum
 reviews** is greyed out while the minimum is 0. Instant workload forecasts follow
 the same order.
 
+With Instant, a review is due when RWKV predicts its recall has dropped below
+the target, not when its FSRS due date has passed. The Congratulations screen
+says the review limit was reached only when the limit holds back reviews that
+Instant considers due, and Custom study's **Available review cards** counts the
+same reviews. **Increase today's review card limit** only raises the cap: it
+shows more cards only when the limit was holding some back, and it does not
+change **Minimum reviews per day**, which keeps counting the reviews actually
+done today.
+
 ### Can RWKV-Instant repeat a card when same-day reviews are disabled?
 
 Turning off **Allow same day review for (re)learning steps** blocks ordinary
