@@ -957,7 +957,10 @@ impl crate::services::SchedulerService for Collection {
         )
     }
 
-    fn set_rwkv_stats_graph_scores(&mut self, input: RwkvStatsGraphScoresRequest) -> Result<()> {
+    fn set_rwkv_stats_graph_scores(
+        &mut self,
+        input: RwkvStatsGraphScoresRequest,
+    ) -> Result<generic::Int64> {
         let mut scores = HashMap::with_capacity(input.scores.len());
         for score in input.scores {
             require!(
@@ -988,6 +991,12 @@ impl crate::services::SchedulerService for Collection {
             );
         }
         self.set_rwkv_stats_graph_score_entries(input.search, scores, input.instant_due)
+            .map(Into::into)
+    }
+
+    fn reuse_rwkv_stats_graph_scores(&mut self, input: generic::Int64) -> Result<generic::Bool> {
+        self.reuse_rwkv_stats_graph_scores(input.val)
+            .map(Into::into)
     }
 
     fn set_rwkv_card_info_score(&mut self, input: RwkvCardInfoScoreRequest) -> Result<()> {

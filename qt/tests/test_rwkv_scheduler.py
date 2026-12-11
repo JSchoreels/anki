@@ -23500,11 +23500,11 @@ def test_concurrent_stats_search_retries_after_backend_contention(
         original_publish = rwkv_scheduler._set_rwkv_stats_graph_scores_if_current
         publish_attempts = 0
 
-        def publish(*args: Any, **kwargs: Any) -> bool:
+        def publish(*args: Any, **kwargs: Any) -> int | None:
             nonlocal publish_attempts
             publish_attempts += 1
             if publish_attempts == 1:
-                return False
+                return None
             return original_publish(*args, **kwargs)
 
         monkeypatch.setattr(
@@ -26112,6 +26112,7 @@ class _RwkvQueueScoreRpc:
             scheduler_pb2.RwkvReviewQueueInterveningReviewsRequest
         ] = []
         self.stats_calls: list[dict[str, object]] = []
+        self.stats_generations: dict[str, int] = {}
         self.card_info_calls: list[dict[str, object]] = []
         self.preset_id_calls: list[list[int]] = []
         self.active_scores: dict[int, float] = {}
@@ -26160,10 +26161,18 @@ class _RwkvQueueScoreRpc:
         search: str,
         scores: list[object],
         instant_due: bool = False,
-    ) -> None:
+    ) -> int:
         self.stats_calls.append(
             {"search": search, "scores": scores, "instant_due": instant_due}
         )
+        if search == rwkv_scheduler.RWKV_FILTERED_BUILD_SNAPSHOT_KEY:
+            return 0
+        generation = len(self.stats_calls)
+        self.stats_generations[search] = generation
+        return generation
+
+    def reuse_rwkv_stats_graph_scores(self, generation: int) -> bool:
+        return generation in self.stats_generations.values()
 
     def set_rwkv_card_info_score(self, message: Any) -> None:
         card_id = getattr(message, "card_id")
@@ -27150,7 +27159,7 @@ class _StatsMemoHarness:
         return [call["search"] for call in self.rpc.stats_calls]
 
 
-def test_stats_score_result_reuses_recent_ready_result_and_republishes(
+def test_stats_score_result_reuses_recent_ready_result_without_republishing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     harness = _StatsMemoHarness(monkeypatch)
@@ -27178,8 +27187,116 @@ def test_stats_score_result_reuses_recent_ready_result_and_republishes(
     assert second.input_build.parsed_cards == 2
     assert second.input_build.inputs_by_batch_size == {}
     assert second.input_build.elapsed_since_secs_by_card_id == {}
-    # Every call publishes, so the graphs request finds its search entry.
-    assert harness.published_searches() == ["deck:current"] * 3
+    assert harness.published_searches() == ["deck:current"]
+
+
+def test_stats_reuses_prewarm_that_completed_after_warmup_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = _StatsMemoHarness(monkeypatch)
+    ready = rwkv_scheduler.RwkvStatsPreparationStatus.READY
+
+    def finish_prewarm(_reviewer: object) -> bool:
+        # The request saw a pending restore, but it completed before the
+        # request could clear scores or decide whether to tell the UI to retry.
+        monkeypatch.setattr(
+            rwkv_scheduler, "_prepare_reviewer_backend_for_stats", lambda _: True
+        )
+        assert rwkv_scheduler.prewarm_stats_page_scores(harness.reviewer.mw) == ready
+        return False
+
+    with harness.active():
+        monkeypatch.setattr(
+            rwkv_scheduler, "_prepare_reviewer_backend_for_stats", finish_prewarm
+        )
+        status = prepare_stats_retrievability_scores(
+            harness.reviewer, "deck:current", wait_for_warmup=False
+        )
+
+    assert status == ready
+    assert harness.backend.prediction_calls == [[1, 2]]
+    assert [len(call["scores"]) for call in harness.rpc.stats_calls] == [2]
+
+
+def test_stats_reuses_result_completed_just_before_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = _StatsMemoHarness(monkeypatch)
+    begin = rwkv_scheduler._begin_rwkv_stats_prepare
+
+    def complete_before_claim(key: rwkv_scheduler.RwkvStatsPrepareKey) -> Any:
+        monkeypatch.setattr(rwkv_scheduler, "_begin_rwkv_stats_prepare", begin)
+        assert (
+            rwkv_scheduler.prewarm_stats_page_scores(harness.reviewer.mw)
+            == rwkv_scheduler.RwkvStatsPreparationStatus.READY
+        )
+        return begin(key)
+
+    monkeypatch.setattr(
+        rwkv_scheduler, "_begin_rwkv_stats_prepare", complete_before_claim
+    )
+    with harness.active():
+        status, result = harness.score()
+
+    assert status == rwkv_scheduler.RwkvStatsPreparationStatus.READY
+    assert result is not None
+    assert harness.backend.prediction_calls == [[1, 2]]
+    assert harness.input_loads == 1
+
+
+def test_stats_busy_republication_defers_without_reloading_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = _StatsMemoHarness(monkeypatch)
+    monkeypatch.setattr(rwkv_scheduler, "_RWKV_STATS_BACKEND_WAIT_SECS", 0.0)
+    release = threading.Event()
+    with harness.active():
+        harness.score()
+        # A different publisher has replaced the snapshot in Rust.
+        rwkv_scheduler._set_rwkv_stats_graph_scores(
+            harness.reviewer, "deck:current", []
+        )
+        holder = _start_multi_batch_execution_lock_holder(release)
+        try:
+            status, result = harness.score()
+        finally:
+            release.set()
+            holder.join(timeout=5)
+        retry_status, retry = harness.score()
+        harness.score()
+
+    assert (status, result) == (rwkv_scheduler.RwkvStatsPreparationStatus.PENDING, None)
+    assert retry_status == rwkv_scheduler.RwkvStatsPreparationStatus.READY
+    assert retry is not None
+    assert harness.input_loads == 1
+    assert harness.backend.prediction_calls == [[1, 2]]
+    assert [len(call["scores"]) for call in harness.rpc.stats_calls] == [2, 0, 2]
+
+
+def test_stats_scoring_and_publication_share_one_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = _StatsMemoHarness(monkeypatch)
+    now = 100.0
+    waits: list[float] = []
+    access = rwkv_scheduler._try_reviewer_backend_prediction_access
+
+    def claim(**kwargs: Any) -> Any:
+        nonlocal now
+        waits.append(kwargs["wait_timeout_seconds"])
+        now += 0.375
+        return access(**kwargs)
+
+    monkeypatch.setattr(rwkv_scheduler.time, "monotonic", lambda: now)
+    monkeypatch.setattr(rwkv_scheduler, "_RWKV_STATS_BACKEND_WAIT_SECS", 0.5)
+    monkeypatch.setattr(
+        rwkv_scheduler, "_try_reviewer_backend_prediction_access", claim
+    )
+    with harness.active():
+        status, _result = harness.score()
+
+    assert status == rwkv_scheduler.RwkvStatsPreparationStatus.READY
+    assert waits == [0.5, 0.125]
 
 
 @pytest.mark.parametrize(

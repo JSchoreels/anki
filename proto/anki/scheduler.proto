@@ -117,9 +117,10 @@ service SchedulerService {
   rpc UpdateRwkvReviewQueueInterveningReviews(
       RwkvReviewQueueInterveningReviewsRequest) returns (generic.Empty);
   // Installs a transient desktop-only RWKV retrievability map used by stats
-  // graphs. Scores are scoped to the supplied search.
+  // graphs. Returns the generation of this search's snapshot, or zero for
+  // a one-use filtered deck build.
   rpc SetRwkvStatsGraphScores(RwkvStatsGraphScoresRequest)
-      returns (generic.Empty);
+      returns (generic.Int64);
   // Installs or clears a transient desktop-only RWKV retrievability score
   // computed while rendering card info.
   rpc SetRwkvCardInfoScore(RwkvCardInfoScoreRequest) returns (generic.Empty);
@@ -163,6 +164,9 @@ service SchedulerService {
   // Comparison-only predictions. These do not change card or review state.
   rpc FsrsSixCurrentScores(cards.CardIds) returns (Fsrs6CurrentScoresResponse);
   rpc FsrsSixComparisonFingerprint(generic.String) returns (generic.String);
+  // Make a previously installed stats snapshot current again if it is still
+  // present in this collection on the current scheduler day.
+  rpc ReuseRwkvStatsGraphScores(generic.Int64) returns (generic.Bool);
 }
 
 // Implicitly includes any of the above methods that are not listed in the

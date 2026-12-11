@@ -12,6 +12,8 @@ use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicI64;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -193,6 +195,7 @@ struct RwkvRetrievabilityScore {
 
 #[derive(Debug, Clone)]
 struct RwkvStatsGraphScores {
+    generation: i64,
     search: String,
     /// `search` in normalized form, so a search can find the scores prepared
     /// for exactly that search.
@@ -427,20 +430,26 @@ impl RwkvRetrievabilityScores {
         search: String,
         scores: HashMap<CardId, RwkvStatsGraphScoreEntry>,
         instant_due: bool,
-    ) {
+    ) -> i64 {
         if search == RWKV_FILTERED_BUILD_SNAPSHOT_KEY {
             self.pending_filtered_build_scores = Some(RwkvStatsGraphScores {
+                generation: 0,
                 search,
                 normalized_search: None,
                 instant_due,
                 scores,
             });
-            return;
+            return 0;
         }
+        // Never recycle a generation when the store is cleared or a collection
+        // is reopened. The desktop memo lives in this same process.
+        static NEXT_GENERATION: AtomicI64 = AtomicI64::new(1);
+        let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
         let normalized_search = normalize_search(&search).ok();
         self.stats_graph_scores
             .retain(|entry| entry.search != search);
         self.stats_graph_scores.push_back(RwkvStatsGraphScores {
+            generation,
             search,
             normalized_search,
             instant_due,
@@ -449,6 +458,7 @@ impl RwkvRetrievabilityScores {
         while self.stats_graph_scores.len() > MAX_RWKV_STATS_GRAPH_SEARCHES {
             self.stats_graph_scores.pop_front();
         }
+        generation
     }
 
     fn set_review_queue_scores(
@@ -968,6 +978,7 @@ impl Collection {
             })
             .collect();
         self.set_rwkv_stats_graph_score_entries(search, scores, false)
+            .map(|_| ())
     }
 
     pub(crate) fn set_rwkv_stats_graph_score_entries(
@@ -975,12 +986,35 @@ impl Collection {
         search: String,
         scores: HashMap<CardId, RwkvStatsGraphScoreEntry>,
         instant_due: bool,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         let days_elapsed = self.timing_today()?.days_elapsed;
-        self.rwkv_retrievability_scores_mut(days_elapsed)
+        let generation = self
+            .rwkv_retrievability_scores_mut(days_elapsed)
             .set_stats_graph_scores(search, scores, instant_due);
         self.clear_empty_rwkv_retrievability_scores();
-        Ok(())
+        Ok(generation)
+    }
+
+    pub(crate) fn reuse_rwkv_stats_graph_scores(&mut self, generation: i64) -> Result<bool> {
+        let today = self.timing_today()?.days_elapsed;
+        let Some(store) = self.state.rwkv_retrievability_scores.as_mut() else {
+            return Ok(false);
+        };
+        if store.days_elapsed != today || generation == 0 {
+            return Ok(false);
+        }
+        let entries = &mut store.stats_graph_scores;
+        let Some(index) = entries
+            .iter()
+            .position(|entry| entry.generation == generation)
+        else {
+            return Ok(false);
+        };
+        // Match a fresh publication for unscoped lookups and eviction order.
+        if let Some(entry) = entries.remove(index) {
+            entries.push_back(entry);
+        }
+        Ok(true)
     }
 
     /// Moves the scores prepared for a filtered deck build into use by the
@@ -1104,6 +1138,71 @@ mod test {
     use super::*;
 
     #[test]
+    fn stats_snapshot_reuse_restores_priority_and_rejects_replaced_scores() -> Result<()> {
+        let mut col = Collection::new();
+        let day = col.timing_today()?.days_elapsed;
+        let cid = CardId(1);
+        let entry = RwkvStatsGraphScoreEntry {
+            retrievability: 0.9,
+            curve_retrievability: None,
+            intervening_reviews: None,
+            target_retention: None,
+            curve_due: false,
+        };
+        let generation = col.set_rwkv_stats_graph_score_entries(
+            "deck:current".into(),
+            HashMap::from([(cid, entry)]),
+            false,
+        )?;
+        col.set_rwkv_stats_graph_scores("".into(), HashMap::from([(cid, 0.1)]))?;
+        assert_eq!(col.rwkv_retrievability_score_for_day(cid, day), Some(0.1));
+        assert!(col.reuse_rwkv_stats_graph_scores(generation)?);
+        assert_eq!(col.rwkv_retrievability_score_for_day(cid, day), Some(0.9));
+
+        col.set_rwkv_stats_graph_scores("deck:current".into(), HashMap::new())?;
+        assert!(!col.reuse_rwkv_stats_graph_scores(generation)?);
+        Ok(())
+    }
+
+    #[test]
+    fn stats_snapshot_reuse_requires_the_same_day_and_resident_entry() -> Result<()> {
+        let mut col = Collection::new();
+        let generation =
+            col.set_rwkv_stats_graph_score_entries("".into(), HashMap::new(), false)?;
+        assert!(!Collection::new().reuse_rwkv_stats_graph_scores(generation)?);
+        for i in 0..MAX_RWKV_STATS_GRAPH_SEARCHES {
+            col.set_rwkv_stats_graph_scores(format!("cid:{i}"), HashMap::new())?;
+        }
+        assert!(!col.reuse_rwkv_stats_graph_scores(generation)?);
+
+        let current = col.set_rwkv_stats_graph_score_entries("".into(), HashMap::new(), false)?;
+        assert!(col.reuse_rwkv_stats_graph_scores(current)?);
+        col.state
+            .rwkv_retrievability_scores
+            .as_mut()
+            .unwrap()
+            .days_elapsed += 1;
+        assert!(!col.reuse_rwkv_stats_graph_scores(current)?);
+        Ok(())
+    }
+
+    #[test]
+    fn filtered_build_scores_are_never_reusable() -> Result<()> {
+        let mut col = Collection::new();
+        let generation = col.set_rwkv_stats_graph_score_entries(
+            RWKV_FILTERED_BUILD_SNAPSHOT_KEY.into(),
+            HashMap::new(),
+            false,
+        )?;
+        assert_eq!(generation, 0);
+        assert!(!col.reuse_rwkv_stats_graph_scores(generation)?);
+        assert!(col.begin_rwkv_filtered_build_scores()?);
+        col.finish_rwkv_filtered_build_scores();
+        assert!(!col.begin_rwkv_filtered_build_scores()?);
+        Ok(())
+    }
+
+    #[test]
     fn rwkv_score_resolver_shares_source_priority_between_lookup_forms() {
         let card_info_card = CardId(1);
         let review_queue_card = CardId(2);
@@ -1155,6 +1254,7 @@ mod test {
                 scores: Arc::new(review_queue_scores),
             }),
             stats_graph_scores: VecDeque::from([RwkvStatsGraphScores {
+                generation: 1,
                 search: "deck:current".into(),
                 normalized_search: None,
                 instant_due: false,
