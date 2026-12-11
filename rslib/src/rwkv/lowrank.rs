@@ -229,9 +229,9 @@ fn unpack6(bytes: &[u8]) -> [i8; 4] {
     std::array::from_fn(|i| (((word >> (6 * i)) as u8) << 2) as i8 >> 2)
 }
 
-/// Checks a stored block (sizes, scales, codes) and writes the matrix it
-/// stores (`HEADS * HEAD_SIZE * HEAD_SIZE` values).
-pub(super) fn decode_block(block: &[u8], factors: Factors, matrix: &mut [f32]) -> io::Result<()> {
+/// Validate without reconstructing the matrix. Even at MAX_RANK, a sum of
+/// eight products of factors bounded by 127 * f16::MAX cannot overflow f32.
+pub(super) fn validate_block(block: &[u8], factors: Factors) -> io::Result<usize> {
     let (_, rank) = header(block, factors)?;
     for chunk in block[2..].chunks_exact(factors.vector_bytes()) {
         let scale = f16::from_bits(u16::from_le_bytes([chunk[0], chunk[1]])).to_f32();
@@ -248,6 +248,12 @@ pub(super) fn decode_block(block: &[u8], factors: Factors, matrix: &mut [f32]) -
             return Err(invalid("out-of-range factor code"));
         }
     }
+    Ok(rank)
+}
+
+/// Checks a stored block and writes the matrix it stores.
+pub(super) fn decode_block(block: &[u8], factors: Factors, matrix: &mut [f32]) -> io::Result<()> {
+    let rank = validate_block(block, factors)?;
     reconstruct(block, rank, factors, matrix);
     if !all_finite(matrix) {
         return Err(invalid("non-finite matrix value"));
@@ -332,20 +338,21 @@ pub(super) fn encode_layer(
             previous,
             v,
             out,
+            reconstruct: true,
         }],
         schedule,
         factors,
     );
 }
 
-/// One layer write of a batch (`encode_layers`): the float update (replaced
-/// by the stored reconstruction), the previous write's factors, the value
-/// vector, and the buffer the block is appended to.
+/// One layer write of a batch (`encode_layers`).
 pub(super) struct LayerWrite<'a> {
     pub(super) matrix: &'a mut [f32],
     pub(super) previous: Previous<'a>,
     pub(super) v: &'a [f32],
     pub(super) out: &'a mut Vec<u8>,
+    /// Replace the float update with the decoded product for a later read.
+    pub(super) reconstruct: bool,
 }
 
 /// The widest supported solve holds the heads of four independent layer writes.
@@ -378,8 +385,8 @@ pub(super) fn batch_writes() -> usize {
 /// Encodes independent layer writes (`encode_layer` each), `L / HEADS` at a
 /// time: the heads of those writes are the lanes of one solve, so their
 /// small eigen problems run together, lane by lane in SIMD registers. Every
-/// write gets exactly the bytes and the matrix `encode_layer` gives it alone
-/// (each lane does the same operations in the same order).
+/// write gets exactly the bytes and, when requested, the reconstructed matrix
+/// that `encode_layer` gives it alone.
 ///
 /// Everything lives in fixed-size stack arrays (no allocation on the
 /// factored path); the stored matrix is the product of the rounded factors
@@ -533,7 +540,9 @@ fn encode_batch_impl<const L: usize>(
                 quantize_vector(vector, factors, &mut out[at..at + vector_bytes]);
                 at += vector_bytes;
             }
-            product(left, right, head_matrix);
+            if write.reconstruct {
+                product(left, right, head_matrix);
+            }
         }
     }
 }
@@ -1984,6 +1993,7 @@ mod tests {
                     matrix,
                     v,
                     out,
+                    reconstruct: true,
                 })
                 .collect();
             encode_layers::<L>(&mut layer_writes, schedule, factors);
@@ -2465,6 +2475,7 @@ mod tests {
                             out.clear();
                             LayerWrite {
                                 matrix,
+                                reconstruct: true,
                                 previous: if previous.is_empty() {
                                     Previous::Fresh
                                 } else {

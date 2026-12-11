@@ -39,7 +39,7 @@
 //!   `tiny-one-new=sm101@D:/models/new/weights.f32.bin` or
 //!   `x=sm72e25+sm101@D:/w.bin` (main model, then the RWKV-Instant model beside
 //!   it). `kind` is a `ModelKind` key; a path replaces the bundled weights of
-//!   that kind. Default `big-pair,small-pair`; `tiny-pair` = SM106 + SM101.
+//!   that kind. Default `big-pair,small-pair`. See `NAMED` for the model pairs.
 //! - `ANKI_SPEED_OPS`: comma list of `build`, `load`, `score`, `state` (default
 //!   `build`). `load` and `score` reuse the store / state of a `build` earlier
 //!   in the process, else the store a previous process left in the work folder,
@@ -47,10 +47,11 @@
 //!   note state bytes (it serializes a snapshot, so keep it out of RAM runs).
 //! - `ANKI_SPEED_ITERATIONS` (default 1): runs of each op in this process;
 //!   iteration 0 of a fresh process is the cold run, later ones are warm.
-//! - `ANKI_SPEED_PRECISION` (default `compact_cards_int8`, the app's default),
-//!   `ANKI_SPEED_CHUNK` (default 16384), `ANKI_SPEED_WORK_DIR` (default
-//!   `<collection folder>/speed-work`), `ANKI_SPEED_OUT` (JSON lines appended
-//!   per run).
+//! - `ANKI_SPEED_PRECISION` defaults to `compact_cards_int8` in the benchmark.
+//!   Set it to `compact_lowrank` to match the desktop default.
+//! - `ANKI_SPEED_CHUNK` defaults to 16384.
+//! - `ANKI_SPEED_WORK_DIR` defaults to `<collection folder>/speed-work`.
+//! - `ANKI_SPEED_OUT` receives one JSON line per run.
 //! - `ANKI_SPEED_DUMP_HISTORY`: write the native history response there
 //!   (collection data; scratch folder only).
 //! - `RAYON_NUM_THREADS`: leave unset to match the app (Rayon's default pool,

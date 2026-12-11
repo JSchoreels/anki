@@ -305,6 +305,39 @@ fn rwkv_state_precision_queries_and_undo_read_packed_history() {
 }
 
 #[test]
+fn rwkv_state_precision_rejects_bad_factors_before_advancing_replay() {
+    let weights = &models()[0];
+    for precision in [
+        StatePrecision::CompactLowRank(RankSchedule::DEFAULT),
+        StatePrecision::CompactLowRankInt6(RankSchedule::DEFAULT),
+    ] {
+        let mut inference = runtime(weights, precision, [false; 3]);
+        let answers = reviews(14);
+        inference
+            .warm_up_reviews(answers[..7].to_vec(), false)
+            .unwrap();
+        let last = answers.last().unwrap();
+        let state = inference
+            .warm_up_states
+            .card
+            .get_mut(&last.card_id)
+            .unwrap();
+        // First factor scale, after the module header, compact time shift,
+        // matrix length and two-byte low-rank header.
+        let scale = precision::MAGIC.len() + 1 + 4 + (4 + 2 + D_MODEL) + 4 + 2;
+        state.packed.as_mut().unwrap()[scale..scale + 2].fill(0);
+        let before = snapshot_bytes(&inference);
+
+        let error = inference
+            .warm_up_reviews(answers[7..].to_vec(), false)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("factor scale"));
+        assert_eq!(snapshot_bytes(&inference), before);
+    }
+}
+
+#[test]
 fn rwkv_state_precision_queue_scoring_reports_invalid_resident_state() {
     for weights in models() {
         check_queue_scoring_reports_invalid_resident_state(&weights);

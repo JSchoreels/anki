@@ -4617,7 +4617,8 @@ impl SrsModel {
         Ok(())
     }
 
-    /// The feature MLP shared by the per-review and bulk replay paths.
+    /// Per-review feature encoder. Bulk replay batches this in
+    /// `feature_mlp_rows`.
     fn feature_mlp(&self, features: &[f32]) -> Vec<f32> {
         let mut features = features.to_vec();
         self.zero_unused_features(&mut features);
@@ -7572,12 +7573,13 @@ impl TimeMixer {
         let mut packed_matrix = None;
         if precision.is_lowrank() {
             packed_matrix = state.and_then(|state| state.packed_matrix.clone());
-            precision.round_written_matrix(
-                &mut next_matrix,
-                &mut packed_matrix,
-                state_matrix,
-                &parts.v,
-            );
+            precision.round_written_matrices(&mut [precision::WrittenMatrix {
+                values: &mut next_matrix,
+                packed: &mut packed_matrix,
+                previous: state_matrix,
+                v: &parts.v,
+                reconstruct: true,
+            }]);
         }
 
         let output = (
@@ -9262,6 +9264,12 @@ impl Norm {
     fn apply_batch(&self, input: &[f32], rows: usize, out: &mut Vec<f32>) {
         assert_eq!(input.len(), rows * self.dim);
         out.resize(rows * self.dim, 0.0);
+        self.apply_batch_into(input, out);
+    }
+
+    fn apply_batch_into(&self, input: &[f32], out: &mut [f32]) {
+        assert_eq!(input.len(), out.len());
+        assert!(input.len().is_multiple_of(self.dim));
         // Accumulate independent rows together, keeping each row's reduction
         // order unchanged so SIMD does not change normalization results.
         const LANES: usize = 4;
@@ -9270,6 +9278,7 @@ impl Norm {
         #[cfg(target_arch = "aarch64")]
         if group_size.is_multiple_of(4) && group_size * self.groups == self.dim {
             assert!(self.weight.len() == self.dim && self.bias.len() == self.dim);
+            let rows = input.len() / self.dim;
             let mut row = 0;
             // SAFETY: aarch64 guarantees NEON support. Each call reads and
             // writes the `4 * BLOCKS` complete rows starting at `row`, which
@@ -9763,7 +9772,6 @@ fn time_shift_mix_row(
 }
 
 /// `normalize_heads_in_place()` followed by `scale_heads_in_place()`.
-#[cfg(any(target_os = "macos", test))]
 fn normalize_scale_heads_in_place(values: &mut [f32], scales: &[f32]) {
     assert!(values.len() == D_MODEL && scales.len() == HEADS);
 
@@ -9783,7 +9791,6 @@ fn normalize_scale_heads_in_place(values: &mut [f32], scales: &[f32]) {
 
 /// Adds the per-head bonus to the group-normed recurrence output and applies
 /// the output gate: `output = g * (output + sum_head(r * bonus * k) * v)`.
-#[cfg(any(target_os = "macos", test))]
 fn bonus_gate_in_place(
     output: &mut [f32],
     r: &[f32],
@@ -9808,7 +9815,7 @@ fn bonus_gate_in_place(
 }
 
 /// Portable reference for `bonus_gate_in_place()`.
-#[cfg(any(all(target_os = "macos", not(target_arch = "aarch64")), test))]
+#[cfg(any(not(target_arch = "aarch64"), test))]
 fn bonus_gate_scalar(
     output: &mut [f32],
     r: &[f32],
@@ -9829,7 +9836,7 @@ fn bonus_gate_scalar(
     }
 }
 
-#[cfg(any(all(target_os = "macos", not(target_arch = "aarch64")), test))]
+#[cfg(any(not(target_arch = "aarch64"), test))]
 fn scale_heads_in_place(values: &mut [f32], scales: &[f32]) {
     debug_assert_eq!(values.len(), D_MODEL);
     debug_assert_eq!(scales.len(), HEADS);
@@ -12066,6 +12073,8 @@ order by e.id, e.cid
             StatePrecision::Int4CardsInt8Notes,
             StatePrecision::CompactCardsInt8,
             StatePrecision::CompactCardsInt4,
+            StatePrecision::CompactLowRank(RankSchedule::DEFAULT),
+            StatePrecision::CompactLowRankInt6(RankSchedule::DEFAULT),
         ] {
             let mut sequential =
                 RwkvInference::load_with_precision(weights.clone(), 0.9, 36_500, precision)
@@ -13739,7 +13748,16 @@ order by e.id, e.cid
 
     #[test]
     fn batched_normalization_preserves_scalar_bits() {
-        for (dim, groups) in [(16, 1), (128, 1), (128, 4), (128, 8), (256, 1), (512, 1)] {
+        for (dim, groups) in [
+            (16, 1),
+            (64, 1),
+            (64, 4),
+            (128, 1),
+            (128, 4),
+            (128, 8),
+            (256, 1),
+            (512, 1),
+        ] {
             let norm = Norm {
                 dim,
                 groups,

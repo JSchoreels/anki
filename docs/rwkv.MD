@@ -2731,19 +2731,25 @@ builder retries the full history. An interrupted call is re-raised, not retried;
 progress callbacks, which can cancel preparation, run before and after it.
 This changes neither the persisted cache format nor the model's replay math.
 
-Historical replay in the embedded Rust runtime uses a bulk sequence-mode path.
-Pointwise work (norms, lerp mixes, projections, loras, heads) runs in parallel
-across reviews, while recurrent-state updates stay sequential within each card,
-note, deck, preset, and global stream. State-only replay additionally schedules
-review chunks and scope modules as a dependency-safe wavefront: while the
-global module processes one chunk, preset, note, deck, and card can process
-newer chunks concurrently. Answer projection stages run through a blocked
-`Linear` kernel that preserves the per-review accumulation order, so persisted
-states and recall curves remain bit-identical. Optional pre-answer query
-predictions use the original module-at-a-time path and run as a second read-only
-lane over the same pre-review states; on macOS, large query-only projections use
-Accelerate/BLAS and may differ by tiny floating-point rounding amounts without
-affecting persisted state. On 2026-07-02, a full state-cache
+Historical replay in the embedded Rust runtime batches feature encoding,
+normalization and projections across reviews. Each card, note, deck, preset
+and global stream still advances in review order. Small and Tiny interleave
+layers across scopes in model order. Big can overlap work on successive chunks
+across scopes during state-only replay. The blocked kernels preserve the
+per-review accumulation order for answers, so persisted states and recall
+curves remain bit-identical.
+
+Replay checks stored states before advancing any stream. For low-rank states
+it validates the packed factors directly, then reconstructs matrices when
+loading the layers. Independent streams can decode and compact in parallel.
+The final write for a stream can keep just the packed result for storage.
+Replay still reconstructs the rounded matrix if a later review, including one
+in the next internal chunk, or a post-answer query will read it.
+
+Optional pre-answer queries run as a second read-only lane over the same
+pre-review states. On macOS, large query-only projections use Accelerate/BLAS
+and may differ by tiny floating-point rounding amounts without affecting
+persisted state. On 2026-07-02, a full state-cache
 build over a 207,805-review desktop collection measured about 5x faster than
 per-review replay: 153.7s to 30.5s with calibration recording, and 80.3s to
 14.9s without.

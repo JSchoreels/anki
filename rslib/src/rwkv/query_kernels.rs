@@ -1,7 +1,7 @@
 // Copyright: Anki Software, LLC and contributors
 // License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
-//! NEON kernels for the per-row parts of RWKV query scoring.
+//! NEON kernels for RWKV query scoring and historical replay.
 //!
 //! Every kernel here reproduces the floating-point operation sequence of the
 //! scalar code it replaces, so results are bit-identical: sequential
@@ -9,9 +9,6 @@
 //! separate vector lanes (after a 4x4 transpose) rather than splitting one
 //! reduction across lanes, and no multiply/add pair is fused unless the
 //! scalar code already uses a fused multiply-add.
-
-// Only the macOS batched query path uses the row kernels outside tests.
-#![cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 
 use std::arch::aarch64::*;
 
@@ -253,8 +250,8 @@ pub(super) unsafe fn bonus_gate_neon(
     }
 }
 
-/// NEON form of `Norm::apply_batch()` for `4 * BLOCKS` rows, with one row per
-/// vector lane. `group_size` must be a multiple of four.
+/// NEON form of `Norm::apply_batch_into()` for `4 * BLOCKS` rows, with one row
+/// per vector lane. `group_size` must be a multiple of four.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(super) unsafe fn norm_rows_neon<const BLOCKS: usize>(
