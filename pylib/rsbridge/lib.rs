@@ -28,6 +28,22 @@ struct RwkvInference {
     answer_time_recalibration: Option<rwkv::AnswerTimeRecalibration>,
 }
 
+/// One full history, consumed in order under the desktop's replay lock.
+#[pyclass(module = "_rsbridge")]
+struct RwkvStateBuild {
+    inner: rwkv::RwkvStateBuild,
+    history: Py<PyBytes>,
+}
+
+#[pymethods]
+impl RwkvStateBuild {
+    fn advance(&mut self, py: Python<'_>, runtime: &mut RwkvInference, end: usize) -> PyResult<()> {
+        let bytes = self.history.bind(py).as_bytes();
+        py.detach(|| self.inner.advance(&mut runtime.inner, bytes, end))
+            .map_err(|err| PyException::new_err(err.to_string()))
+    }
+}
+
 /// An independent copy of the model that serves the answer times, for
 /// fitting the answer-time recalibration (SM175) without holding the
 /// runtime.
@@ -686,6 +702,23 @@ impl RwkvInference {
                 .warm_up_reviews(parsed_reviews, record_predictions)
         })
         .map_err(|err| PyException::new_err(err.to_string()))
+    }
+
+    fn prepare_state_build(
+        &self,
+        py: Python<'_>,
+        history: &Bound<'_, PyBytes>,
+        checkpoints: Vec<usize>,
+    ) -> PyResult<Option<RwkvStateBuild>> {
+        let bytes = history.as_bytes();
+        py.detach(|| self.inner.prepare_state_build(bytes, &checkpoints))
+            .map(|build| {
+                build.map(|inner| RwkvStateBuild {
+                    inner,
+                    history: history.clone().unbind(),
+                })
+            })
+            .map_err(|err| PyException::new_err(err.to_string()))
     }
 
     fn warm_up_reviews_packed(

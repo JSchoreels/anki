@@ -23227,6 +23227,7 @@ def _historical_rwkv_review_inputs(  # noqa: PLR0913
                 ignored_review_ids=ignored_review_ids,
                 prepare_recovery_checkpoint=prepare_recovery_checkpoint,
                 native_replay=native_replay,
+                build_raw=getattr(backend, "rwkv_historical_review_inputs_raw", None),
                 progress=progress,
             )
             if native_history is not None:

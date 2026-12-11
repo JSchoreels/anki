@@ -16,7 +16,69 @@ import pytest
 
 from anki import scheduler_pb2
 from aqt import rwkv_srs_benchmark
+from aqt.rwkv_history import NativeReviewInputs
 from aqt.rwkv_scheduler import RwkvReviewIdentity, RwkvReviewInput
+
+
+def test_native_rebuild_matches_packed_checkpoints_and_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    weights = Path(__file__).parents[1] / "aqt" / "rwkv_inference"
+    response = scheduler_pb2.RwkvHistoricalReviewInputsResponse()
+    for i in range(19):
+        response.reviews.add(
+            card_id=100 + i % 3,
+            note_id=10,
+            deck_id=1,
+            preset_id=1,
+            ease=1 + i % 4,
+            duration_millis=1000 + i,
+            card_type=0 if i < 3 else 2,
+            day_offset=100,
+            elapsed_days=-1 if i < 3 else 0,
+            elapsed_seconds=-1 if i < 3 else 60,
+            show_millis=1_700_000_000_000 + i * 20_000,
+        )
+    monkeypatch.setattr(rwkv_srs_benchmark, "_RUST_STATE_ONLY_WARMUP_CHUNK_SIZE", 5)
+
+    def replay(inputs: NativeReviewInputs) -> tuple[object, list[tuple[int, object]]]:
+        runtime = rwkv_srs_benchmark._RustRwkvRuntime(
+            model_path=weights / "sm209tth" / "weights.f32.bin",
+            instant_model_path=weights / "sm204tio" / "weights.f32.bin",
+            target_retention=0.9,
+            max_interval_days=36500,
+            state_precision="compact_lowrank",
+            model="sm209tth",
+            instant_model="sm204tio",
+        )
+        snapshots: list[tuple[int, object]] = []
+        progress: list[int] = []
+        final = runtime.warm_up_reviews(
+            inputs,
+            snapshot_after_reviews=[12, 19],
+            snapshot_recorder=lambda count, state: snapshots.append((count, state)),
+            progress=lambda update: progress.append(update.processed_reviews),
+        )
+        assert progress == [0, 5, 10, 12, 17, 19]
+        assert [count for count, _ in snapshots] == [12, 19]
+        # A continuation has existing ID encodings and must use ordinary replay.
+        if inputs.encoded is not None:
+            assert inputs._rows is None
+            assert runtime._process.prepare_state_build(inputs.encoded, []) is None
+        return final, snapshots
+
+    reference = replay(NativeReviewInputs(response.reviews))
+    monkeypatch.setattr(
+        rwkv_srs_benchmark,
+        "_packed_warm_up_reviews",
+        lambda _: pytest.fail("the complete history was unnecessarily repacked"),
+    )
+    assert (
+        replay(
+            NativeReviewInputs(response.reviews, encoded=response.SerializeToString())
+        )
+        == reference
+    )
 
 
 def test_review_performance_benchmark_starts_in_fresh_interpreter() -> None:

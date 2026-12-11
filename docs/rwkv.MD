@@ -857,6 +857,18 @@ individual prediction or undo frame, while checkpoint deltas are serialized
 directly from Rust into the local state store. State-only replay uses bounded
 16,384-review outer chunks so its feature and activation scratch space does not
 scale to the complete rebuild history.
+
+During a full state-only rebuild the runtime checks available memory between
+outer chunks. It estimates temporary memory from the active layers, matrix
+dimensions and activation buffers of every loaded model, assuming each row
+could introduce a new card and note. It targets one eighth of available memory
+for this work, with batches between 128 and 16,384 reviews. The estimate uses
+free and inactive pages on macOS, available physical memory on Windows and
+`MemAvailable` on Linux, subject to the readable cgroup v2 limit. When no
+estimate is available the runtime uses a 256 MiB scratch budget. These are
+sizing estimates. The resident state, history, allocator and other parts of
+Anki also use memory.
+
 Cache size scales with the number of reviewed cards and notes that have RWKV
 state, so it can be much larger than the embedded model file on large
 collections.
@@ -2722,7 +2734,12 @@ UI-time prediction hooks only use that warmed state after it is ready.
 Full collection history preparation shares the Rust fingerprint traversal:
 history filtering, elapsed times, preset routing, per-card replay metadata,
 history hashing, and the recovery checkpoint are computed together in Rust.
-The desktop converts the returned review rows to its existing replay inputs.
+For a full state-only build, the desktop passes the original history response
+to the embedded runtime. Rust reads the review rows directly, including the
+show times used by models with session inputs. Python still reads the review
+IDs and checkpoint metadata. It releases the decoded rows and keeps the
+encoded response for replay. Rust scans it once to select curve rows and
+decodes the model inputs one outer chunk at a time.
 Explicit first-review elapsed overrides, ignored review ids, and preserved
 learning-start cutoffs retain the same semantics. Deck-scoped and incremental
 replay continue to use the desktop builder and its caller-supplied prefix maps.
@@ -2735,14 +2752,27 @@ Historical replay in the embedded Rust runtime batches feature encoding,
 normalization and projections across reviews. Each card, note, deck, preset
 and global stream still advances in review order. Small and Tiny interleave
 layers across scopes in model order. Big can overlap work on successive chunks
-across scopes during state-only replay. The blocked kernels preserve the
-per-review accumulation order for answers, so persisted states and recall
-curves remain bit-identical.
+across scopes during state-only replay. Long uncompressed streams can advance
+their four independent heads in parallel. Each head keeps the original review
+order. The blocked kernels preserve the per-review accumulation order for
+answers, so persisted states and recall curves remain bit-identical.
+
+A full rebuild computes a card's recall curve only on its last review before
+each checkpoint, including the end of the history. The final layer can skip
+unused output projections. It still computes the preceding time-mixer output
+for each required channel shift and preserves the shift at chunk boundaries.
+Compatible model pairs share the feature inputs and stream indices. Each
+model applies its own weights and advances its own recurrent state. Only
+checkpoint boundaries have complete curves and feature state for both models.
+Progress and cancellation still run between batches, and interrupted builds
+are discarded.
 
 Replay checks stored states before advancing any stream. For low-rank states
 it validates the packed factors directly, then reconstructs matrices when
 loading the layers. Independent streams can decode and compact in parallel.
-The final write for a stream can keep just the packed result for storage.
+Consecutive writes to a low-rank stream in one chunk keep the rounded left
+factors and the answer count in memory. Each write still uses exactly the
+stored precision. The last write in the chunk packs the factors for storage.
 Replay still reconstructs the rounded matrix if a later review, including one
 in the next internal chunk, or a post-answer query will read it.
 
@@ -2754,10 +2784,11 @@ build over a 207,805-review desktop collection measured about 5x faster than
 per-review replay: 153.7s to 30.5s with calibration recording, and 80.3s to
 14.9s without.
 
-The desktop bridge sends warm-up reviews to the embedded runtime as a packed
-binary payload (`warm_up_reviews_packed`, magic `ARWKVWU1`, same row layout as
-the packed prediction-request format) instead of per-review Python tuples,
-falling back to tuple rows when the packed binding is unavailable. The pyo3
+For partial histories, prediction recording and runtimes without the full
+rebuild binding, the desktop bridge sends a packed binary payload
+(`warm_up_reviews_packed`, magic `ARWKVWU1`, same row layout as the packed
+prediction-request format). It falls back to tuple rows when the packed
+binding is unavailable. The pyo3
 bindings release the GIL for the duration of each warm-up chunk and while
 serializing the warm-up snapshot, so Python-side work such as UI progress
 updates no longer stalls behind multi-second replay calls.

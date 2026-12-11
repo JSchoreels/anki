@@ -337,7 +337,8 @@ pub(super) fn encode_layer(
             matrix,
             previous,
             v,
-            out,
+            out: Some(out),
+            replay: None,
             reconstruct: true,
         }],
         schedule,
@@ -345,12 +346,21 @@ pub(super) fn encode_layer(
     );
 }
 
+/// Between consecutive writes in one sweep, only the previous rounded
+/// left factors and answer count are needed alongside the decoded matrix.
+#[derive(Default)]
+pub(super) struct ReplayFactors {
+    answers: u8,
+    left: Vec<Vector>,
+}
+
 /// One layer write of a batch (`encode_layers`).
 pub(super) struct LayerWrite<'a> {
     pub(super) matrix: &'a mut [f32],
     pub(super) previous: Previous<'a>,
     pub(super) v: &'a [f32],
-    pub(super) out: &'a mut Vec<u8>,
+    pub(super) out: Option<&'a mut Vec<u8>>,
+    pub(super) replay: Option<&'a mut ReplayFactors>,
     /// Replace the float update with the decoded product for a later read.
     pub(super) reconstruct: bool,
 }
@@ -455,28 +465,26 @@ fn encode_batch_impl<const L: usize>(
     let mut ranks = [0_usize; L];
     let mut starts = [0_usize; L];
     for (index, write) in writes.iter_mut().enumerate() {
-        let (answers, previous_rank) = match write.previous {
-            Previous::Fresh => (1, 0),
-            Previous::Block(block, width) => match header(block, width) {
-                Ok((answers, rank)) => (answers.saturating_add(1), rank),
-                Err(_) => (u8::MAX, 0),
-            },
-            Previous::Matrix => (u8::MAX, 0),
+        let saved = write.replay.as_deref().filter(|r| !r.left.is_empty());
+        let previous = match (saved, write.previous) {
+            (Some(saved), _) => Some((saved.answers, saved.left.len() / HEADS)),
+            (_, Previous::Fresh) => Some((0, 0)),
+            (_, Previous::Block(block, width)) => header(block, width).ok(),
+            (_, Previous::Matrix) => None,
         };
-        let full_basis = match write.previous {
-            Previous::Matrix => true,
-            Previous::Block(block, width) => header(block, width).is_err(),
-            Previous::Fresh => false,
-        };
+        let (count, previous_rank) = previous.unwrap_or((u8::MAX, 0));
+        let answers = count.saturating_add(1);
+        let full_basis = previous.is_none();
         debug_assert_eq!(write.matrix.len(), HEADS * HEAD_SIZE * HEAD_SIZE);
         let rank = schedule.rank(answers);
-        let out = &mut *write.out;
-        let start = out.len();
-        out.push(answers);
-        out.push(rank as u8);
-        out.resize(start + block_len(rank, factors), 0);
+        if let Some(out) = write.out.as_deref_mut() {
+            let start = out.len();
+            out.resize(start + block_len(rank, factors), 0);
+            out[start] = answers;
+            out[start + 1] = rank as u8;
+            starts[index] = start;
+        }
         ranks[index] = rank;
-        starts[index] = start;
         sanitize(write.matrix);
         let lanes = index * HEADS..(index + 1) * HEADS;
         if full_basis {
@@ -494,7 +502,11 @@ fn encode_batch_impl<const L: usize>(
             debug_assert_eq!(write.v.len(), HEADS * HEAD_SIZE);
             for (head, lane) in lanes.enumerate() {
                 let vectors = &mut basis[lane];
-                if let Previous::Block(block, width) = write.previous {
+                if let Some(saved) = saved {
+                    let start = head * previous_rank;
+                    vectors[..previous_rank]
+                        .copy_from_slice(&saved.left[start..start + previous_rank]);
+                } else if let Previous::Block(block, width) = write.previous {
                     for (component, slot) in vectors[..previous_rank].iter_mut().enumerate() {
                         vector(block, previous_rank, width, head, component, slot);
                     }
@@ -505,6 +517,14 @@ fn encode_batch_impl<const L: usize>(
                 m0[lane] = previous_rank + 1;
                 solve_rank[lane] = rank;
             }
+        }
+        if write.out.is_none() {
+            let saved = write
+                .replay
+                .as_deref_mut()
+                .expect("intermediate replay factors");
+            saved.answers = answers;
+            saved.left.resize(HEADS * rank, [0.0; HEAD_SIZE]);
         }
     }
     {
@@ -527,7 +547,6 @@ fn encode_batch_impl<const L: usize>(
     }
     for (index, write) in writes.iter_mut().enumerate() {
         let (rank, start) = (ranks[index], starts[index]);
-        let out = &mut *write.out;
         for (head, head_matrix) in write
             .matrix
             .chunks_exact_mut(HEAD_SIZE * HEAD_SIZE)
@@ -535,10 +554,22 @@ fn encode_batch_impl<const L: usize>(
         {
             let lane = index * HEADS + head;
             let (left, right) = (&mut left[lane][..rank], &mut right[lane][..rank]);
-            let mut at = start + 2 + head * 2 * rank * vector_bytes;
-            for vector in left.iter_mut().chain(right.iter_mut()) {
-                quantize_vector(vector, factors, &mut out[at..at + vector_bytes]);
-                at += vector_bytes;
+            if let Some(out) = write.out.as_deref_mut() {
+                let mut at = start + 2 + head * 2 * rank * vector_bytes;
+                for vector in left.iter_mut().chain(right.iter_mut()) {
+                    quantize_vector(vector, factors, &mut out[at..at + vector_bytes]);
+                    at += vector_bytes;
+                }
+            } else {
+                for vector in left.iter_mut().chain(right.iter_mut()) {
+                    let limit = factors.limit();
+                    let scale = vector_scale(vector, limit).to_f32();
+                    for value in vector {
+                        *value = quantize(*value, scale, limit) as f32 * scale;
+                    }
+                }
+                let saved = write.replay.as_deref_mut().unwrap();
+                saved.left[head * rank..(head + 1) * rank].copy_from_slice(left);
             }
             if write.reconstruct {
                 product(left, right, head_matrix);
@@ -582,13 +613,7 @@ fn sanitize(values: &mut [f32]) {
     }
 }
 
-/// Rounds `values` to `factors` codes with one float16 scale (written to
-/// `out`: scale, then the codes) and replaces them with the decoded values.
-/// Int6 is the int8 arithmetic with limit 31 (the scorer's
-/// `quant_vectors(x, dim, 31)`), the codes then bit-packed.
-#[inline(always)]
-pub(super) fn quantize_vector(values: &mut [f32], factors: Factors, out: &mut [u8]) {
-    let limit = factors.limit();
+fn vector_scale(values: &[f32], limit: f32) -> f16 {
     // The largest magnitude (the maximum of a set: any order gives it; NaN
     // is skipped either way), eight running maxima at a time.
     let mut maxima = [0.0_f32; 8];
@@ -604,7 +629,17 @@ pub(super) fn quantize_vector(values: &mut [f32], factors: Factors, out: &mut [u
         .map(|v| v.abs())
         .chain(maxima)
         .fold(0.0_f32, f32::max);
-    let scale = f16_scale(maximum, limit);
+    f16_scale(maximum, limit)
+}
+
+/// Rounds `values` to `factors` codes with one float16 scale (written to
+/// `out`: scale, then the codes) and replaces them with the decoded values.
+/// Int6 is the int8 arithmetic with limit 31 (the scorer's
+/// `quant_vectors(x, dim, 31)`), the codes then bit-packed.
+#[inline(always)]
+pub(super) fn quantize_vector(values: &mut [f32], factors: Factors, out: &mut [u8]) {
+    let limit = factors.limit();
+    let scale = vector_scale(values, limit);
     out[..2].copy_from_slice(&scale.to_bits().to_le_bytes());
     let scale = scale.to_f32();
     match factors {
@@ -1992,7 +2027,8 @@ mod tests {
                     previous: previous(block, *unreadable, factors),
                     matrix,
                     v,
-                    out,
+                    out: Some(out),
+                    replay: None,
                     reconstruct: true,
                 })
                 .collect();
@@ -2482,7 +2518,8 @@ mod tests {
                                     Previous::Block(previous, factors)
                                 },
                                 v,
-                                out,
+                                out: Some(out),
+                                replay: None,
                             }
                         })
                         .collect();

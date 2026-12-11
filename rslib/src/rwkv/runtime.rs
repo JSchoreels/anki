@@ -5,6 +5,9 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
+use anki_proto::scheduler::rwkv_historical_review_inputs_response::Review as HistoryReview;
+use prost::Message;
+
 use super::api::*;
 use super::paired;
 use super::StatePrecision;
@@ -705,7 +708,173 @@ fn alternate_schedule(schedule: super::RankSchedule) -> super::alternate::RankSc
     }
 }
 
+/// An unpublished full rebuild. Keep only the curve selection and a cursor
+/// into the caller's original protobuf. Expanded inputs live for one batch.
+pub struct RwkvStateBuild {
+    keep_curve: Vec<bool>,
+    endpoints: Vec<usize>,
+    processed: usize,
+    byte_offset: usize,
+}
+
+impl RwkvStateBuild {
+    pub(super) fn prepare(
+        cards: impl Iterator<Item = io::Result<i64>>,
+        endpoints: &[usize],
+    ) -> io::Result<Self> {
+        let mut keep_curve = Vec::with_capacity(cards.size_hint().0);
+        let mut last = std::collections::HashMap::new();
+        let mut boundaries = endpoints.iter().copied().peekable();
+        for (index, card) in cards.enumerate() {
+            if boundaries.peek() == Some(&index) {
+                last.clear();
+                boundaries.next();
+            }
+            if let Some(previous) = last.insert(card?, index) {
+                keep_curve[previous] = false;
+            }
+            keep_curve.push(true);
+        }
+        if endpoints.windows(2).any(|ep| ep[0] >= ep[1])
+            || endpoints.last().is_some_and(|&end| end > keep_curve.len())
+        {
+            return Err(invalid_input("invalid RWKV checkpoint boundary"));
+        }
+        Ok(Self {
+            keep_curve,
+            endpoints: endpoints.to_vec(),
+            processed: 0,
+            byte_offset: 0,
+        })
+    }
+
+    /// The caller checkpoints at the prepared boundaries and discards an
+    /// interrupted build. Only those boundaries have a complete set of curves.
+    pub fn advance(
+        &mut self,
+        runtime: &mut RwkvRuntime,
+        history: &[u8],
+        end: usize,
+    ) -> io::Result<()> {
+        self.check_end(end)?;
+        let mut bytes = history
+            .get(self.byte_offset..)
+            .ok_or_else(invalid_history)?;
+        let mut reviews = Vec::with_capacity(end - self.processed);
+        for _ in self.processed..end {
+            let review = next_review(&mut bytes)?.ok_or_else(invalid_history)?;
+            reviews.push(replay_input(&review)?);
+        }
+        self.advance_rows(runtime, &reviews)?;
+        self.byte_offset = history.len() - bytes.len();
+        Ok(())
+    }
+
+    fn check_end(&self, end: usize) -> io::Result<()> {
+        if end <= self.processed || end > self.keep_curve.len() {
+            return Err(invalid_input("invalid RWKV rebuild range"));
+        }
+        if self
+            .endpoints
+            .iter()
+            .any(|&ep| self.processed < ep && ep < end)
+        {
+            return Err(invalid_input("skipped RWKV checkpoint"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn advance_rows(
+        &mut self,
+        runtime: &mut RwkvRuntime,
+        rows: &[ReviewInput],
+    ) -> io::Result<()> {
+        let bytes = dispatch!(runtime, engine, engine.rebuild_bytes_per_row(),
+            pair => pair.release.rebuild_bytes_per_row() + pair.instant.rebuild_bytes_per_row());
+        self.replay(runtime, rows, super::replay_memory::batch_rows(bytes))
+    }
+
+    fn replay(
+        &mut self,
+        runtime: &mut RwkvRuntime,
+        rows: &[ReviewInput],
+        batch_rows: usize,
+    ) -> io::Result<()> {
+        self.check_end(self.processed + rows.len())?;
+        for batch in rows.chunks(batch_rows) {
+            let end = self.processed + batch.len();
+            let keep = &self.keep_curve[self.processed..end];
+            let checkpoint = end == self.keep_curve.len() || self.endpoints.contains(&end);
+            dispatch!(runtime, engine, engine.replay_state_chunk(None, batch, keep, checkpoint),
+                pair => pair.release.replay_state_chunk(Some(&mut pair.instant), batch, keep, checkpoint))?;
+            self.processed = end;
+        }
+        Ok(())
+    }
+}
+
+fn invalid_history() -> io::Error {
+    invalid_input("invalid RWKV history")
+}
+
+// Field 1 of RwkvHistoricalReviewInputsResponse is a repeated Review.
+// Use prost for keys, lengths, unknown fields and row decoding. Skip the
+// checkpoint maps already consumed by Python.
+fn next_review(bytes: &mut &[u8]) -> io::Result<Option<HistoryReview>> {
+    use prost::encoding::*;
+    while !bytes.is_empty() {
+        let (tag, wire) = decode_key(bytes).map_err(|_| invalid_history())?;
+        if tag == 1 {
+            if wire != WireType::LengthDelimited {
+                return Err(invalid_history());
+            }
+            return HistoryReview::decode_length_delimited(bytes)
+                .map(Some)
+                .map_err(|_| invalid_history());
+        }
+        skip_field(wire, tag, bytes, DecodeContext::default()).map_err(|_| invalid_history())?;
+    }
+    Ok(None)
+}
+
+pub(super) fn replay_input(row: &HistoryReview) -> io::Result<ReviewInput> {
+    Ok(ReviewInput {
+        card_id: row.card_id,
+        note_id: Some(row.note_id),
+        deck_id: Some(row.deck_id),
+        preset_id: Some(row.preset_id),
+        is_query: false,
+        ease: Some(u8::try_from(row.ease).map_err(|_| invalid_input("invalid RWKV answer"))?),
+        duration_millis: Some(row.duration_millis),
+        card_type: Some(row.card_type),
+        day_offset: Some(row.day_offset),
+        current_elapsed_days: Some(row.elapsed_days),
+        current_elapsed_seconds: Some(row.elapsed_seconds),
+        target_retentions: [None; 4],
+        enforce_grade_order: true,
+        show_millis: Some(row.show_millis),
+    })
+}
+
 impl RwkvRuntime {
+    /// Shared feature preparation assumes both models start from their
+    /// initial state. A continuation must use ordinary warm-up.
+    pub fn prepare_state_build(
+        &self,
+        bytes: &[u8],
+        endpoints: &[usize],
+    ) -> io::Result<Option<RwkvStateBuild>> {
+        if dispatch!(self, engine, engine.has_review_history(),
+            pair => pair.release.has_review_history() || pair.instant.has_review_history())
+        {
+            return Ok(None);
+        }
+        let mut cursor = bytes;
+        let cards = std::iter::from_fn(|| next_review(&mut cursor).transpose())
+            .map(|row| row.map(|r| r.card_id));
+        RwkvStateBuild::prepare(cards, endpoints).map(Some)
+    }
+
     pub fn load_with_precision(
         path: PathBuf,
         target_retention: f32,
@@ -1721,6 +1890,72 @@ mod tests {
             ModelKind::Sm209Tth => "../qt/aqt/rwkv_inference/sm209tth/weights.f32.bin",
         });
         RwkvRuntime::load_with_precision(path, 0.9, 36_500, precision, model).unwrap()
+    }
+
+    #[test]
+    fn rwkv_rebuild_rejects_malformed_history() {
+        let runtime = load(ModelKind::Sm130Th, StatePrecision::F32);
+        for bytes in [&[0x0a, 0x02, 0x08][..], &[0x08, 0x01], &[0x00]] {
+            assert!(runtime.prepare_state_build(bytes, &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn rwkv_rebuild_rejects_skipped_checkpoints_before_advancing() {
+        let reviews = crate::rwkv::precision_tests::reviews(5);
+        assert!(RwkvStateBuild::prepare(reviews.iter().map(|r| Ok(r.card_id)), &[4, 3]).is_err());
+        assert!(RwkvStateBuild::prepare(reviews.iter().map(|r| Ok(r.card_id)), &[6]).is_err());
+        let mut build =
+            RwkvStateBuild::prepare(reviews.iter().map(|r| Ok(r.card_id)), &[3]).unwrap();
+        let mut runtime = load(ModelKind::Sm130Th, StatePrecision::F32);
+        let initial = runtime.cache_state();
+        for end in [0, 4, 6] {
+            assert!(build.advance(&mut runtime, &[], end).is_err());
+            assert_eq!(runtime.cache_state(), initial);
+        }
+        build.advance_rows(&mut runtime, &reviews[..3]).unwrap();
+        build.advance_rows(&mut runtime, &reviews[3..]).unwrap();
+    }
+
+    #[test]
+    fn rwkv_rebuild_matches_regular_replay_at_each_checkpoint() {
+        let precision = StatePrecision::parse("compact_lowrank").unwrap();
+        let mut reviews = crate::rwkv::precision_tests::reviews(57);
+        for (i, review) in reviews.iter_mut().enumerate() {
+            review.show_millis = Some(1_700_000_000_000 + i as i64 * 8_000);
+        }
+        for model in [
+            ModelKind::Legacy,
+            ModelKind::Sm118,
+            ModelKind::Sm130Th,
+            ModelKind::Sm209Tth,
+        ] {
+            let mut reference = load(model, precision);
+            let mut actual = load(model, precision);
+            let mut build =
+                RwkvStateBuild::prepare(reviews.iter().map(|r| Ok(r.card_id)), &[34]).unwrap();
+            let mut start = 0;
+            // Some batches contain no final curves, others include cards
+            // whose immediate predecessor is in the previous batch.
+            for end in [13, 30, 34, 39, 57] {
+                build.replay(&mut actual, &reviews[start..end], 5).unwrap();
+                reference
+                    .warm_up_reviews(reviews[start..end].to_vec(), false)
+                    .unwrap();
+                start = end;
+                if end == 34 || end == 57 {
+                    assert_eq!(actual.cache_state(), reference.cache_state(), "{model:?}");
+                    for input in &reviews[..7] {
+                        let a = actual.warm_up_state(input).unwrap();
+                        let b = reference.warm_up_state(input).unwrap();
+                        assert_eq!(
+                            [a.card, a.note, a.deck, a.preset, a.global],
+                            [b.card, b.note, b.deck, b.preset, b.global]
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

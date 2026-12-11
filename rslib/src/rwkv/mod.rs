@@ -19,6 +19,7 @@ mod answer_time;
 mod answer_time_recal;
 mod api;
 pub mod paired;
+mod replay_memory;
 mod runtime;
 mod session_inputs;
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub use runtime::AnswerTimeRecalibrator;
 pub use runtime::ModelKind;
 pub use runtime::RwkvRuntime;
 pub use runtime::RwkvRuntimeState;
+pub use runtime::RwkvStateBuild;
 include!("engine.rs");
 #[cfg(test)]
 mod app_speed_bench;

@@ -1380,6 +1380,54 @@ impl RwkvInference {
         ))
     }
 
+    pub(crate) fn has_review_history(&self) -> bool {
+        self.features.review_index != 0
+    }
+
+    pub(crate) fn rebuild_bytes_per_row(&self) -> usize {
+        // Assume every review introduces a distinct stream. The interleaved
+        // engine holds all scopes at once, Big decodes one module at a time.
+        // Allow for projections, shifts, feature rows and recurrence scratch.
+        let layers = self.module_layers();
+        let active_layers = if SMALL_MODEL {
+            layers.iter().sum::<usize>()
+        } else {
+            layers.into_iter().max().unwrap()
+        };
+        (active_layers * HEADS * HEAD_SIZE * HEAD_SIZE + 32 * D_MODEL) * size_of::<f32>()
+    }
+
+    pub(crate) fn replay_state_chunk(
+        &mut self,
+        other: Option<&mut Self>,
+        inputs: &[ReviewInput],
+        keep_curve: &[bool],
+        checkpoint: bool,
+    ) -> io::Result<()> {
+        if let Some(partner) = other {
+            if self.session_inputs() != partner.session_inputs()
+                || self.model.leak_free_inputs != partner.model.leak_free_inputs
+                || self.module_layers() != partner.module_layers()
+                || self
+                    .model
+                    .modules
+                    .iter()
+                    .zip(&partner.model.modules)
+                    .any(|(a, b)| a.precision != b.precision)
+            {
+                let (a, b) = rayon::join(
+                    || bulk::replay_state_chunk(self, None, inputs, keep_curve, checkpoint),
+                    || bulk::replay_state_chunk(partner, None, inputs, keep_curve, checkpoint),
+                );
+                a?;
+                return b;
+            }
+            bulk::replay_state_chunk(self, Some(partner), inputs, keep_curve, checkpoint)
+        } else {
+            bulk::replay_state_chunk(self, None, inputs, keep_curve, checkpoint)
+        }
+    }
+
     pub fn warm_up_reviews(
         &mut self,
         reviews: Vec<ReviewInput>,
@@ -3417,6 +3465,12 @@ impl FeatureState {
     }
 
     fn features_for(&mut self, input: &ReviewInput) -> Vec<f32> {
+        let mut features = Vec::with_capacity(self.width());
+        self.append_features(input, &mut features);
+        features
+    }
+
+    fn append_features(&self, input: &ReviewInput, features: &mut Vec<f32>) {
         #[cfg(test)]
         let profile_started = rwkv_warmup_profile_start();
 
@@ -3467,7 +3521,7 @@ impl FeatureState {
             today_new_cards += 1;
         }
 
-        let mut features = Vec::with_capacity(self.width());
+        let start = features.len();
         features.extend([
             scale_elapsed_days(elapsed_days),
             scale_elapsed_days_cumulative(elapsed_days_cumulative),
@@ -3507,7 +3561,7 @@ impl FeatureState {
             if input.is_query { 1.0 } else { 0.0 },
         ]);
         if let Some(session) = &self.session {
-            debug_assert_eq!(features.len(), SESSION_FEATURE_OFFSET);
+            debug_assert_eq!(features.len() - start, SESSION_FEATURE_OFFSET);
             features.extend(session.features(input.show_millis));
         }
 
@@ -3525,18 +3579,20 @@ impl FeatureState {
                 );
             }
         }
-        append_day_offset_encoding(&mut features, day_offset, day_offset_first);
-        debug_assert_eq!(features.len(), self.width());
+        append_day_offset_encoding(features, day_offset, day_offset_first);
+        debug_assert_eq!(features.len() - start, self.width());
         #[cfg(test)]
         rwkv_warmup_profile_record(RwkvWarmupProfileBucket::FeaturesFor, profile_started);
-        features
     }
 
     fn store_review(&mut self, input: &ReviewInput) {
+        self.assign_id_encodings(input);
+        self.store_review_after_encoding(input);
+    }
+
+    fn store_review_after_encoding(&mut self, input: &ReviewInput) {
         #[cfg(test)]
         let profile_started = rwkv_warmup_profile_start();
-
-        self.assign_id_encodings(input);
 
         let elapsed_seconds = elapsed_seconds(input);
         let elapsed_days = elapsed_days(input, elapsed_seconds);
@@ -7577,6 +7633,8 @@ impl TimeMixer {
                 values: &mut next_matrix,
                 packed: &mut packed_matrix,
                 previous: state_matrix,
+                factors: None,
+                pack: true,
                 v: &parts.v,
                 reconstruct: true,
             }]);

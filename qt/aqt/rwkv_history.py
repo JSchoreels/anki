@@ -20,15 +20,32 @@ from aqt import rwkv_scheduler as scheduler
 
 
 class NativeReviewInputs(Sequence[scheduler.RwkvReviewInput]):
-    """Keep canonical rows available for packed replay, including checkpoint slices."""
+    """Keep the original RPC for a full rebuild and canonical rows for slices."""
 
     def __init__(
-        self, rows: Sequence[scheduler_pb2.RwkvHistoricalReviewInputsResponse.Review]
+        self,
+        rows: Sequence[scheduler_pb2.RwkvHistoricalReviewInputsResponse.Review],
+        *,
+        encoded: bytes | None = None,
     ) -> None:
-        self.rows = rows
+        # Only a complete, unsliced history can reuse the original RPC payload.
+        self.encoded = encoded
+        self._count = len(rows)
+        self._rows = rows if encoded is None else None
+
+    @property
+    def rows(self) -> Sequence[scheduler_pb2.RwkvHistoricalReviewInputsResponse.Review]:
+        # A full native build needs only the bytes. Materialize Python rows
+        # on demand for slices, prediction recording or an older runtime.
+        if self._rows is None:
+            assert self.encoded is not None
+            self._rows = scheduler_pb2.RwkvHistoricalReviewInputsResponse.FromString(
+                self.encoded
+            ).reviews
+        return self._rows
 
     def __len__(self) -> int:
-        return len(self.rows)
+        return self._count
 
     @overload
     def __getitem__(self, index: int) -> scheduler.RwkvReviewInput: ...
@@ -106,6 +123,7 @@ def full_review_inputs(
     prepare_recovery_checkpoint: bool,
     progress: scheduler.RwkvStateCacheProgressCallback | None,
     native_replay: bool = False,
+    build_raw: Callable[[bytes], bytes] | None = None,
 ) -> scheduler.RwkvHistoricalReviewInputs | None:
     started = time.monotonic()
     scheduler._report_rwkv_review_input_prepare_progress(
@@ -127,8 +145,15 @@ def full_review_inputs(
             else None
         ),
     )
+    encoded = None
     try:
-        response = build(request)
+        if native_replay and build_raw is not None:
+            encoded = build_raw(request.SerializeToString())
+            response = scheduler_pb2.RwkvHistoricalReviewInputsResponse.FromString(
+                encoded
+            )
+        else:
+            response = build(request)
     except Interrupted:
         raise
     except Exception:
@@ -141,7 +166,7 @@ def full_review_inputs(
         return None
     native_elapsed_ms = (time.monotonic() - started) * 1000
     reviews: Sequence[scheduler.RwkvReviewInput] = (
-        NativeReviewInputs(response.reviews)
+        NativeReviewInputs(response.reviews, encoded=encoded)
         if native_replay
         else [review_input_from_row(row) for row in response.reviews]
     )

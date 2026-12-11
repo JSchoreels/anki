@@ -275,22 +275,21 @@ impl StatePrecision {
             return;
         };
         if let [write] = writes {
-            let mut bytes = Vec::with_capacity(lowrank::block_len(4, factors));
+            let mut bytes = Vec::new();
             lowrank::encode_layers::<HEADS>(
                 &mut [write.layer_write(&mut bytes)],
                 schedule,
                 factors,
             );
-            *write.packed = Some(PackedMatrix {
-                precision: self,
-                bytes,
-            });
+            if write.pack {
+                *write.packed = Some(PackedMatrix {
+                    precision: self,
+                    bytes,
+                });
+            }
             return;
         }
-        let mut blocks: Vec<Vec<u8>> = writes
-            .iter()
-            .map(|_| Vec::with_capacity(lowrank::block_len(4, factors)))
-            .collect();
+        let mut blocks: Vec<Vec<u8>> = writes.iter().map(|_| Vec::new()).collect();
         {
             let mut layer_writes: Vec<lowrank::LayerWrite<'_>> = writes
                 .iter_mut()
@@ -308,10 +307,12 @@ impl StatePrecision {
             }
         }
         for (write, bytes) in writes.iter_mut().zip(blocks) {
-            *write.packed = Some(PackedMatrix {
-                precision: self,
-                bytes,
-            });
+            if write.pack {
+                *write.packed = Some(PackedMatrix {
+                    precision: self,
+                    bytes,
+                });
+            }
         }
     }
 
@@ -651,6 +652,8 @@ pub(super) struct WrittenMatrix<'a> {
     pub(super) values: &'a mut [f32],
     pub(super) packed: &'a mut Option<PackedMatrix>,
     pub(super) previous: &'a [f32],
+    pub(super) factors: Option<&'a mut lowrank::ReplayFactors>,
+    pub(super) pack: bool,
     pub(super) v: &'a [f32],
     pub(super) reconstruct: bool,
 }
@@ -660,8 +663,9 @@ impl WrittenMatrix<'_> {
         lowrank::LayerWrite {
             matrix: self.values,
             previous: lowrank_previous(self.packed.as_ref(), self.previous),
+            replay: self.factors.as_deref_mut(),
             v: self.v,
-            out,
+            out: self.pack.then_some(out),
             reconstruct: self.reconstruct,
         }
     }

@@ -526,19 +526,33 @@ class _RustRwkvRuntime:
         warm_up_packed = getattr(self._process, "warm_up_reviews_packed", None)
 
         with self._locked_process():
+            prepare = getattr(self._process, "prepare_state_build", None)
+            build = (
+                prepare(reviews.encoded, snapshot_endpoints)
+                if not record_predictions
+                and isinstance(reviews, NativeReviewInputs)
+                and reviews.encoded is not None
+                and callable(prepare)
+                else None
+            )
             while processed < total:
                 chunk_end = min(processed + backend_chunk_size, total)
                 if endpoint_index < len(snapshot_endpoints):
                     chunk_end = min(chunk_end, snapshot_endpoints[endpoint_index])
-                chunk = reviews[processed:chunk_end]
-                if callable(warm_up_packed):
+                if build is not None:
+                    build.advance(self._process, chunk_end)
+                    predictions: Sequence[tuple[int, float]] = ()
+                elif callable(warm_up_packed):
                     predictions = warm_up_packed(
-                        _packed_warm_up_reviews(chunk),
+                        _packed_warm_up_reviews(reviews[processed:chunk_end]),
                         record_predictions,
                     )
                 else:
                     predictions = self._process.warm_up_reviews(
-                        [_review_input_row(review_input) for review_input in chunk],
+                        [
+                            _review_input_row(review_input)
+                            for review_input in reviews[processed:chunk_end]
+                        ],
                         record_predictions,
                     )
                 if (
@@ -553,7 +567,7 @@ class _RustRwkvRuntime:
                         predictions,
                     )
 
-                processed += len(chunk)
+                processed = chunk_end
                 if (
                     endpoint_index < len(snapshot_endpoints)
                     and processed == snapshot_endpoints[endpoint_index]

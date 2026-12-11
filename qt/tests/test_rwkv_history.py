@@ -11,6 +11,7 @@ from anki.collection import Collection
 from anki.decks import DeckId, UpdateDeckConfigs
 from anki.errors import Interrupted
 from aqt import rwkv_scheduler as scheduler
+from aqt.rwkv_history import NativeReviewInputs
 from aqt.rwkv_srs_benchmark import _packed_warm_up_reviews
 
 
@@ -79,6 +80,9 @@ def test_native_full_history_preserves_replay_and_recovery_inputs(
         replay = scheduler._historical_rwkv_review_inputs(
             reviewer, native_replay=True, **options
         )
+        assert isinstance(replay.reviews, NativeReviewInputs)
+        assert replay.reviews.encoded is not None
+        assert replay.reviews[:1].encoded is None
         # State replay splits at the recovery checkpoint. Both sides must have
         # exactly the same wire representation as the original review inputs.
         for chunk in (slice(None, 1), slice(1, None)):

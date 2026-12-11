@@ -21,9 +21,9 @@
 //!   state, in the app's R-only batches of 2,048 (deck counts and queue scoring
 //!   after a build or load).
 //!
-//! Not covered (needs a built app): the Python side (turning 226k native
-//! rows into dataclasses, packing them, progress callbacks, Qt), the cache
-//! metadata JSON, and the deck-list refresh after the dialog closes.
+//! Timings exclude the history RPC round trip, Python progress callbacks,
+//! Qt, the cache metadata JSON and the deck-list refresh after the dialog
+//! closes. The build consumes the same canonical reviews directly.
 //!
 //! ```sh
 //! ANKI_SPEED_COLLECTION=/path/to/copy/collection.anki2 \
@@ -416,30 +416,6 @@ fn history_request(col: &Collection) -> RwkvHistoricalReviewInputsRequest {
     }
 }
 
-/// The row `full_review_inputs` builds and `_packed_review_input_row` packs.
-fn replay_inputs(response: &RwkvHistoricalReviewInputsResponse) -> Vec<ReviewInput> {
-    response
-        .reviews
-        .iter()
-        .map(|row| ReviewInput {
-            card_id: row.card_id,
-            note_id: Some(row.note_id),
-            deck_id: Some(row.deck_id),
-            preset_id: Some(row.preset_id),
-            is_query: false,
-            ease: Some(row.ease as u8),
-            duration_millis: Some(row.duration_millis),
-            card_type: Some(row.card_type),
-            day_offset: Some(row.day_offset),
-            current_elapsed_days: Some(row.elapsed_days),
-            current_elapsed_seconds: Some(row.elapsed_seconds),
-            target_retentions: [None; 4],
-            enforce_grade_order: true,
-            show_millis: None,
-        })
-        .collect()
-}
-
 /// `_encode_int_map_binary`: u32 count, then sorted (i64 key, i64 value),
 /// little endian.
 fn int_map<V: Copy + Into<i64>>(values: &HashMap<i64, V>) -> Vec<u8> {
@@ -554,9 +530,7 @@ fn build(
         // it in the scratch folder, never commit it.
         fs::write(path, prost::Message::encode_to_vec(&response)).unwrap();
     }
-    let phase = Instant::now();
-    let reviews = replay_inputs(&response);
-    let convert_ms = ms(phase);
+    let reviews = &response.reviews;
     let phase = Instant::now();
     let mut runtime = spec.load(precision);
     let load_ms = ms(phase);
@@ -572,6 +546,11 @@ fn build(
     if !reviews.is_empty() {
         endpoints.push(reviews.len());
     }
+    let phase = Instant::now();
+    let mut replay =
+        super::RwkvStateBuild::prepare(reviews.iter().map(|row| Ok(row.card_id)), &endpoints)
+            .unwrap();
+    let convert_ms = ms(phase);
     let mut head = None;
     let mut replay_ms = 0.0;
     let mut checkpoint_ms = 0.0;
@@ -582,9 +561,12 @@ fn build(
             .min(reviews.len())
             .min(endpoints[endpoint]);
         let phase = Instant::now();
-        runtime
-            .warm_up_reviews(reviews[processed..end].to_vec(), false)
+        let inputs = reviews[processed..end]
+            .iter()
+            .map(super::runtime::replay_input)
+            .collect::<std::io::Result<Vec<_>>>()
             .unwrap();
+        replay.advance_rows(&mut runtime, &inputs).unwrap();
         replay_ms += ms(phase);
         processed = end;
         if processed == endpoints[endpoint] {
