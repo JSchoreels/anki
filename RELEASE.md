@@ -42,7 +42,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 
 - Big, Small and Tiny now use the new RWKV models that take review sessions into account. Anki keeps your chosen size and the **Use one model for RWKV** setting. Small remains the default. When you upgrade from the previous models, Anki rebuilds RWKV state once from your review history.
 - In **Daily Limits**, choose **This deck** for RWKV-Instant’s **Minimum reviews per day** to set a separate target without changing other decks that share the preset. Choose **Preset** to use the shared target again.
-- Open **RWKV** next to **Sync** to compare daily recall with predictions, switch to the last N reviews across days, or compare RWKV and FSRS on calibration and UM+ curves. The status light shows when the context is ready, building or needs attention, with state file details, a rebuild action and a diagnostic report in the same window.
+- Open **RWKV** next to **Sync** to compare predicted and actual recall by day or over the last N reviews and view calibration and UM+ curves for RWKV and FSRS. The dashboard shows model status, lets you inspect files, rebuild state or export diagnostics, and has a **×** button that closes the window from any view.
 
 #### Fixes
 

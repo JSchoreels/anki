@@ -31,6 +31,19 @@ test.beforeEach(async ({ page }) => {
     await send(page, { status });
 });
 
+test("Close dismisses the dashboard and Back only exits diagnostics", async ({ page }) => {
+    const close = page.getByRole("button", { name: "Close", exact: true });
+    await expect(close).toBeInViewport();
+    await send(page, { report: "{}" });
+    await page.getByRole("button", { name: "Back to dashboard" }).click();
+    await expect(page.getByRole("button", { name: "Daily recall" })).toBeVisible();
+    expect(await calls(page)).not.toContain("close");
+
+    await send(page, { report: "{}" });
+    await close.click();
+    await expect.poll(() => calls(page)).toContain("close");
+});
+
 test("daily recall switches between days and review windows, and isolates the gap", async ({ page }) => {
     const daily = [1, 2, 3].map((n) => ({
         day: n - 3,

@@ -118,6 +118,13 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 {status.modelLabel} · {status.precision.replaceAll("_", " ")}
             </span>
         {/if}
+        <button
+            type="button"
+            class="btn-close"
+            aria-label={tr.actionsClose()}
+            title={tr.actionsClose()}
+            on:click={() => bridgeCommand("close")}
+        ></button>
     </header>
     {#if report}
         <section class="report">
@@ -129,7 +136,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             ></textarea>
         </section>
         <footer>
-            <button on:click={() => (report = "")}>{tr.actionsClose()}</button>
+            <button on:click={() => (report = "")}>{tr.statisticsRwkvBack()}</button>
             <button on:click={() => bridgeCommand("rwkv:copy")}>
                 {copied ? tr.statisticsRwkvCopied() : tr.statisticsRwkvCopy()}
             </button>
@@ -262,7 +269,18 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     }
 
     header {
+        position: relative;
+        padding-inline-end: calc(var(--pad) + 2.75rem);
         padding-bottom: 0.4rem;
+    }
+    .btn-close {
+        position: absolute;
+        inset-inline-end: var(--pad);
+        padding: 0.5rem;
+        --bs-btn-close-opacity: 0.75;
+    }
+    :global(.night-mode) .btn-close {
+        --bs-btn-close-filter: invert(1);
     }
     h1 {
         margin: 0;

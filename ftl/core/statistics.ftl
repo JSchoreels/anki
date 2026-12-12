@@ -327,6 +327,7 @@ statistics-rwkv-export = Export diagnostics…
 statistics-rwkv-copy = Copy diagnostics
 statistics-rwkv-copied = Copied
 statistics-rwkv-report = RWKV diagnostics
+statistics-rwkv-back = Back to dashboard
 statistics-rwkv-daily = Daily recall
 statistics-rwkv-by-day = Per day
 statistics-rwkv-last = Last
