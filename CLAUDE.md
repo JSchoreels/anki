@@ -107,6 +107,12 @@ need a full build with `just check` first.
 Before adding or changing unit or component tests, read and follow the
 [Writing Unit Tests for Anki](docs-site/developers/unit-testing.mdx).
 
+When changing deck-specific overrides in Deck Options, test with different
+values for **This deck** and **Preset**. Select **Preset** to clear the
+override, switch between layouts, then save and reopen Deck Options. Verify
+after each step that **Preset** stays selected and the control shows the
+current preset's value.
+
 ## Build tooling
 
 `just` recipes wrap our build system (implemented in build/), which takes
