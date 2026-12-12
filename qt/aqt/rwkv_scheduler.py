@@ -13931,6 +13931,7 @@ def begin_rwkv_state_cache_startup(mw: object) -> None:
     """Invalidate resident state before startup sync can change the collection."""
 
     _invalidate_reviewer_backend_runtime_state_for_profile_open()
+    setattr(mw, "_rwkv_state_write_error", None)
     setattr(mw, "_rwkv_model_change_pending", None)
     from aqt.rwkv_precision import state_precision_for_profile
     from aqt.rwkv_srs_benchmark import EmbeddedRwkvReviewerBackend
@@ -14754,6 +14755,13 @@ def build_rwkv_state_cache_with_progress(
         parent: QWidget | None,
         elapsed_ms: float,
     ) -> None:
+        setattr(
+            mw,
+            "_rwkv_state_write_error",
+            type(result.persistence_error).__name__
+            if result.persistence_error
+            else None,
+        )
         if result.ready and result.persistence_error is not None:
             cache_dir = _rwkv_state_cache_dir(SimpleNamespace(mw=mw))
             error_text = (
@@ -14836,6 +14844,8 @@ def build_rwkv_state_cache_with_progress(
             maximum: int | None,
         ) -> None:
             def update() -> None:
+                if signal := getattr(mw, "rwkv_state_progress", None):
+                    signal.emit(label, value or 0, maximum or 0)
                 progress_manager = getattr(mw, "progress", None)
                 update_progress = getattr(progress_manager, "update", None)
                 if callable(update_progress):

@@ -383,6 +383,9 @@ class Toolbar:
         ]
 
         links.append(self._create_sync_link())
+        links.append(
+            self.create_link("rwkv", "RWKV", self.mw.rwkv_dashboard.open, id="rwkv")
+        )
 
         gui_hooks.top_toolbar_did_init_links(links, self)
 

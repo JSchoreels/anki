@@ -571,6 +571,7 @@ def get_sveltekit_route(path: str) -> str | None:
         "change-notetype",
         "deck-options",
         "dynamic-desired-retention-plot",
+        "rwkv-dashboard",
         "import-anki-package",
         "import-csv",
         "import-page",

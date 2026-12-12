@@ -1,0 +1,110 @@
+// Copyright: Anki Software, LLC and contributors
+// License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
+
+import type { Page } from "@playwright/test";
+import { expect, installBridgeStub, test } from "./fixtures";
+
+async function send(page: Page, detail: object): Promise<void> {
+    await page.evaluate((detail) => {
+        window.dispatchEvent(new CustomEvent("rwkv-dashboard", { detail }));
+    }, detail);
+}
+
+function calls(page: Page) {
+    return page.evaluate(() => (window as any).__bridgeCalls as string[]);
+}
+
+const status = {
+    state: "ready",
+    message: "Context loaded",
+    model: "Small Instant",
+    modelLabel: "Small Instant",
+    precision: "int8",
+    files: [{ name: "state-v12.sqlite3", size: 1024, modified: 1797048000000 }],
+};
+
+test.beforeEach(async ({ page }) => {
+    await installBridgeStub(page);
+    await page.setViewportSize({ width: 740, height: 670 });
+    await page.goto("/rwkv-dashboard/#night", { waitUntil: "domcontentloaded" });
+    await expect.poll(() => calls(page)).toContain("rwkv:ready");
+    await send(page, { status });
+});
+
+test("daily recall switches between days and review windows, and isolates the gap", async ({ page }) => {
+    const daily = [1, 2, 3].map((n) => ({
+        day: n - 3,
+        date: "2026-12-0" + n,
+        start: "2026-12-0" + n,
+        count: 100,
+        remembered: 87 + n,
+        predictions: 90,
+        forecast: 0.88,
+    }));
+    await send(page, { phase: "loaded", daily });
+    await expect(page.getByText("+2.0 pp")).toBeVisible();
+    await expect(page.locator("path.series")).toHaveCount(2);
+    await page.getByRole("button", { name: "Previous observation" }).click();
+    await expect(page.getByText("+1.0 pp")).toBeVisible();
+    await page.getByRole("checkbox", { name: "Gap only" }).check();
+    await expect(page.locator("path.series")).toHaveCount(0);
+    await expect(page.locator("rect.difference")).toHaveCount(2);
+    await page.getByRole("radio", { name: "Last" }).check();
+    await expect.poll(() => calls(page)).toContain("rwkv:window:1000");
+    await page.getByRole("spinbutton").fill("0");
+    await expect(page.getByRole("alert")).toBeVisible();
+    await page.getByRole("spinbutton").fill("250");
+    await expect.poll(() => calls(page)).toContain("rwkv:window:250");
+    await page.getByRole("radio", { name: "Per day" }).check();
+    await expect.poll(async () => (await calls(page)).at(-1)).toBe("rwkv:window:0");
+});
+
+test("calibration lines and UM+ share matched reviews and filtering only changes the plot", async ({ page }) => {
+    const rwkv = [
+        { count: 199, first: 0.5, second: 0.48 },
+        { count: 200, first: 0.7, second: 0.72 },
+        { count: 300, first: 0.9, second: 0.88 },
+    ];
+    const um = [
+        { count: 199, first: -0.02, second: 0.08 },
+        { count: 200, first: 0.01, second: 0.01 },
+        { count: 300, first: 0.02, second: -0.08 },
+    ];
+    const comparison = { rwkv, fsrs: rwkv.map((bin) => ({ ...bin, first: bin.first - 0.03 })), um };
+    await send(page, { phase: "loaded", comparison });
+    await page.getByRole("button", { name: "Calibration", exact: true }).click();
+    await expect(page.locator("path.series")).toHaveCount(2);
+    await expect(page.locator("line.ideal")).toHaveCount(1);
+    await page.getByRole("button", { name: "UM+" }).click();
+    await expect(page.locator("path.series")).toHaveCount(2);
+    await expect(page.locator("rect.volume")).toHaveCount(2);
+    // Fluent isolates the interpolated number for bidirectional text.
+    await expect(page.getByText(/199\u2069? reviews hidden/)).toBeVisible();
+    const scores = await page.locator(".legend").innerText();
+    await page.getByRole("checkbox").uncheck();
+    await expect(page.locator("rect.volume")).toHaveCount(3);
+    expect(await page.locator(".legend").innerText()).toBe(scores);
+    await page.getByRole("checkbox").check();
+    await send(page, { comparison: { ...comparison, um: [um[0]] } });
+    await expect(page.getByText(/No groups have 200 reviews/)).toBeVisible();
+    await page.getByRole("checkbox").uncheck();
+    await expect(page.locator("rect.volume")).toHaveCount(1);
+});
+
+test("state failure, recovery and diagnostic export remain available without chart data", async ({ page }) => {
+    await send(page, { phase: "unavailable", status: { ...status, state: "error", message: "Missing" } });
+    await page.getByRole("button", { name: "Rebuild state" }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:build");
+    await send(page, { status: { ...status, state: "loading", message: "Building" } });
+    await expect(page.getByRole("button", { name: "Rebuild state" })).toHaveCount(0);
+    await send(page, { phase: "empty", status });
+    await page.getByRole("button", { name: "Prepare calibration data" }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:prepare");
+    await page.getByRole("button", { name: "State files" }).click();
+    await expect(page.getByText("1 KiB")).toBeVisible();
+    await page.getByRole("button", { name: "Export diagnostics…" }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:diagnostics");
+    await send(page, { report: "{\"state\":\"ready\"}" });
+    await page.getByRole("button", { name: "Copy diagnostics" }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:copy");
+});

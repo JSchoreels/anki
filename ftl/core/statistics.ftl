@@ -299,6 +299,59 @@ statistics-saved = Saved.
 statistics-stats = stats
 statistics-title = Statistics
 
+## RWKV toolbar and diagnostics
+
+statistics-rwkv-ready = Context loaded
+statistics-rwkv-disabled = RWKV is disabled in all presets.
+statistics-rwkv-loading = Preparing RWKV state…
+statistics-rwkv-missing = State files are missing or unreadable.
+statistics-rwkv-declined = The state build was postponed.
+statistics-rwkv-failed = RWKV state could not be built.
+statistics-rwkv-write-failed = The context is loaded, but the state could not be saved.
+statistics-rwkv-cold = The RWKV context is not loaded.
+statistics-rwkv-build = Rebuild state
+statistics-rwkv-prepare = Prepare calibration data
+statistics-rwkv-preparing = Preparing calibration data…
+statistics-rwkv-reading = Reading cached predictions…
+statistics-rwkv-read-failed = Could not load predictions. See the diagnostic report for details.
+statistics-rwkv-empty = No current calibration data. Prepare predictions for this profile to see the graphs.
+statistics-rwkv-no-pairs = No matching RWKV and FSRS predictions for eligible reviews.
+statistics-rwkv-no-days = No graded reviews in the last 30 days.
+statistics-rwkv-no-predictions = No RWKV predictions are available for this period.
+statistics-rwkv-cache = Prediction cache shared with Search Stats Extended
+statistics-rwkv-files = State files
+statistics-rwkv-size = Size
+statistics-rwkv-modified = Last modified
+statistics-rwkv-unavailable = Unavailable
+statistics-rwkv-export = Export diagnostics…
+statistics-rwkv-copy = Copy diagnostics
+statistics-rwkv-copied = Copied
+statistics-rwkv-report = RWKV diagnostics
+statistics-rwkv-daily = Daily recall
+statistics-rwkv-by-day = Per day
+statistics-rwkv-last = Last
+statistics-rwkv-reviews = reviews
+statistics-rwkv-window = Number of reviews across study days
+statistics-rwkv-invalid = Enter a positive whole number of reviews.
+statistics-rwkv-only = Gap only
+statistics-rwkv-previous = Previous observation
+statistics-rwkv-next = Next observation
+statistics-rwkv-recall = Actual recall
+statistics-rwkv-predicted = RWKV prediction
+statistics-rwkv-predictions = { $count } predictions
+statistics-rwkv-gap = Gap (actual − predicted)
+statistics-rwkv-points = pp
+statistics-rwkv-calibration = Calibration
+statistics-rwkv-ideal = Perfect calibration
+statistics-rwkv-probability = Predicted recall
+statistics-rwkv-paired = { $count } matched reviews
+statistics-rwkv-lower = Lower scores are better.
+statistics-rwkv-error = Prediction error (pp)
+statistics-rwkv-disagreement = RWKV − FSRS (pp)
+statistics-rwkv-filter = Hide groups with fewer than 200 reviews
+statistics-rwkv-hidden = { $count } reviews hidden
+statistics-rwkv-all-hidden = No groups have 200 reviews yet. Clear the filter to show all groups.
+
 ## These strings are no longer used - you do not need to translate them if they
 ## are not already translated.
 

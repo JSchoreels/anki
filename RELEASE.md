@@ -38,6 +38,10 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 
 ### User facing changes
 
+#### New Features
+
+- Open **RWKV** next to **Sync** to compare daily recall with predictions, switch to the last N reviews across days, or compare RWKV and FSRS on calibration and UM+ curves. The status light shows when the context is ready, building or needs attention, with state file details, a rebuild action and a diagnostic report in the same window.
+
 #### Fixes
 
 - Anki closes faster after reviews and writes less temporary data when a backup is due. It also skips duplicate automatic backups after reopening an unchanged collection.
@@ -48,6 +52,8 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 
 <details>
 <summary><strong>Technical details</strong></summary>
+
+- The RWKV dashboard reads the profile-local prediction caches shared with Search Stats Extended. Calibration and UM+ compare matched reviews, and hiding UM+ groups below 200 reviews leaves both scores unchanged. The daily chart covers 30 study days and reports the number of predictions available alongside the graded review count.
 
 - Automatic backups compare BLAKE3 fingerprints of the checkpointed collection and the latest verified archive after reopening. New backups reuse the snapshot for a read-only SQLite integrity check and verify the decoded archive against its original contents before publication. For collections over 10 MiB, the integrity check can run alongside compression and archive verification. The existing file-based check remains available when SQLite cannot open the buffer. Cleanup reuses validation for byte-identical archives. The disposable `.anki-backup-cache-v1.json` file stays in the backups folder and the `.colpkg` format is unchanged.
 - In an offscreen macOS test on a 181 MB collection after 100 reviews, median logical writes during collection close and backup completion fell from 296 MB to 22 MB across five runs per variant. Both produced standalone 20.65 MB archives. In a separate 17.3 MB synthetic test with RWKV enabled, skipping an unchanged backup after reopening reduced logical writes from 27.8 MB to zero.

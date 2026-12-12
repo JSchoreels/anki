@@ -156,3 +156,26 @@ body {
 .full-sync {
     color: color(state-learn) !important;
 }
+
+#rwkv::after {
+    display: inline-block;
+    content: "";
+    width: 0.6em;
+    height: 0.6em;
+    margin-inline-start: 0.4em;
+    vertical-align: 0.05em;
+    border-radius: 50%;
+    background: var(--rwkv-status, var(--fg-subtle));
+}
+
+#rwkv[data-state="ready"] {
+    --rwkv-status: #32c475;
+}
+
+#rwkv[data-state="loading"] {
+    --rwkv-status: #efc226;
+}
+
+#rwkv[data-state="error"] {
+    --rwkv-status: #ef554e;
+}

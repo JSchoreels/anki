@@ -57,6 +57,7 @@ class AnkiWebViewKind(Enum):
     EDITOR = "editor"
     LEGACY_DECK_STATS = "legacy deck stats"
     DECK_STATS = "deck stats"
+    RWKV_DASHBOARD = "RWKV dashboard"
     PREVIEWER = "previewer"
     CHANGE_NOTETYPE = "change notetype"
     CARD_LAYOUT = "card layout"

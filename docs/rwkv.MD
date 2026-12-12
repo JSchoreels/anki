@@ -2500,6 +2500,31 @@ recovery checkpoints, persistence and the following queue-count refresh still ad
 work beyond a standalone native state-reconstruction benchmark.
 Replay logs report the active model and storage precision.
 
+The **RWKV** button next to **Sync** opens the dashboard for the current profile.
+The indicator is green when the context is resident and the required state files
+are present, yellow while state is being prepared, red when attention is needed,
+and grey when no preset uses RWKV. **State files** lists sizes and modification
+times. In the red state, **Rebuild state** runs the same state-only build as Deck
+Options. **Export diagnostics** previews a report you can copy to the clipboard.
+It omits paths, review IDs and card content.
+
+The graphs use the same local prediction tables as Search Stats Extended and
+work without the add-on. Opening the dashboard does not trigger a replay.
+**Daily recall** plots the last 30 study days, using the collection's day boundary.
+Each observation covers either that day's graded answers or the last N graded
+answers through the end of that day, including earlier days when needed.
+Actual recall includes same-day and filtered reviews. The estimate averages
+available RWKV predictions in that window. The displayed counts show coverage.
+The gap is actual minus predicted recall in percentage points and stays blank
+when no estimate is available.
+
+**Calibration** and **UM+** compare the same eligible reviews with predictions
+from both models. Calibration groups predictions separately for each model and
+plots observed recall against mean predicted recall. UM+ groups reviews by
+RWKV minus FSRS prediction in five-point steps and shows each model's mean
+prediction minus actual recall. The two UM+ scores include every group, even
+when the default display filter hides groups with fewer than 200 reviews.
+
 **Prepare Calibration Data** is the separate manual refresh for historical graph
 data. It clears both derived prediction tables, rebuilds FSRS predictions and
 validation folds for every deck preset using its current parameters, history
