@@ -62,13 +62,10 @@ fn weights(folder: &str) -> PathBuf {
     }
 }
 
-/// `(name, main model, instant model beside it)`: each size's runtimes of
-/// the RWKV family release (the family wiring (SM114)), plus the default
-/// small model (SM63) alone, which no size runs any more. Tiny is the
-/// six-layer Tiny (SM130) since the 2026-11 release candidate; the earlier
-/// Tiny runtimes (the Tiny two-head model (SM106), the longer cool-down for
-/// Tiny (SM115)) stay for comparison.
-/// The next family (session inputs, SM179): `*-next` runtimes.
+/// (name, main model, optional instant model). For reproducible comparisons,
+/// the original names still select the November 2026 models. The `*-next`
+/// names select the current session-input models. Earlier variants carry
+/// their experiment IDs.
 const RUNTIMES: [(&str, &str, Option<&str>); 26] = [
     ("big", "legacy", None),
     ("big-pair", "legacy", Some("sm99")),

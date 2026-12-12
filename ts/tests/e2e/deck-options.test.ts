@@ -515,6 +515,7 @@ test(
         await expect(group.getByText("Use Smaller Model", { exact: true })).toHaveCount(0);
         await expect(group).toContainText(/Estimated model state for .*1,000.* cards and .*500.* notes/);
         await expect(group).toContainText("Both schedulers · separate models");
+        await expect(group).toContainText("LogLoss and replay times are based on the November 2026 models.");
         await expect(big).toHaveAccessibleDescription(
             /51\.4 KB.*per card \+ note.*41\.1 MB.*Curve Baseline.*Instant Baseline/,
         );

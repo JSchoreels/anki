@@ -24,7 +24,7 @@ from anki.collection import Collection
 from anki.consts import CARD_TYPE_REV
 from aqt import rwkv_scheduler as scheduler
 from aqt.rwkv_history import NativeReviewInputs
-from aqt.rwkv_model import RWKV_SMALL_INSTANT_MODEL
+from aqt.rwkv_model import RWKV_SMALL_INSTANT_MODEL_SM113
 from aqt.rwkv_precision import RWKV_STATE_PRECISION_DEFAULT
 from aqt.rwkv_srs_benchmark import _packed_warm_up_reviews
 
@@ -381,7 +381,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--trajectory", choices=["recorded", "ascending"], default="ascending"
     )
-    parser.add_argument("--model", default=RWKV_SMALL_INSTANT_MODEL)
+    # Reproduce the November comparison. Its simulated queries lack session times.
+    parser.add_argument("--model", default=RWKV_SMALL_INSTANT_MODEL_SM113)
     args = parser.parse_args()
     if args.days < 1 or args.skip_last_days < 0 or min(args.windows) < 1:
         parser.error("use positive days and window sizes and a nonnegative skip")

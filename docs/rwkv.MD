@@ -80,85 +80,61 @@ descriptions stay in the source tree (the `exclude` list in
 Deck Options → RWKV → **Advanced** offers three model sizes for the entire
 local profile (since 2026-11-11, replacing the **Use Smaller Model** switch):
 
-What each size runs, by the schedulers the profile's presets use (the family wiring
-(SM114), [report](rwkv-sm114-2026-11-13.MD); the models of the 2026-11 release
-candidate, [report](rwkv-rc-2026-11.MD)). Each size runs exactly its own two models
-(a two-head model and an Instant-Only model) and never another size's model
-(`RWKV_SIZE_MODELS` in `qt/aqt/rwkv_model.py`; the native runtime also refuses a
-model key whose weights have other layer counts):
+The [session-input models](rwkv-next-family-2026-12-03.MD) are the defaults
+for all three sizes. They use the time each question was shown to track the
+review session. The former `ANKI_RWKV_NEXT_FAMILY` environment variable is no
+longer read. A profile keeps its saved size and one-model choice. The replay
+key includes the active model keys, so an upgrade from the November models
+rebuilds RWKV state once from retained reviews. The state format is unchanged.
 
-| Presets use | Big (`legacy`) | Small (`sm72e25`, default) | Tiny (`tiny`) |
+| Size | Profile value | Two-head model | Instant-Only model |
 | --- | --- | --- | --- |
-| RWKV-Instant and RWKV-Curve (default) | the show-time big model (SM91s2) for the curve, intervals and S90, beside the show-time instant-only big model (SM99) for RWKV-Instant | the show-time two-head cool-down for Small (SM118) beside the longer Small Instant-Only model (SM113) | the six-layer Tiny two-head model (SM130) beside the six-layer Tiny Instant-Only model (SM130) |
-| RWKV-Instant and RWKV-Curve, one-model opt-out on | the show-time big model (SM91s2) alone | the show-time two-head cool-down for Small (SM118) alone | the six-layer Tiny two-head model (SM130) alone |
-| RWKV-Instant without RWKV-Curve (opt-out ignored) | the show-time instant-only big model (SM99) alone | the longer Small Instant-Only model (SM113) alone | the six-layer Tiny Instant-Only model (SM130) alone |
-| RWKV-Curve only, or neither | the show-time big model (SM91s2) alone | the show-time two-head cool-down for Small (SM118) alone | the six-layer Tiny two-head model (SM130) alone |
+| Big | `legacy` | `sm187` | `sm188` |
+| Small (default) | `sm72e25` | `sm195th` | `sm205sio` |
+| Tiny | `tiny` | `sm217tth` | `sm217tio` |
 
-Model keys and folders: Big `legacy` (`RWKV_trained_on_5000_10000.bin`) and `sm99`;
-Small `sm118` and `sm113`; Tiny `sm130th` and `sm130io`. In every size the two-head
-model gives RWKV-Curve, the intervals, S90 and the Curve workload simulation.
-Big and Small use their Instant-Only model for RWKV-Instant recall and button
-probabilities. In Tiny's two-model mode, those predictions combine both instant
-heads by averaging their logits, with weights 0.69 for the Instant-Only model
-and 0.31 for the two-head model (SM170). Tiny's instant workload forecast and
-answer time still use the Instant-Only model alone.
+`runtime_models()` in `qt/aqt/rwkv_model.py` selects models from the same size
+according to the profile's presets. Using RWKV-Curve as Instant's due-date
+fallback counts as using Curve.
 
-The models these replace stay bundled, unused by any size: the show-time retrain (SM92,
-still a profile value of its own), the Tiny two-head model (SM106), the longer
-cool-down for Tiny (SM115), and the older Small Instant-Only model (SM98) and Tiny
-Instant-Only model (SM101).
+- With both schedulers, the two-head model supplies the curve, intervals,
+  S90 and Curve workload simulation. Big and Small use their Instant-Only
+  model for instant recall and button probabilities. Tiny combines the
+  logits from the Instant-Only model (0.68) and the two-head model (0.32).
+  Tiny's instant workload forecast uses the Instant-Only model alone.
+- With **Use one model for RWKV** enabled, both schedulers share the
+  two-head model. The switch has no effect with just one scheduler.
+- Instant alone uses the Instant-Only model and falls back to FSRS for due
+  dates and memory states. Curve alone, or neither scheduler, selects the
+  two-head model.
 
-**State format** (since 2026-11-23,
-[report](rwkv-lowrank-state-2026-11-23.MD)): every size stores each card and note
-head as a rank-2 product below 16 answers and a rank-4 product from the 16th answer,
-with int8 factor vectors and int8 shift vectors (`compact_lowrank_int8`, the
-default). Mean per card and per note over benchmark answer counts, one model: Big
-2,524 / 1,720 B, Small 839 / 470 B, Tiny 462 / 470 B. The release candidate's int8
-rows (`compact_cards_int8`, [report](rwkv-rc-state-format-2026-11-21.MD)) stored Big
-13,891 / 9,267 B, Small 2,545 / 1,315 B, Tiny 1,315 / 1,315 B (the six-layer Tiny
-keeps the Tiny card and note layers, so its state per card and note is the Tiny
-one; its cut deck, preset and user layers are per deck, preset and collection).
+**State format.** The default `compact_lowrank` format stores each card and
+note head at rank 1 after the first answer, rank 2 until the 16th answer and
+rank 4 from then on. It uses 6-bit factors for Big and Small, 8-bit factors
+for Tiny and 8-bit shift vectors for all sizes. Mean bytes per card and per
+note over benchmark answer counts for one model are 2,128 / 1,449 for Big,
+707 / 402 for Small and 462 / 470 for Tiny. See the [low-rank study](rwkv-lowrank-state-2026-11-23.MD)
+for the earlier 8-bit factors and the [November comparison](rwkv-rc-state-format-2026-11-21.MD)
+for the previous row format.
 
-**Answer time in every size** (since 2026-11-16, the time heads for the family
-(SM117); [report](rwkv-time-heads-2026-11-16.MD)). The answer time is the whole time
-on the card, front and back together: from the question shown to the grade press,
-capped at the preset's maximum answer seconds (the "Show answer" moment is not
-stored). Card Info's "recall within S s" means recalled (Hard, Good or Easy) and
-answered within S s, reading the back included. Every model a size runs has its
-own answer-time head: the show-time big model (SM91s2) and the show-time
-instant-only big model (SM99) (SM117), the show-time two-head cool-down for Small
-(SM118) and the longer Small Instant-Only model (SM113) (the time heads for the new
-candidates (SM119)), and the two six-layer Tiny models (SM130) (the answer-time
-heads for the six-layer Tiny (SM138)). The small engine's heads take 474 inputs
-(the residual after the input encoder and after each of the 4 layer rounds, the
-128-wide instant hidden layer, 26 history features); the six-layer Tiny has 2 layer
-rounds, so its heads take 346; a head of another width is refused beside a model.
-A head always runs on the model it was trained on: one model alone uses its own
-head, and a pair uses its Instant-Only model's head when it has one (its grade
-probabilities are the ones Card Info shows), else its two-head model's. So Big
-answers from the show-time instant-only big model (SM99) in the pair and alone,
-and from the show-time big model (SM91s2) with the opt-out; Small and Tiny answer
-from their Instant-Only model in the pair and alone, and from their two-head model
-with the opt-out. These heads also
-answer cards last reviewed today (format 2); only a card's first review has no
-estimate. The default small model (SM63, model key `sm72e25`) is no
-longer run by any size; it stays bundled, and a profile value `sm63` runs it alone
-for both schedulers until the next Deck Options save (like the older small models).
-Profiles holding the show-time retrain (SM92) or an older small model run that one
-model alone in every case. The big models (2,762,884 parameters each: the show-time big model (SM91s2)
-and the show-time instant-only big model (SM99), see below), the 331,511-parameter small models
-SM40, SM36 Muon, SM55, SM56, the small model, leak-free (SM72, cool-down from epoch
-15, from epoch 20 and from epoch 25), the show-time retrain of the release (SM92),
-the show-time two-head cool-down for Small (SM118),
-the instant-only small model (SM57), the Small Instant-Only model (SM98) and the longer Small Instant-Only model (SM113),
-the 311,786-parameter Tiny Instant-Only model (SM101), longer cool-down for Tiny
-(SM115) and Tiny two-head model (SM106), and the 185,057-parameter six-layer Tiny
-two-head and Instant-Only models (SM130) are bundled. Only the models the size and the presets'
-schedulers need, and their states, are loaded.
+**Answer time in every size.** Each model has its own answer-time head
+with 1,306 inputs for Big, 474 for Small and 346 for Tiny. A pair uses the
+Instant-Only model's head. A model running alone uses its own head. The
+estimate covers the time from showing the question to pressing a grade,
+including reading the back, capped at the preset's maximum answer seconds.
+Card Info's “recall within S s” means a Hard, Good or Easy grade within
+that time. Only the first review of a card lacks an estimate.
+
+Previous models remain bundled and loadable by key. In particular, the
+runtime key `legacy` identifies the November Big two-head model, whereas
+the *profile value* `legacy` selects the current Big size. The profile value
+`sm63` still loads the older `sm72e25` weights. Only the models required by
+the current choice and their states are loaded.
 
 Each size is a selectable card showing estimated model-state RAM and disk use,
 state per card and note, and separately labeled Curve and Instant Factory
-LogLoss relative to Big. Estimates use the profile's current card and note
+LogLoss relative to Big. The LogLoss and replay-time comparisons use the
+November 2026 models as a reference. The state estimates use the profile's current card and note
 counts, the saved state precision, and the schedulers used by its presets,
 including unsaved changes in Deck Options. They add the serialized card and
 note states separately; two-model layouts include both states and their pair
@@ -173,15 +149,12 @@ choice until it picks a size. The expandable explanation retains the upstream
 [Model Factory results](https://jschoreels.github.io/anki-rwkv/factory.html)
 and the matched five-model backup comparison in the SM56 report.
 
-At the default mixed precision, the cards also compare native model replay
-time against Big with the same scheduler layout. The reference is the median
-of three timed runs after one warm-up on 32,000 synthetic answers from 4,000
-cards and 2,000 notes with four Rayon threads; it excludes loading history and
-writing caches. On the development machine, Big / Small / Tiny replay took
-4,176 / 962 / 893 ms for paired models, 2,246 / 550 / 496 ms for one two-head
-model, and 2,305 / 543 / 486 ms for Instant-Only models. These are model replay
-comparisons, not total rebuild times or measured CPU utilization; actual gains
-depend on the computer and review history.
+The [November replay benchmark](rwkv-lowrank-state-2026-11-23.MD#speed)
+compares each layout with Big using four threads, 32,000 synthetic answers
+and the low-rank format with 8-bit factors. For pairs it measured 72% less
+replay time for Small and 84% less for Tiny. These measurements exclude
+history loading and cache writes. Actual times depend on the computer,
+review history, storage precision and model generation.
 
 The profile key is `rwkvModel`, with `legacy`, `sm40`, `sm36`, `sm55`, `sm56`, `sm72`, `sm72e20`, `sm63`, `sm72e25`, `sm92` and `tiny` as
 supported values (`RWKV_MODELS`; the three sizes are `RWKV_MODEL_SIZES`). Big and Small keep the values earlier
@@ -209,7 +182,12 @@ does not require a profile reopen. If the effective models are unchanged, Anki k
 without prompting. Switching models reconstructs state from canonical retained
 review history and does not rewrite collection data or existing scheduling dates.
 
-Legacy (Big) weights are `qt/aqt/rwkv_inference/RWKV_trained_on_5000_10000.bin`. Since
+### Previous model generations
+
+The following sections document earlier releases. See the [current size
+mapping](#bundled-rwkv-models) for the active defaults.
+
+The original Legacy (Big) weights are `qt/aqt/rwkv_inference/RWKV_trained_on_5000_10000.bin`. Since
 2026-11-11 the file holds the show-time big model (SM91s2): the big model (1 leak-free
 epoch) trained one more epoch on show-time intervals (the time since the card's
 previous answer up to the moment the card is shown, the time RWKV-Instant gives the
@@ -222,7 +200,7 @@ leak-free epoch)'s show-time LogLoss, paired user bootstrap 95% CI) it scores Cu
 profile key stay; the hash changed, so Big profiles rebuild their state once. See
 the [Big on the show-time big model report](rwkv-sm107-2026-11-11.MD).
 
-Since 2026-11-12, Big runs the show-time instant-only big model (SM99) for
+From 2026-11-12 until the session-input switch, Big ran the show-time instant-only big model (SM99) for
 RWKV-Instant: alone when no preset uses RWKV-Curve, or beside SM91s2 when both
 schedulers are in use. With both, the one-model opt-out runs SM91s2 alone;
 RWKV-Curve alone also uses SM91s2. At the default state precision, one Big model
@@ -279,8 +257,8 @@ constant). `ModelKind` checks the card layers of the weights it loads (`sm101`: 
 every other small key: 2) and refuses a mismatch. `rwkv-sm40` selects the primary
 engine used by the offline benchmark API, and `--no-default-features` selects
 Legacy for those comparisons; all bundled models are available at runtime in
-either build. SM91s2 and SM99 share the big engine; the remaining bundled models
-use the small architecture's specialization. Only two engines are compiled. The standard format/check targets also cover the
+either build. SM91s2, SM99, SM187 and SM188 share the big engine. The remaining
+bundled models use the small architecture's specialization. Only two engines are compiled. The standard format/check targets also cover the
 included engine source.
 
 SM40, SM36, SM55, SM56, the three SM72 cool-downs, SM92, SM57 and SM98 have width 64, four 16-wide heads and card/deck/note/preset/user depths
@@ -338,11 +316,11 @@ Calculator** (both set `rwkv_review_enabled`):
 | RWKV-Curve only, or neither | ignored | (none) | the show-time retrain (SM92) (the small model (SM63) until SM114) | one |
 
 **RWKV-Instant without RWKV-Curve (the smart switch).** The size's Instant-Only
-model alone (the show-time instant-only big model (SM99) for Big, the longer Small
-Instant-Only model (SM113) for Small, the longer cool-down for Tiny (SM115) for Tiny) gives RWKV-Instant's recall and button probabilities
+model (`sm188` for Big, `sm205sio` for Small or `sm217tio` for Tiny) gives
+RWKV-Instant's recall and button probabilities
 (queue order, minimum daily reviews, repeat spacing, Card Info's RWKV recall and
-after-review rows, the stats and Browser RWKV recall), and the answer time when it
-has its own answer-time head (SM99 since 2026-11-16). It has no curve recall,
+after-review rows, the stats and Browser RWKV recall), and the answer time from
+its own head. It has no curve recall,
 intervals or S90: scheduling keeps the FSRS states, nothing writes an
 RWKV S90, Card Info shows FSRS stability and retrievability and omits the RWKV-Curve
 S90 rows (and the answer-time rows without a head), RWKV-Curve searches and columns stay empty, and

@@ -23,7 +23,6 @@ from aqt.rwkv_model import (
     RWKV_MODEL_SMALL,
     RWKV_MODEL_TINY,
     RWKV_MODELS,
-    RWKV_NEXT_FAMILY_SIZE_MODELS,
     RWKV_SIZE_MODELS,
     RWKV_SMALL_INSTANT_MODEL,
     RWKV_SMALL_TWO_HEAD_MODEL,
@@ -38,26 +37,30 @@ from aqt.rwkv_model import (
     single_model_for_profile,
 )
 
-# Profile values that run under their own model key when no preset uses
-# RWKV-Instant: every choice but Small, Tiny and SM63, which resolve to the
-# show-time two-head cool-down for Small (SM118), the six-layer Tiny two-head
-# model (SM130) and SM63's key.
+# The sizes and SM63 resolve to keys different from their profile values.
 RUNTIME_MODEL_KEYS = tuple(
     model
     for model in RWKV_MODELS
-    if model not in (RWKV_MODEL_SMALL, RWKV_MODEL_TINY, RWKV_MODEL_SM63)
+    if model not in RWKV_MODEL_SIZES and model != RWKV_MODEL_SM63
 )
-# Model keys a resident backend may run alone: those, plus the default small
-# model (SM63, "sm72e25"), the sizes' two-head models (SM118, SM130) and the
-# Tiny two-head model (SM106) of the earlier builds.
-RESIDENT_MODEL_KEYS = (*RUNTIME_MODEL_KEYS, "sm72e25", "sm118", "sm130th", "sm106")
-# The release candidate's family (2026-11): each size's two-head and
-# Instant-Only model. A size never runs another size's model.
-FAMILY = {
+# The profile keys stay the same when the underlying models change.
+PREVIOUS_FAMILY = {
     "legacy": ("legacy", "sm99"),
     "sm72e25": ("sm118", "sm113"),
     "tiny": ("sm130th", "sm130io"),
 }
+FAMILY = {
+    "legacy": ("sm187", "sm188"),
+    "sm72e25": ("sm195th", "sm205sio"),
+    "tiny": ("sm217tth", "sm217tio"),
+}
+RESIDENT_MODEL_KEYS = (
+    *RUNTIME_MODEL_KEYS,
+    "sm72e25",
+    "sm106",
+    *(pair[0] for pair in PREVIOUS_FAMILY.values()),
+    *(pair[0] for pair in FAMILY.values()),
+)
 
 
 @pytest.mark.parametrize(
@@ -267,21 +270,18 @@ def test_new_profiles_save_sm72e25_without_rewriting_existing_profiles():
 @pytest.mark.parametrize(
     "saved_model,filename",
     [
-        ("legacy", "RWKV_trained_on_5000_10000.bin"),
+        ("legacy", "sm187/weights.f32.bin"),
         ("sm40", "sm40v2/weights.f32.bin"),
         ("sm36", "sm36/weights.f32.bin"),
         ("sm55", "sm55/weights.f32.bin"),
         ("sm56", "sm56/weights.f32.bin"),
         ("sm72", "sm72/weights.f32.bin"),
         ("sm72e20", "sm72e20/weights.f32.bin"),
-        # Without RWKV-Instant in use each size runs its two-head model alone:
-        # Small the show-time two-head cool-down for Small (SM118), Tiny the
-        # six-layer Tiny two-head model (SM130). The default small model
-        # (SM63) only by its own value, the show-time retrain (SM92) too.
-        ("sm72e25", "sm118/weights.f32.bin"),
+        # Without Instant, each size loads its own two-head model.
+        ("sm72e25", "sm195th/weights.f32.bin"),
         ("sm63", "sm72e25/weights.f32.bin"),
         ("sm92", "sm92/weights.f32.bin"),
-        ("tiny", "sm130th/weights.f32.bin"),
+        ("tiny", "sm217tth/weights.f32.bin"),
     ],
 )
 def test_model_choice_waits_for_profile_reopen_and_keeps_precision_independent(
@@ -308,18 +308,18 @@ def test_model_choice_waits_for_profile_reopen_and_keeps_precision_independent(
 @pytest.mark.parametrize(
     "saved_model,expected_model",
     [
-        (None, "sm118"),
-        ("legacy", "legacy"),
+        (None, "sm195th"),
+        ("legacy", "sm187"),
         ("sm40", "sm40"),
         ("sm36", "sm36"),
         ("sm55", "sm55"),
         ("sm56", "sm56"),
         ("sm72", "sm72"),
         ("sm72e20", "sm72e20"),
-        ("sm72e25", "sm118"),
+        ("sm72e25", "sm195th"),
         ("sm63", "sm72e25"),
         ("sm92", "sm92"),
-        ("tiny", "sm130th"),
+        ("tiny", "sm217tth"),
     ],
 )
 @pytest.mark.parametrize("active_model", RESIDENT_MODEL_KEYS)
@@ -431,8 +431,8 @@ def test_profile_model_and_precision_reach_the_native_backend(
     )
 
 
-@pytest.mark.parametrize("active_model", RUNTIME_MODEL_KEYS)
-@pytest.mark.parametrize("saved_model", RUNTIME_MODEL_KEYS)
+@pytest.mark.parametrize("active_model", RWKV_MODELS)
+@pytest.mark.parametrize("saved_model", RWKV_MODELS)
 def test_cache_replay_identity_tracks_active_model_until_profile_reopen(
     monkeypatch, active_model, saved_model
 ):
@@ -457,7 +457,9 @@ def test_cache_replay_identity_tracks_active_model_until_profile_reopen(
     monkeypatch.setattr(
         rwkv_scheduler,
         "_reviewer_backend",
-        SimpleNamespace(model_name=active_model, state_precision="int8"),
+        SimpleNamespace(
+            model_name=curve_model_for_choice(active_model), state_precision="int8"
+        ),
     )
     profile["rwkvModel"] = saved_model
     assert key() == active_key
@@ -468,22 +470,18 @@ def test_cache_replay_identity_tracks_active_model_until_profile_reopen(
 @pytest.mark.parametrize(
     "instant_used,curve_used,single,expected",
     [
-        # RWKV-Instant and no RWKV-Curve (as scheduler or as RWKV-Instant's
-        # fallback): the longer Small Instant-Only model (SM113) alone, an
-        # instant-only runtime, whatever the opt-out (the Tiny Instant-Only
-        # model (SM101) in SM112, the Small Instant-Only model (SM98) until
-        # 2026-11-16).
-        (True, False, False, RwkvRuntimeModels("sm113")),
-        (True, False, True, RwkvRuntimeModels("sm113")),
-        # Both: SM113 runs beside SM118, which keeps the curve, intervals and
-        # S90. The opt-out uses SM118 alone.
-        (True, True, False, RwkvRuntimeModels("sm118", "sm113")),
-        (True, True, True, RwkvRuntimeModels("sm118")),
-        # Only RWKV-Curve, or neither: SM118 alone.
-        (False, True, False, RwkvRuntimeModels("sm118")),
-        (False, True, True, RwkvRuntimeModels("sm118")),
-        (False, False, False, RwkvRuntimeModels("sm118")),
-        (False, False, True, RwkvRuntimeModels("sm118")),
+        # Instant alone ignores the one-model setting.
+        (True, False, False, RwkvRuntimeModels("sm205sio")),
+        (True, False, True, RwkvRuntimeModels("sm205sio")),
+        # Both: SM205 runs beside SM195, which keeps the curve, intervals and
+        # S90. The opt-out uses SM195 alone.
+        (True, True, False, RwkvRuntimeModels("sm195th", "sm205sio")),
+        (True, True, True, RwkvRuntimeModels("sm195th")),
+        # Only RWKV-Curve, or neither: SM195 alone.
+        (False, True, False, RwkvRuntimeModels("sm195th")),
+        (False, True, True, RwkvRuntimeModels("sm195th")),
+        (False, False, False, RwkvRuntimeModels("sm195th")),
+        (False, False, True, RwkvRuntimeModels("sm195th")),
     ],
 )
 def test_runtime_models_pick_the_instant_model_per_scheduler(
@@ -498,16 +496,16 @@ def test_runtime_models_pick_the_instant_model_per_scheduler(
     assert models == expected
     if instant_used:
         assert models.instant_scheduler_model == (
-            "sm118" if curve_used and single else "sm113"
+            "sm195th" if curve_used and single else "sm205sio"
         )
     # A curve exists exactly when a preset uses RWKV-Curve or nothing uses
-    # RWKV-Instant, and it always comes from SM118. Neither the default small
+    # RWKV-Instant, and it always comes from SM195. Neither the default small
     # model (SM63) nor the instant-only small model (SM57) is ever picked.
     if instant_used and not curve_used:
         assert models.curve_model is None
         assert models.model in RWKV_INSTANT_ONLY_MODELS
     else:
-        assert models.curve_model == models.model == "sm118"
+        assert models.curve_model == models.model == "sm195th"
     assert "sm57" not in models
     assert "sm72e25" not in models
 
@@ -552,14 +550,7 @@ def test_default_small_model_stays_bundled_and_selectable(
         )
 
 
-def test_tiny_instant_model_is_sm130io_and_instant_only():
-    # The six-layer Tiny Instant-Only model (SM130), Tiny's Instant-Only
-    # model since the 2026-11 release candidate: bundled, never a profile's
-    # model key (the profile stores "tiny"), alone it serves no curve. The
-    # longer cool-down for Tiny (SM115) and the Tiny Instant-Only model
-    # (SM101) it replaces stay bundled and instant-only.
-    assert RWKV_TINY_INSTANT_MODEL == "sm130io"
-    assert RWKV_SIZE_MODELS[RWKV_MODEL_TINY].instant == "sm130io"
+def test_older_tiny_instant_models_stay_bundled_and_instant_only():
     for model in ("sm130io", "sm115", "sm101"):
         assert model in RWKV_INSTANT_ONLY_MODELS
         assert RWKV_MODEL_FILES[model] == Path(f"{model}/weights.f32.bin")
@@ -584,8 +575,8 @@ def test_tiny_instant_model_is_sm130io_and_instant_only():
     assert (root / "sm115" / "architecture.json").exists()
 
 
-def test_next_family_models_are_bundled_with_session_inputs():
-    # The next family (session inputs, SM179): bundled and loadable by key,
+def test_session_models_are_bundled_with_session_inputs():
+    # Session models (SM179) are bundled and loadable by key,
     # never a profile's model key; the Instant-Only ones serve no curve.
     # Each package says 98 inputs and "extra_inputs": "session".
     root = Path(rwkv_scheduler.__file__).parent / "rwkv_inference"
@@ -613,9 +604,9 @@ def test_next_family_models_are_bundled_with_session_inputs():
     head_inputs = {"sm187": 1306, "sm188": 1306, "sm195th": 474, "sm197sio": 474}
     head_inputs |= {"sm197tth": 346, "sm189tio": 346, "sm205sio": 474, "sm204tio": 346}
     head_inputs |= {"sm209tth": 346, "sm217tth": 346, "sm217tio": 346}
-    assert RWKV_NEXT_FAMILY_SIZE_MODELS[RWKV_MODEL_SMALL].instant == "sm205sio"
-    assert RWKV_NEXT_FAMILY_SIZE_MODELS[RWKV_MODEL_TINY].instant == "sm217tio"
-    assert RWKV_NEXT_FAMILY_SIZE_MODELS[RWKV_MODEL_TINY].two_head == "sm217tth"
+    assert RWKV_SIZE_MODELS[RWKV_MODEL_SMALL].instant == "sm205sio"
+    assert RWKV_SIZE_MODELS[RWKV_MODEL_TINY].instant == "sm217tio"
+    assert RWKV_SIZE_MODELS[RWKV_MODEL_TINY].two_head == "sm217tth"
     for model in two_head + instant:
         assert RWKV_MODEL_FILES[model] == Path(f"{model}/weights.f32.bin")
         assert (root / RWKV_MODEL_FILES[model]).exists()
@@ -637,14 +628,8 @@ def test_next_family_models_are_bundled_with_session_inputs():
         assert RwkvRuntimeModels(model).curve_model is None
 
 
-def test_tiny_two_head_model_is_sm130th_and_a_full_model():
-    # The six-layer Tiny two-head model (SM130): bundled, never a profile's
-    # model key, a full model (it serves the curve) on the six-layer plan,
-    # Tiny's curve model in the pair and alone, with a 346-input answer-time
-    # head (SM138).
-    assert RWKV_TINY_TWO_HEAD_MODEL == "sm130th"
-    assert RWKV_SIZE_MODELS[RWKV_MODEL_TINY].two_head == "sm130th"
-    assert RWKV_TINY_TWO_HEAD_MODEL not in RWKV_INSTANT_ONLY_MODELS
+def test_sm130th_stays_bundled_with_its_answer_time_head():
+    assert "sm130th" not in RWKV_INSTANT_ONLY_MODELS
     assert RWKV_MODEL_FILES["sm130th"] == Path("sm130th/weights.f32.bin")
     assert "sm130th" not in RWKV_MODELS
     assert RwkvRuntimeModels("sm130th").curve_model == "sm130th"
@@ -670,13 +655,7 @@ def test_tiny_two_head_model_is_sm130th_and_a_full_model():
         assert file.read(13) == b"ARWKVWEIGHTS1"
 
 
-def test_small_two_head_model_is_sm118_and_sm92_stays_a_profile_value():
-    # The show-time two-head cool-down for Small (SM118): Small's two-head
-    # model since the 2026-11 release candidate, never a profile's model key.
-    # The show-time retrain (SM92) it replaces stays a preserved profile
-    # value that runs SM92 alone.
-    assert RWKV_SMALL_TWO_HEAD_MODEL == "sm118"
-    assert RWKV_SIZE_MODELS[RWKV_MODEL_SMALL].two_head == "sm118"
+def test_sm118_stays_bundled_and_sm92_stays_a_profile_value():
     assert RWKV_MODEL_FILES["sm118"] == Path("sm118/weights.f32.bin")
     assert "sm118" not in RWKV_MODELS and "sm92" in RWKV_MODELS
     assert curve_model_for_choice("sm92") == "sm92"
@@ -718,16 +697,7 @@ def test_tiny_two_head_model_sm106_stays_bundled():
 
 
 def test_instant_alone_runs_the_size_own_instant_model():
-    # The user's decision of 2026-11-13 (family wiring (SM114)): RWKV-Instant
-    # without RWKV-Curve runs the size's own Instant-Only model: since
-    # 2026-11-16 the longer Small Instant-Only model (SM113) for Small, since
-    # the 2026-11 release candidate the six-layer Tiny Instant-Only model
-    # (SM130) for Tiny.
-    for size, expected in (
-        ("legacy", "sm99"),
-        ("sm72e25", "sm113"),
-        ("tiny", "sm130io"),
-    ):
+    for size, (_, expected) in FAMILY.items():
         assert RWKV_SIZE_MODELS[size].instant == expected
         for single in (False, True):
             assert runtime_models(
@@ -735,12 +705,8 @@ def test_instant_alone_runs_the_size_own_instant_model():
             ) == RwkvRuntimeModels(expected)
 
 
-def test_big_instant_model_is_sm99_and_instant_only():
-    # The show-time instant-only big model (SM99): bundled, never a profile's
-    # model key (the profile stores "legacy"), alone it serves no curve.
-    assert RWKV_BIG_INSTANT_MODEL == "sm99"
-    assert RWKV_BIG_INSTANT_MODEL in RWKV_INSTANT_ONLY_MODELS
-    assert RWKV_SIZE_MODELS[RWKV_MODEL_BIG].instant == "sm99"
+def test_sm99_stays_bundled_and_instant_only():
+    assert "sm99" in RWKV_INSTANT_ONLY_MODELS
     assert RWKV_MODEL_FILES["sm99"] == Path("sm99/weights.f32.bin")
     assert "sm99" not in RWKV_MODELS
     assert RwkvRuntimeModels("sm99").curve_model is None
@@ -764,14 +730,15 @@ def test_model_sizes_are_big_small_tiny():
     assert RWKV_MODEL_SIZES == ("legacy", "sm72e25", "tiny")
     assert (RWKV_MODEL_BIG, RWKV_MODEL_SMALL, RWKV_MODEL_TINY) == RWKV_MODEL_SIZES
     assert set(RWKV_MODEL_SIZES) <= set(RWKV_MODELS)
-    # Each size's two-head model keeps RWKV-Curve; Big's has the size's key.
     assert [curve_model_for_choice(m) for m in RWKV_MODEL_SIZES] == [
-        "legacy",
-        "sm118",
-        "sm130th",
+        "sm187",
+        "sm195th",
+        "sm217tth",
     ]
     assert all(curve_model_for_choice(m) == m for m in RUNTIME_MODEL_KEYS)
-    # The family release, model for model.
+    assert RWKV_BIG_INSTANT_MODEL == "sm188"
+    assert (RWKV_SMALL_TWO_HEAD_MODEL, RWKV_SMALL_INSTANT_MODEL) == FAMILY["sm72e25"]
+    assert (RWKV_TINY_TWO_HEAD_MODEL, RWKV_TINY_INSTANT_MODEL) == FAMILY["tiny"]
     assert RWKV_SIZE_MODELS == {
         size: RwkvSizeModels(*models) for size, models in FAMILY.items()
     }
@@ -780,76 +747,7 @@ def test_model_sizes_are_big_small_tiny():
     assert len(set(family_models)) == len(family_models) == 6
 
 
-# The three sizes x the schedulers in use x the one-model opt-out: each size
-# runs only its own two models of the family release (SM114).
-_SIZE_RUNTIMES = {
-    # Big: the show-time instant-only big model (SM99) alone for
-    # RWKV-Instant without RWKV-Curve, the pair for both, the show-time big
-    # model (SM91s2) alone otherwise and with the opt-out.
-    "legacy": {
-        "instant only": ("sm99", None),
-        "both": ("legacy", "sm99"),
-        "curve only": ("legacy", None),
-        "neither": ("legacy", None),
-        "both, opt-out": ("legacy", None),
-        "instant only, opt-out": ("sm99", None),
-    },
-    # Small: the longer Small Instant-Only model (SM113) alone for
-    # RWKV-Instant without RWKV-Curve, the show-time two-head cool-down for
-    # Small (SM118) + SM113 pair for both, SM118 alone otherwise and with the
-    # opt-out (the show-time retrain (SM92) until the 2026-11 release
-    # candidate).
-    "sm72e25": {
-        "instant only": ("sm113", None),
-        "both": ("sm118", "sm113"),
-        "curve only": ("sm118", None),
-        "neither": ("sm118", None),
-        "both, opt-out": ("sm118", None),
-        "instant only, opt-out": ("sm113", None),
-    },
-    # Tiny: the six-layer Tiny Instant-Only model (SM130) alone, the six-layer
-    # Tiny two-head model (SM130) + its Instant-Only model for both, the
-    # two-head model alone otherwise and with the opt-out (the Tiny two-head
-    # model (SM106) and the longer cool-down for Tiny (SM115) until the
-    # 2026-11 release candidate).
-    "tiny": {
-        "instant only": ("sm130io", None),
-        "both": ("sm130th", "sm130io"),
-        "curve only": ("sm130th", None),
-        "neither": ("sm130th", None),
-        "both, opt-out": ("sm130th", None),
-        "instant only, opt-out": ("sm130io", None),
-    },
-}
-# The previous build's mapping (the family wiring (SM114), with the Small
-# Instant-Only model (SM98) and the Tiny Instant-Only model (SM101)), for
-# the one-time rebuilds.
-_PREVIOUS_RUNTIMES = {
-    "legacy": {
-        "instant only": ("sm99", None),
-        "both": ("legacy", "sm99"),
-        "curve only": ("legacy", None),
-        "neither": ("legacy", None),
-        "both, opt-out": ("legacy", None),
-        "instant only, opt-out": ("sm99", None),
-    },
-    "sm72e25": {
-        "instant only": ("sm98", None),
-        "both": ("sm92", "sm98"),
-        "curve only": ("sm92", None),
-        "neither": ("sm92", None),
-        "both, opt-out": ("sm92", None),
-        "instant only, opt-out": ("sm98", None),
-    },
-    "tiny": {
-        "instant only": ("sm101", None),
-        "both": ("sm106", "sm101"),
-        "curve only": ("sm106", None),
-        "neither": ("sm106", None),
-        "both, opt-out": ("sm106", None),
-        "instant only, opt-out": ("sm101", None),
-    },
-}
+# Instant, Curve, and the one-model setting, in that order.
 _USE_CASES = {
     "instant only": (True, False, False),
     "both": (True, True, False),
@@ -867,8 +765,8 @@ def test_model_sizes_pick_their_runtime_models(size, case):
     models = runtime_models(
         size, instant_used=instant_used, curve_used=curve_used, single_model=single
     )
-    assert models == RwkvRuntimeModels(*_SIZE_RUNTIMES[size][case])
     two_head, instant = FAMILY[size]
+    assert models.instant_model == (instant if case == "both" else None)
     # The curve never comes from an instant-only model, and there is one
     # exactly when a preset uses RWKV-Curve or nothing uses RWKV-Instant; it
     # is always the size's two-head model.
@@ -898,16 +796,11 @@ def test_model_sizes_pick_their_runtime_models(size, case):
 @pytest.mark.parametrize(
     "stored,choice,runtime_both",
     [
-        # Big pairs the show-time big model (SM91s2) with the show-time
-        # instant-only big model (SM99).
-        ("legacy", "legacy", ("legacy", "sm99")),
-        # Unset, the old default key and unknown values: Small, now the
-        # show-time two-head cool-down for Small (SM118) with the longer
-        # Small Instant-Only model (SM113).
-        (None, "sm72e25", ("sm118", "sm113")),
-        ("sm72e25", "sm72e25", ("sm118", "sm113")),
-        ("unknown", "sm72e25", ("sm118", "sm113")),
-        ("tiny", "tiny", ("sm130th", "sm130io")),
+        ("legacy", "legacy", ("sm187", "sm188")),
+        (None, "sm72e25", ("sm195th", "sm205sio")),
+        ("sm72e25", "sm72e25", ("sm195th", "sm205sio")),
+        ("unknown", "sm72e25", ("sm195th", "sm205sio")),
+        ("tiny", "tiny", ("sm217tth", "sm217tio")),
         # Older small models (and the default small model (SM63) by its own
         # value) keep running alone until a Deck Options save stores Small
         # (ts/routes/deck-options/lib.ts); SM92 is preserved.
@@ -939,13 +832,7 @@ def test_custom_model_path_replaces_the_choice_full_model(monkeypatch, size):
     )
 
 
-def test_specialized_instant_model_is_sm113_and_instant_only():
-    # The longer Small Instant-Only model (SM113), Small's Instant-Only model
-    # since 2026-11-16: bundled, never a profile's model choice, and alone it
-    # serves no curve. The Small Instant-Only model (SM98) it replaces stays
-    # bundled and instant-only.
-    assert RWKV_SMALL_INSTANT_MODEL == "sm113"
-    assert RWKV_SIZE_MODELS[RWKV_MODEL_SMALL].instant == "sm113"
+def test_older_small_instant_models_stay_bundled_and_instant_only():
     for model in ("sm113", "sm98"):
         assert model in RWKV_INSTANT_ONLY_MODELS
         assert RWKV_MODEL_FILES[model] == Path(f"{model}/weights.f32.bin")
@@ -1047,9 +934,9 @@ def test_curve_as_instant_fallback_counts_as_curve_used(configs, curve_enabled):
     assert state.curve_enabled is curve_enabled
     assert state.instant_enabled
     assert rwkv_scheduler._rwkv_runtime_models_for_profile(reviewer.mw) == (
-        RwkvRuntimeModels("sm118", "sm113")
+        RwkvRuntimeModels("sm195th", "sm205sio")
         if curve_enabled
-        else RwkvRuntimeModels("sm113")
+        else RwkvRuntimeModels("sm205sio")
     )
 
 
@@ -1066,10 +953,7 @@ def test_instant_with_curve_fallback_counts_as_curve_used_but_fsrs_fallback_does
     )
     state = rwkv_scheduler._rwkv_collection_config_state(fsrs_fallback)
     assert state.instant_enabled and not state.curve_enabled
-    for size, (two_head, instant_model) in (
-        ("sm72e25", FAMILY["sm72e25"]),
-        ("tiny", FAMILY["tiny"]),
-    ):
+    for size, (two_head, instant_model) in FAMILY.items():
         profile = {"rwkvModel": size}
         curve_fallback.mw.pm.profile = profile
         fsrs_fallback.mw.pm.profile = profile
@@ -1087,56 +971,35 @@ def test_instant_with_curve_fallback_counts_as_curve_used_but_fsrs_fallback_does
         assert rwkv_scheduler._rwkv_runtime_models_for_profile(
             fsrs_fallback.mw
         ) == RwkvRuntimeModels(instant_model)
-    # Big: the show-time big model (SM91s2) keeps the curve beside SM99, and
-    # runs alone with the opt-out.
-    profile = {"rwkvModel": "legacy"}
-    curve_fallback.mw.pm.profile = profile
-    fsrs_fallback.mw.pm.profile = profile
-    assert rwkv_scheduler._rwkv_runtime_models_for_profile(
-        curve_fallback.mw
-    ) == RwkvRuntimeModels("legacy", "sm99")
-    assert rwkv_scheduler._rwkv_runtime_models_for_profile(
-        fsrs_fallback.mw
-    ) == RwkvRuntimeModels("sm99")
-    profile["rwkvSingleModel"] = True
-    assert rwkv_scheduler._rwkv_runtime_models_for_profile(
-        curve_fallback.mw
-    ) == RwkvRuntimeModels("legacy")
-    assert rwkv_scheduler._rwkv_runtime_models_for_profile(
-        fsrs_fallback.mw
-    ) == RwkvRuntimeModels("sm99")
 
 
 @pytest.mark.parametrize(
     "curve,instant,fallback_curve,single,expected",
     [
         # RWKV-Instant without RWKV-Curve: the Small Instant-Only model
-        # (SM113) alone, opt-out ignored.
-        (False, True, False, False, ("sm113", None)),
-        (False, True, False, True, ("sm113", None)),
+        # (SM205) alone, opt-out ignored.
+        (False, True, False, False, ("sm205sio", None)),
+        (False, True, False, True, ("sm205sio", None)),
         # RWKV-Curve as a preset's scheduler, or as RWKV-Instant's fallback.
-        (True, True, False, False, ("sm118", "sm113")),
-        (True, True, False, True, ("sm118", None)),
-        (False, False, True, False, ("sm118", "sm113")),
-        (False, False, True, True, ("sm118", None)),
-        (False, True, True, False, ("sm118", "sm113")),
+        (True, True, False, False, ("sm195th", "sm205sio")),
+        (True, True, False, True, ("sm195th", None)),
+        (False, False, True, False, ("sm195th", "sm205sio")),
+        (False, False, True, True, ("sm195th", None)),
+        (False, True, True, False, ("sm195th", "sm205sio")),
         # RWKV-Curve only, or neither.
-        (True, False, False, False, ("sm118", None)),
-        (True, False, False, True, ("sm118", None)),
-        (False, False, False, False, ("sm118", None)),
+        (True, False, False, False, ("sm195th", None)),
+        (True, False, False, True, ("sm195th", None)),
+        (False, False, False, False, ("sm195th", None)),
     ],
 )
 @pytest.mark.parametrize(
     "size,instant_model",
-    [("sm72e25", "sm113"), ("tiny", "sm130io"), ("legacy", "sm99")],
+    [("sm72e25", "sm205sio"), ("tiny", "sm217tio"), ("legacy", "sm188")],
 )
 def test_profile_presets_and_opt_out_reach_the_native_backend(
     monkeypatch, curve, instant, fallback_curve, single, expected, size, instant_model
 ):
-    # The rows are Small's; every size runs its own two models in the same
-    # places: its Instant-Only model where Small runs the Small Instant-Only
-    # model (SM113), its two-head model where Small runs the show-time
-    # two-head cool-down for Small (SM118).
+    # Translate the Small expectations into each size's own pair.
     own = dict(zip(FAMILY["sm72e25"], FAMILY[size]))
     expected = tuple(own.get(m, m) for m in expected)
     import aqt
@@ -1178,10 +1041,7 @@ def test_profile_presets_and_opt_out_reach_the_native_backend(
     backend = rwkv_scheduler._reviewer_backend
     assert (backend.model_name, backend.instant_model_name) == expected
     assert (created["model"], created["instant_model"]) == expected
-    if expected[0] == "legacy":
-        assert Path(created["model_path"]).name == "RWKV_trained_on_5000_10000.bin"
-    else:
-        assert Path(created["model_path"]).parent.name == expected[0]
+    assert Path(created["model_path"]).parent.name == expected[0]
     if expected[1] is None:
         assert created["instant_model_path"] is None
     else:
@@ -1199,7 +1059,7 @@ def test_profile_presets_and_opt_out_reach_the_native_backend(
     # Workload simulation needs a curve model: not with an Instant-Only model
     # alone.
     assert rwkv_scheduler.rwkv_workload_simulation_available() == (
-        expected[0] not in ("sm113", "sm130io", "sm99")
+        expected[0] not in ("sm205sio", "sm217tio", "sm188")
     )
 
 
@@ -1355,11 +1215,7 @@ def test_switching_sizes_and_schedulers_rebuilds_or_reuses_state(monkeypatch):
 
 
 def test_family_wiring_rebuilds_each_changed_combination_once(monkeypatch):
-    # Of the 18 combinations, exactly those whose models changed since the
-    # previous build (the family wiring (SM114)) get a new replay key and
-    # rebuild once: every Small and Tiny combination (new two-head and
-    # Instant-Only models: SM118 + SM113, the six-layer Tiny (SM130)). Big's
-    # keep their state.
+    # All three sizes change models, including Instant alone and shared mode.
     monkeypatch.delenv("ANKI_RWKV_MODEL_PATH", raising=False)
     monkeypatch.delenv("ANKI_RWKV_BENCHMARK_PATH", raising=False)
     monkeypatch.setattr(
@@ -1367,93 +1223,100 @@ def test_family_wiring_rebuilds_each_changed_combination_once(monkeypatch):
         "_rwkv_dynamic_preset_replay_enabled_for_collection",
         lambda reviewer: False,
     )
-    changed = set()
-    for size in RWKV_MODEL_SIZES:
-        for case in _USE_CASES:
-            before = RwkvRuntimeModels(*_PREVIOUS_RUNTIMES[size][case])
-            after = RwkvRuntimeModels(*_SIZE_RUNTIMES[size][case])
-            old_key, _ = _resident_identity(monkeypatch, before)
-            new_key, _ = _resident_identity(monkeypatch, after)
-            assert (old_key != new_key) == (before != after), (size, case)
-            if before != after:
-                changed.add((size, case))
-    assert changed == {
-        (size, case) for size in ("sm72e25", "tiny") for case in _USE_CASES
-    }
+    for size, (two_head, instant) in PREVIOUS_FAMILY.items():
+        for case, (instant_used, curve_used, single) in _USE_CASES.items():
+            if instant_used and not curve_used:
+                before = RwkvRuntimeModels(instant)
+            elif case == "both":
+                before = RwkvRuntimeModels(two_head, instant)
+            else:
+                before = RwkvRuntimeModels(two_head)
+            after = runtime_models(
+                size,
+                instant_used=instant_used,
+                curve_used=curve_used,
+                single_model=single,
+            )
+            old_key, old_weights = _resident_identity(monkeypatch, before)
+            new_key, new_weights = _resident_identity(monkeypatch, after)
+            assert old_key != new_key, (size, case)
+            assert old_weights["sha256"] != new_weights["sha256"], (size, case)
 
 
 @pytest.mark.parametrize(
     "profile,configs,before,after",
     [
-        # Small with RWKV-Instant alone: the Tiny Instant-Only model (SM101)
-        # in SM112, the longer Small Instant-Only model (SM113) now.
         (
             {"rwkvModel": "sm72e25"},
             _deck_configs(curve=False, instant=True),
             RwkvRuntimeModels("sm101"),
-            RwkvRuntimeModels("sm113"),
+            RwkvRuntimeModels("sm205sio"),
         ),
         (
             {"rwkvModel": "sm72e25", "rwkvSingleModel": True},
             _deck_configs(curve=False, instant=True),
             RwkvRuntimeModels("sm101"),
-            RwkvRuntimeModels("sm113"),
+            RwkvRuntimeModels("sm205sio"),
         ),
-        # Small with both schedulers: the default small model (SM63) beside
-        # SM98 until SM114, now the show-time two-head cool-down for Small
-        # (SM118) beside SM113.
         (
             {"rwkvModel": "sm72e25"},
             _deck_configs(curve=True, instant=True),
             RwkvRuntimeModels("sm72e25", "sm98"),
-            RwkvRuntimeModels("sm118", "sm113"),
+            RwkvRuntimeModels("sm195th", "sm205sio"),
         ),
-        # Small with RWKV-Curve only: SM63 alone until SM114, now SM118 alone.
         (
             {"rwkvModel": "sm72e25"},
             _deck_configs(curve=True, instant=False),
             RwkvRuntimeModels("sm72e25"),
-            RwkvRuntimeModels("sm118"),
+            RwkvRuntimeModels("sm195th"),
         ),
-        # Small with RWKV-Curve only: the show-time retrain (SM92) alone in
-        # the previous build, now SM118 alone.
         (
             {"rwkvModel": "sm72e25"},
             _deck_configs(curve=True, instant=False),
             RwkvRuntimeModels("sm92"),
-            RwkvRuntimeModels("sm118"),
+            RwkvRuntimeModels("sm195th"),
         ),
-        # Tiny with both schedulers: SM63 beside the Tiny Instant-Only model
-        # (SM101) until SM114, now the six-layer Tiny pair (SM130).
         (
             {"rwkvModel": "tiny"},
             _deck_configs(curve=True, instant=True),
             RwkvRuntimeModels("sm72e25", "sm101"),
-            RwkvRuntimeModels("sm130th", "sm130io"),
+            RwkvRuntimeModels("sm217tth", "sm217tio"),
         ),
-        # Tiny with both schedulers: the Tiny two-head model (SM106) beside
-        # the longer cool-down for Tiny (SM115) in the previous build.
         (
             {"rwkvModel": "tiny"},
             _deck_configs(curve=True, instant=True),
             RwkvRuntimeModels("sm106", "sm115"),
-            RwkvRuntimeModels("sm130th", "sm130io"),
+            RwkvRuntimeModels("sm217tth", "sm217tio"),
         ),
-        # Tiny with RWKV-Curve only: SM63 alone until SM114, SM106 alone in
-        # the previous build, now the six-layer Tiny two-head model alone.
         (
             {"rwkvModel": "tiny"},
             _deck_configs(curve=True, instant=False),
             RwkvRuntimeModels("sm106"),
-            RwkvRuntimeModels("sm130th"),
+            RwkvRuntimeModels("sm217tth"),
         ),
-        # Tiny with both schedulers and the opt-out: the show-time retrain
-        # (SM92) until SM112, now the six-layer Tiny two-head model (SM130).
         (
             {"rwkvModel": "tiny", "rwkvSingleModel": True},
             _deck_configs(curve=True, instant=True),
             RwkvRuntimeModels("sm92"),
-            RwkvRuntimeModels("sm130th"),
+            RwkvRuntimeModels("sm217tth"),
+        ),
+        (
+            {"rwkvModel": "legacy"},
+            _deck_configs(curve=True, instant=True),
+            RwkvRuntimeModels("legacy", "sm99"),
+            RwkvRuntimeModels("sm187", "sm188"),
+        ),
+        (
+            {"rwkvModel": "sm72e25"},
+            _deck_configs(curve=True, instant=True),
+            RwkvRuntimeModels("sm118", "sm113"),
+            RwkvRuntimeModels("sm195th", "sm205sio"),
+        ),
+        (
+            {"rwkvModel": "tiny"},
+            _deck_configs(curve=True, instant=True),
+            RwkvRuntimeModels("sm130th", "sm130io"),
+            RwkvRuntimeModels("sm217tth", "sm217tio"),
         ),
     ],
 )
@@ -1518,37 +1381,42 @@ def _embedded_backend(model, instant_model=None):
 @pytest.mark.parametrize(
     "resident,configs,single,dropped",
     [
-        # SM113 alone, and a preset now uses RWKV-Curve (scheduler or fallback).
-        (("sm113", None), _deck_configs(curve=True, instant=True), False, True),
-        (("sm113", None), _deck_configs(curve=True, instant=True), True, True),
+        # SM205 alone, and a preset now uses RWKV-Curve (scheduler or fallback).
+        (("sm205sio", None), _deck_configs(curve=True, instant=True), False, True),
+        (("sm205sio", None), _deck_configs(curve=True, instant=True), True, True),
         (
-            ("sm113", None),
+            ("sm205sio", None),
             _deck_configs(curve=False, instant=True, fallback_curve=True),
             False,
             True,
         ),
-        # Still no RWKV-Curve: keep SM113 alone.
-        (("sm113", None), _deck_configs(curve=False, instant=True), False, False),
-        (("sm113", None), _deck_configs(curve=False, instant=False), False, False),
+        # Still no RWKV-Curve: keep SM205 alone.
+        (("sm205sio", None), _deck_configs(curve=False, instant=True), False, False),
+        (("sm205sio", None), _deck_configs(curve=False, instant=False), False, False),
         # Runtimes with a curve wait for the next profile open as before.
-        (("sm118", "sm113"), _deck_configs(curve=False, instant=True), False, False),
-        (("sm118", None), _deck_configs(curve=True, instant=True), False, False),
-        # Tiny: the six-layer Tiny Instant-Only model (SM130) alone, the same
-        # rule.
-        (("sm130io", None), _deck_configs(curve=True, instant=True), False, True),
-        (("sm130io", None), _deck_configs(curve=True, instant=True), True, True),
-        (("sm130io", None), _deck_configs(curve=False, instant=True), False, False),
         (
-            ("sm130th", "sm130io"),
+            ("sm195th", "sm205sio"),
             _deck_configs(curve=False, instant=True),
             False,
             False,
         ),
-        # Big: SM99 alone, the same rule.
-        (("sm99", None), _deck_configs(curve=True, instant=True), False, True),
-        (("sm99", None), _deck_configs(curve=True, instant=True), True, True),
-        (("sm99", None), _deck_configs(curve=False, instant=True), False, False),
-        (("legacy", "sm99"), _deck_configs(curve=False, instant=True), False, False),
+        (("sm195th", None), _deck_configs(curve=True, instant=True), False, False),
+        # Tiny: the six-layer Tiny Instant-Only model (SM217) alone, the same
+        # rule.
+        (("sm217tio", None), _deck_configs(curve=True, instant=True), False, True),
+        (("sm217tio", None), _deck_configs(curve=True, instant=True), True, True),
+        (("sm217tio", None), _deck_configs(curve=False, instant=True), False, False),
+        (
+            ("sm217tth", "sm217tio"),
+            _deck_configs(curve=False, instant=True),
+            False,
+            False,
+        ),
+        # Big: SM188 alone, the same rule.
+        (("sm188", None), _deck_configs(curve=True, instant=True), False, True),
+        (("sm188", None), _deck_configs(curve=True, instant=True), True, True),
+        (("sm188", None), _deck_configs(curve=False, instant=True), False, False),
+        (("sm187", "sm188"), _deck_configs(curve=False, instant=True), False, False),
     ],
 )
 def test_instant_only_runtime_reopens_once_a_preset_uses_curve(
@@ -1676,6 +1544,12 @@ def test_workload_start_reports_missing_curve_model_before_starting(monkeypatch)
         (("sm72e25", None), True),
         (("sm92", None), True),
         (("legacy", None), True),
+        (("sm188", None), False),
+        (("sm205sio", None), False),
+        (("sm217tio", None), False),
+        (("sm187", "sm188"), True),
+        (("sm195th", "sm205sio"), True),
+        (("sm217tth", "sm217tio"), True),
         (("sm99", None), False),
         (("legacy", "sm99"), True),
     ],

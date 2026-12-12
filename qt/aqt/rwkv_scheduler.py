@@ -24362,9 +24362,9 @@ def _rwkv_runtime_models_for_profile(
 def _rwkv_runtime_has_curve() -> bool:
     """Whether the runtime has a trained curve (not an instant-only model alone).
 
-    Without one there are no RWKV curve recall, intervals, S90, answer times
-    or workload simulations; RWKV-Instant's recall and button probabilities
-    still work, and due dates come from the presets' FSRS fallback.
+    Without one there are no RWKV curve recall, intervals, S90 or workload
+    simulations. RWKV-Instant still predicts recall, button probabilities
+    and answer time. Due dates come from the presets' FSRS fallback.
     """
     return _rwkv_runtime_models().curve_model is not None
 
@@ -24388,7 +24388,7 @@ def _require_rwkv_workload_curve() -> None:
 def refresh_rwkv_runtime_models_after_preset_change(mw: object) -> bool:
     """Drop an instant-only runtime once a preset uses RWKV-Curve.
 
-    A size's Instant-Only model alone (SM99, SM98 or SM101) has no curve, so
+    A size's Instant-Only model alone has no curve, so
     an RWKV-Curve preset (as scheduler or as RWKV-Instant's fallback) saved
     while it runs would otherwise get FSRS intervals until the next profile
     open. The next backend use creates the runtime the profile now needs

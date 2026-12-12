@@ -184,36 +184,20 @@ effect on the displayed count, see
 
 ### Which model does RWKV-Instant use?
 
-Each size runs only its own two models (since 2026-11-13, the family wiring
-(SM114); the models below are those of the 2026-11 release candidate): a two-head
-model and an Instant-Only model. With the default size, Small, a profile whose
-presets use both RWKV-Instant and RWKV-Curve runs RWKV-Instant on the longer Small
-Instant-Only model (SM113), trained only to predict the next answer when a card is
-shown. Tiny uses the six-layer Tiny Instant-Only model (SM130), and Big uses its own
-show-time instant-only big model (SM99). On 722 held-out users (show-time inputs)
-SM113's Instant LogLoss is within 0.01% of SM99's, and the six-layer Tiny's 0.58%
-above it. No Instant-Only model has a trained forgetting curve:
+Anki uses the models for your chosen size. Each size has a two-head model
+and an Instant-Only model. Both can estimate how long an answer will take.
 
-- When no preset uses RWKV-Curve (neither as scheduler nor as RWKV-Instant's
-  fallback), the size's Instant-Only model runs alone, one model state: the longer
-  Small Instant-Only model (SM113) for Small, the six-layer Tiny Instant-Only model
-  (SM130) for Tiny, the show-time instant-only big model (SM99) for Big. Due dates,
-  intervals and memory states come from the FSRS fallback, Card Info shows FSRS
-  stability and retrievability without the RWKV-Curve S90 (the answer-time estimate
-  comes from the Instant-Only model's own head), and the RWKV
-  workload simulation is unavailable (Deck Options says to turn on RWKV-Curve in a
-  preset first).
-- When presets use both, the Instant-Only model runs beside the size's two-head
-  model, which gives RWKV-Curve, the RWKV intervals and the workload simulation:
-  for Small the show-time two-head cool-down for Small (SM118), for Tiny the
-  six-layer Tiny two-head model (SM130), for Big the show-time big model (SM91s2).
-  The answer-time estimate comes from the Instant-Only model's head (every model
-  has one). That keeps two model states, and answers replay on both. **Use one
-  model for RWKV** under Advanced makes both schedulers share the size's two-head
-  model instead (one model state; the pair's state is rebuilt once). On 722
-  held-out users the shared two-head model's Instant LogLoss is 0.24% higher than
-  the Instant-Only model's for Small (SM118 vs SM113) and 0.20% higher for Tiny.
-  The setting has no effect without RWKV-Curve.
+- If you use RWKV-Instant without RWKV-Curve, only the Instant-Only model
+  runs. FSRS supplies due dates, intervals and memory states. Card Info
+  shows FSRS stability and retrievability. RWKV workload simulation needs
+  RWKV-Curve.
+- If any preset also uses RWKV-Curve, including as Instant's fallback, the
+  two-head model supplies intervals, the forgetting curve and workload
+  simulation. Big and Small use the Instant-Only model for instant predictions.
+  Tiny combines predictions from both models. All three pairs use the
+  Instant-Only model's answer-time estimate.
+- **Use one model for RWKV** under Advanced lets both schedulers share the
+  two-head model to reduce memory use. It has no effect with only one scheduler.
 
 Saving a model size or the one-model setting applies the new choice immediately.
 If it changes the models in use, Anki offers to rebuild RWKV state from history;
@@ -524,35 +508,22 @@ runtime. The repository does not define one fixed rebuild time for all users.
 The bundled model weights are not covered by the code's license: see
 [WEIGHTS-NOTICE.md](qt/aqt/rwkv_inference/WEIGHTS-NOTICE.md).
 
-Deck Options → RWKV → Advanced offers three sizes:
+In **Deck Options → RWKV → Advanced**, you can choose a size for this profile.
+The current models use the times when questions were shown to account for
+the review session.
 
-- **Small** (the default): the show-time two-head cool-down for Small (SM118) for
-  RWKV-Curve (the 2026-11 release candidate; the show-time retrain (SM92) before),
-  331,511 parameters, 8.3× fewer than the big model, beside the longer Small
-  Instant-Only model (SM113) for RWKV-Instant. Both have the same size: about 3.9 KB
-  of state per card and note each at the default storage precision (2,545 B per
-  card, 1,315 B per note). SM118's show-time Curve LogLoss on 722 held-out users is
-  0.300016 (SM92: 0.300356).
-- **Tiny**: the six-layer Tiny two-head model (SM130) for RWKV-Curve beside the
-  six-layer Tiny Instant-Only model (SM130) for RWKV-Instant (the 2026-11 release
-  candidate), 185,057 parameters each (Small's 331,511): one card layer, one note
-  layer and shorter deck, preset and user streams, 6 layer steps instead of 13. About
-  2.6 KB of state per card and note each at the default storage precision (1,315 B
-  per card and per note, 32% less than Small). On 722 held-out users its Curve
-  LogLoss is 0.47% higher than Small's and its Instant LogLoss 0.52% (two-head) /
-  0.56% (Instant-Only) higher, within the +1% budget chosen for Tiny. Both models
-  have an answer-time head.
-- **Big**: the show-time big model (SM91s2) for RWKV-Curve, beside the
-  show-time instant-only big model (SM99) for RWKV-Instant (since 2026-11-12), as
-  the former Legacy choice. It is the big model (1 leak-free epoch) trained one more epoch
-  on the time since the last review measured when the card is shown, the time
-  Anki gives the model. On those inputs its Instant LogLoss is 0.35% lower and
-  its Curve LogLoss 0.06% lower (a tie) than the big model (1 leak-free epoch)
-  (722 held-out users). Since 2026-12-09 the app schedules on Big's curve as
-  it was trained and scored, with its learned correction and never rising after
-  1 day; before, the app left the correction out and its Big curve was about
-  0.2% less accurate than the published figures. Reported by mcgrizzz in
-  [anki-rwkv issue #5](https://github.com/JSchoreels/anki-rwkv/issues/5).
+| Size            | Two-head model | Instant-Only model |
+| --------------- | -------------- | ------------------ |
+| Small (default) | SM195th        | SM205sio           |
+| Tiny            | SM217tth       | SM217tio           |
+| Big             | SM187          | SM188              |
+
+Your saved size and one-model setting carry over. When you upgrade from the
+previous models, Anki rebuilds RWKV state once from review history. This
+leaves existing due dates unchanged. The LogLoss and replay-time comparisons
+in Deck Options refer to the November 2026 models. See the [model report](docs/rwkv-next-family-2026-12-03.MD)
+for the current generation, including the Big curve correction reported in
+[anki-rwkv issue #5](https://github.com/JSchoreels/anki-rwkv/issues/5).
 
 The show-time retrain of the release (SM92) stays a preserved choice for profiles
 that already hold it (Deck Options lists it only for them): it is the small

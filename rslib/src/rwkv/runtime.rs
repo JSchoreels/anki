@@ -1893,8 +1893,8 @@ impl RwkvRuntime {
 mod tests {
     use super::*;
 
-    fn load(model: ModelKind, precision: StatePrecision) -> RwkvRuntime {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(match model {
+    fn weights_path(model: ModelKind) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(match model {
             ModelKind::Legacy => "../qt/aqt/rwkv_inference/RWKV_trained_on_5000_10000.bin",
             ModelKind::Sm40 => "../qt/aqt/rwkv_inference/sm40v2/weights.f32.bin",
             ModelKind::Sm36 => "../qt/aqt/rwkv_inference/sm36/weights.f32.bin",
@@ -1925,8 +1925,12 @@ mod tests {
             ModelKind::Sm209Tth => "../qt/aqt/rwkv_inference/sm209tth/weights.f32.bin",
             ModelKind::Sm217Tth => "../qt/aqt/rwkv_inference/sm217tth/weights.f32.bin",
             ModelKind::Sm217Tio => "../qt/aqt/rwkv_inference/sm217tio/weights.f32.bin",
-        });
-        RwkvRuntime::load_with_precision(path, 0.9, 36_500, precision, model).unwrap()
+        })
+    }
+
+    fn load(model: ModelKind, precision: StatePrecision) -> RwkvRuntime {
+        RwkvRuntime::load_with_precision(weights_path(model), 0.9, 36_500, precision, model)
+            .unwrap()
     }
 
     #[test]
@@ -1961,14 +1965,36 @@ mod tests {
         for (i, review) in reviews.iter_mut().enumerate() {
             review.show_millis = Some(1_700_000_000_000 + i as i64 * 8_000);
         }
-        for model in [
-            ModelKind::Legacy,
-            ModelKind::Sm118,
-            ModelKind::Sm130Th,
-            ModelKind::Sm209Tth,
+        for (model, instant) in [
+            (ModelKind::Legacy, None),
+            (ModelKind::Sm118, None),
+            (ModelKind::Sm130Th, None),
+            (ModelKind::Sm209Tth, None),
+            (ModelKind::Sm187, None),
+            (ModelKind::Sm188, None),
+            (ModelKind::Sm187, Some(ModelKind::Sm188)),
+            (ModelKind::Sm195Th, None),
+            (ModelKind::Sm205Sio, None),
+            (ModelKind::Sm195Th, Some(ModelKind::Sm205Sio)),
+            (ModelKind::Sm217Tth, None),
+            (ModelKind::Sm217Tio, None),
+            (ModelKind::Sm217Tth, Some(ModelKind::Sm217Tio)),
         ] {
-            let mut reference = load(model, precision);
-            let mut actual = load(model, precision);
+            let runtime = || match instant {
+                None => load(model, precision),
+                Some(instant) => RwkvRuntime::load_paired(
+                    weights_path(model),
+                    weights_path(instant),
+                    0.9,
+                    36_500,
+                    precision,
+                    model,
+                    instant,
+                )
+                .unwrap(),
+            };
+            let mut reference = runtime();
+            let mut actual = runtime();
             let mut build =
                 RwkvStateBuild::prepare(reviews.iter().map(|r| Ok(r.card_id)), &[34]).unwrap();
             let mut start = 0;
@@ -1981,7 +2007,11 @@ mod tests {
                     .unwrap();
                 start = end;
                 if end == 34 || end == 57 {
-                    assert_eq!(actual.cache_state(), reference.cache_state(), "{model:?}");
+                    assert_eq!(
+                        actual.cache_state(),
+                        reference.cache_state(),
+                        "{model:?} {instant:?}"
+                    );
                     for input in &reviews[..7] {
                         let a = actual.warm_up_state(input).unwrap();
                         let b = reference.warm_up_state(input).unwrap();

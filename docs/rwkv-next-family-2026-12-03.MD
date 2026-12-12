@@ -1,8 +1,13 @@
 # RWKV next family: session-input models in the fork (branch `next-family`, 2026-12-03)
 
-The six next-family candidates (anki-rwkv decisions D-1203-03 and D-1203-05) run in the fork. They are bundled and
-loadable by key, and `ANKI_RWKV_NEXT_FAMILY=1` runs each size on them; the default sizes still run the 2026-11-28
-models. No release build, tag or package was made.
+As of 2026-12-12, [all three sizes](rwkv.MD#bundled-rwkv-models) use session inputs by default. Big uses
+`sm187` and `sm188`, Small uses `sm195th` and `sm205sio`, and Tiny uses `sm217tth` and `sm217tio` with
+an Instant-Only weight of 0.68. The former `ANKI_RWKV_NEXT_FAMILY` switch has been removed.
+
+## Original candidates (2026-12-03)
+
+The initial six models from anki-rwkv decisions D-1203-03 and D-1203-05 are listed below. Later sections
+record the changes to the Small and Tiny candidates and the corresponding ensemble weights.
 
 | Size | Two-head model (key, master sha256) | Instant-Only model (key, master sha256) |
 | --- | --- | --- |
@@ -271,6 +276,49 @@ Cost of leaving it out, curve LogLoss, app curve vs the scored curve (paired use
   order goes through PAVA, so both should already cope). Measurement scripts: `rc-next-family/work/ahead/`.
 
 ## State building speed
+
+### Session-input defaults on macOS (2026-12-12)
+
+The same session-input pairs ran on the engine before the rebuild optimizations
+(`fa5418b45`) and after them (`433944183`). A third run used the November pairs
+on the optimized engine. The table shows medians of three fresh processes
+per combination, rotating the order each round.
+
+| Size | Session models before → after | Peak RSS before → after | November models on optimized engine |
+| --- | ---: | ---: | ---: |
+| Tiny | 3.37 → 2.73 s (−19.1%) | 710 → 485 MiB | 2.85 s |
+| Small | 5.58 → 4.70 s (−15.9%) | 850 → 555 MiB | 4.48 s |
+| Big | 16.76 → 13.98 s (−16.6%) | 2,254 → 823 MiB | 13.87 s |
+
+The native rebuild includes history preparation, state replay and checkpoint
+writes. Peak RSS covers the whole test process through scoring and restoring
+the cache. Python and the UI are excluded. Small took 4.9% longer than the
+November pair on the optimized engine. Across all three sizes, the optimized
+rebuild finished faster in all nine comparisons with the same session models.
+
+On an Apple M1 Max with 64 GiB of RAM, `just rwkv-app-speed-native` used a
+copy of a 228,745-review collection, `ANKI_SPEED_PRECISION=compact_lowrank`, 10 Rayon threads,
+16,384 reviews per batch and `ANKI_SPEED_OPS=build,score,load`. Both versions
+received the original show times during replay and a fixed query timestamp
+for 13,986 cards. The earlier harness needed the show times passed through
+to its replay inputs. For each size, the two checkpoint segments and four
+state chunks matched byte for byte before and after optimization, and the
+score checksums matched across all runs with the same models. Repeating the
+optimized run with 2,048 reviews per batch also yielded identical checkpoint
+contents and score checksums for all three pairs.
+
+A separate `load,score` run restored each saved cache, then scored the same
+13,986 cards. The table shows medians of seven repetitions after one warm-up
+for each operation. On the optimized engine the largest scoring difference
+between generations was 11.8 ms for Small. These short timings vary with load.
+
+| Size | Session models, cache load before → after | Session models, scoring before → after | November models, optimized scoring |
+| --- | ---: | ---: | ---: |
+| Tiny | 199.0 → 202.4 ms | 147.7 → 141.5 ms | 137.9 ms |
+| Small | 220.0 → 221.3 ms | 141.9 → 154.5 ms | 142.7 ms |
+| Big | 441.4 → 439.9 ms | 648.6 → 655.5 ms | 654.7 ms |
+
+### Original candidates on Windows (2026-12-03)
 
 Benchmark `rwkv_model_size_benchmark` (ignored test, release build, Windows, 16 logical CPUs, 2026-12-03 23:57 to
 12-04 00:31, with SM199's GPU job and its CPU workers running beside it; runtimes interleaved, warm-up run dropped).

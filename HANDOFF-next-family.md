@@ -1,5 +1,7 @@
 # Handoff: next RWKV family in the fork (branch `next-family`)
 
+> Historical handoff. As of 2026-12-12, the [session-input models](docs/rwkv.MD#bundled-rwkv-models) are the defaults on local `main`. The test switch and remaining integration steps below are obsolete.
+
 Date: Thu 2026-12-03 ~23:59. Worktree `C:/Users/jonat/workspace/wt/fork-next-family`, branch `next-family` (from fork
 origin/main 5804573d5), pushed to origin as a branch; NOT merged into fork `main` (Python suites not run: no `just`
 build on this PC). No release build, tag, GitHub release or HF upload (all need the user's OK).

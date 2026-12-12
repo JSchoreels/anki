@@ -24392,7 +24392,7 @@ def test_card_info_configures_embedded_backend_for_rwkv_enabled_card(
             "dtype": "float",
             "state_precision": "compact_lowrank",
             # Small without RWKV-Instant uses its two-head model.
-            "model": "sm118",
+            "model": "sm195th",
         }
     ]
 
@@ -25610,7 +25610,7 @@ def test_configure_reviewer_backend_uses_embedded_default(
             "dtype": "float",
             "state_precision": "compact_lowrank",
             # Small without RWKV-Instant uses its two-head model.
-            "model": "sm118",
+            "model": "sm195th",
         }
     ]
 
@@ -25685,7 +25685,7 @@ def test_configure_reviewer_backend_uses_model_env_with_embedded_runner(
             "dtype": "bfloat16",
             "state_precision": "compact_lowrank",
             # A custom checkpoint replaces Small's two-head model.
-            "model": "sm118",
+            "model": "sm195th",
         }
     ]
 

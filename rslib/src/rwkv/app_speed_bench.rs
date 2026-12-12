@@ -80,35 +80,22 @@ const CHECKPOINT_MAX_AGE_MILLIS: i64 = 8 * 86_400_000;
 /// The app's R-only scoring batch.
 const SCORE_BATCH: usize = 2_048;
 
-/// `(name, main model, RWKV-Instant model beside it)` as
-/// `qt/aqt/rwkv_model.py::runtime_models` picks them since the family wiring
-/// (SM114, 2026-11-13): each size runs only its own models.
+/// (name, main model, optional RWKV-Instant model) matching
+/// `qt/aqt/rwkv_model.py::runtime_models` for each size.
 const NAMED: [(&str, &str, Option<&str>); 13] = [
-    // Big: the show-time big model (SM91s2, "legacy") with the show-time
-    // instant-only big model (SM99); the one-model choice / RWKV-Curve only;
-    // RWKV-Instant alone.
-    ("big-pair", "legacy", Some("sm99")),
-    ("big-one", "legacy", None),
-    ("big-instant", "sm99", None),
-    // Small: the show-time two-head cool-down for Small (SM118) with the
-    // longer Small Instant-Only model (SM113) (SM92 and SM98 earlier); the
-    // one-model choice / RWKV-Curve only (SM118); RWKV-Instant alone
-    // (SM113).
-    ("small-pair", "sm118", Some("sm113")),
-    ("small-one", "sm118", None),
-    ("small-curve", "sm118", None),
-    ("small-instant", "sm113", None),
-    // Tiny: the six-layer Tiny two-head model (SM130) with the six-layer Tiny
-    // Instant-Only model (SM130) since the 2026-11 release candidate (the Tiny
-    // two-head model (SM106) with the longer cool-down for Tiny (SM115) until
-    // then, kept as "tiny4-pair" for comparison); the one-model choice /
-    // RWKV-Curve only; RWKV-Instant alone.
-    ("tiny-pair", "sm130th", Some("sm130io")),
-    ("tiny-one", "sm130th", None),
-    ("tiny-curve", "sm130th", None),
-    ("tiny-instant", "sm130io", None),
+    ("big-pair", "sm187", Some("sm188")),
+    ("big-one", "sm187", None),
+    ("big-instant", "sm188", None),
+    ("small-pair", "sm195th", Some("sm205sio")),
+    ("small-one", "sm195th", None),
+    ("small-curve", "sm195th", None),
+    ("small-instant", "sm205sio", None),
+    ("tiny-pair", "sm217tth", Some("sm217tio")),
+    ("tiny-one", "sm217tth", None),
+    ("tiny-curve", "sm217tth", None),
+    ("tiny-instant", "sm217tio", None),
+    // Earlier models kept for comparison.
     ("tiny4-pair", "sm106", Some("sm115")),
-    // The default small model (SM63) alone, for comparison with the old Small.
     ("sm63-alone", "sm72e25", None),
 ];
 
@@ -704,7 +691,7 @@ fn score_inputs(
                 current_elapsed_seconds: Some((now - row.review_id / 1000).max(0)),
                 target_retentions: [Some(0.9); 4],
                 enforce_grade_order: true,
-                show_millis: None,
+                show_millis: Some(now * 1000),
             }
         })
         .collect()
