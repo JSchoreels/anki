@@ -34,6 +34,11 @@ happy that you've restored the correct backup, close and re-open Anki to return 
 Backups are created periodically. You can configure the time between backups
 in the [preferences](./preferences) screen. The default is 30 minutes.
 
+After you reopen a collection, Anki skips the next automatic backup if the
+collection and the latest verified backup are both unchanged. This also applies
+when you close Anki. If the latest backup is missing or has changed, Anki
+creates a new one when the next backup is due.
+
 Certain operations will trigger a backup, even if the configured time has not
 elapsed yet:
 
@@ -48,6 +53,12 @@ Before removing older backups, Anki checks which archives can count toward
 these limits. Only usable archives can delay the next backup. Unreadable or
 corrupt archives are left in place and do not displace valid backups. A failed
 backup can be retried without making another change to the collection.
+
+Anki keeps a small verification cache in the backups folder. During cleanup,
+it checks the contents of each archive against its saved fingerprint. Anki
+fully verifies unfamiliar or changed archives before counting them. If the
+cache is missing or unreadable, Anki rebuilds it as needed. You only need the
+`.colpkg` file to restore a backup.
 
 New backup archives become available only after they are completed and checked.
 If two backups would use the same filename, Anki reports an error and preserves

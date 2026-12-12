@@ -105,12 +105,13 @@ fn export_collection_file(
     export_collection(meta, out_path, &mut col_file, col_size, media, tr, progress)
 }
 
-/// Publish copied collection data without media, preserving an existing target.
+/// Publish copied collection data without media, returning the verified
+/// archive's hash.
 pub(crate) fn export_colpkg_from_data(
     out_path: impl AsRef<Path>,
     mut col_data: &[u8],
     tr: &I18n,
-) -> Result<()> {
+) -> Result<String> {
     let out_path = out_path.as_ref();
     let tempfile = new_tempfile_in_parent_of(out_path)?;
     let col_size = col_data.len();
@@ -125,8 +126,9 @@ pub(crate) fn export_colpkg_from_data(
         &mut progress,
     )?;
     validate_colpkg(tempfile.path())?;
+    let hash = super::colpkg_hash(tempfile.path())?;
     atomic_rename_noclobber(tempfile, out_path, true)?;
-    Ok(())
+    Ok(hash)
 }
 
 pub(crate) fn export_collection(

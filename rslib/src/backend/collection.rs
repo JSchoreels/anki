@@ -239,7 +239,14 @@ mod test {
         let request = CreateBackupRequest { force, ..request };
         assert!(backend.create_backup(request.clone()).unwrap().val);
         backend.await_backup_completion().unwrap();
-        assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(&backups)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "colpkg"))
+                .count(),
+            1
+        );
         assert!(!backend.create_backup(request).unwrap().val);
     }
 

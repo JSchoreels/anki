@@ -1,7 +1,7 @@
 // Copyright: Anki Software, LLC and contributors
 // License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
-use std::ffi::OsStr;
+use std::collections::BTreeSet;
 use std::fs::read_dir;
 use std::fs::remove_file;
 use std::fs::DirEntry;
@@ -15,15 +15,19 @@ use anki_io::read_locked_db_file;
 use anki_proto::config::preferences::BackupLimits;
 use chrono::prelude::*;
 use itertools::Itertools;
+use serde::Deserialize;
+use serde::Serialize;
 use tracing::error;
 use tracing::warn;
 
 use crate::import_export::package::check_colpkg_header;
+use crate::import_export::package::colpkg_hash;
 use crate::import_export::package::export_colpkg_from_data;
 use crate::import_export::package::validate_colpkg;
 use crate::prelude::*;
 
 const BACKUP_FORMAT_STRING: &str = "backup-%Y-%m-%d-%H.%M.%S.colpkg";
+const BACKUP_CACHE: &str = ".anki-backup-cache-v1.json";
 
 impl Collection {
     /// Create a backup if enough time has elapsed, or if forced.
@@ -37,41 +41,81 @@ impl Collection {
             return Ok(None);
         }
         let limits = self.get_backup_limits();
-        if should_skip_backup(force, limits.minimum_interval_mins, backup_folder.as_ref())? {
-            Ok(None)
-        } else {
-            let tr = self.tr.clone();
-            self.storage.checkpoint()?;
-            let col_data = read_locked_db_file(&self.col_path)?;
-            let snapshot_modified = self.storage.get_collection_timestamps()?.collection_change;
-            let last_backup_modified = self.state.last_backup_modified.clone();
-            Ok(Some(thread::spawn(move || {
-                backup_inner(&col_data, &backup_folder, limits, &tr)?;
-                *last_backup_modified.lock().unwrap() = Some(snapshot_modified);
-                Ok(())
-            })))
+        let folder = backup_folder.as_ref();
+        if !force && has_recent_backup(folder, limits.minimum_interval_mins)? {
+            return Ok(None);
         }
+        self.storage.checkpoint()?;
+        let col_data = read_locked_db_file(&self.col_path)?;
+        let snapshot_modified = self.storage.get_collection_timestamps()?.collection_change;
+        let last_backup_modified = self.state.last_backup_modified.clone();
+        let cache = BackupCache::load(folder);
+        if !force && cache.matches_latest(folder, snapshot_modified, &col_data) {
+            *last_backup_modified.lock().unwrap() = Some(snapshot_modified);
+            return Ok(None);
+        }
+        let tr = self.tr.clone();
+        Ok(Some(thread::spawn(move || {
+            backup_inner(
+                &col_data,
+                backup_folder.as_ref(),
+                limits,
+                &tr,
+                cache,
+                snapshot_modified,
+            )?;
+            *last_backup_modified.lock().unwrap() = Some(snapshot_modified);
+            Ok(())
+        })))
     }
 }
 
-fn should_skip_backup(
-    force: bool,
-    minimum_interval_mins: u32,
-    backup_folder: &Path,
-) -> Result<bool> {
-    if force {
-        Ok(false)
-    } else {
-        has_recent_backup(backup_folder, minimum_interval_mins)
+/// Only fully validated archives enter the cache. Always hash the file again
+/// before reusing a result, even if its name, size and timestamps still match.
+#[derive(Default, Deserialize, Serialize)]
+struct BackupCache {
+    snapshot_modified: Option<TimestampMillis>,
+    snapshot_hash: String,
+    archive_hash: String,
+    verified: BTreeSet<String>,
+}
+
+impl BackupCache {
+    fn load(folder: &Path) -> Self {
+        anki_io::read_file(folder.join(BACKUP_CACHE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
     }
+
+    fn save(&self, folder: &Path) -> Result<()> {
+        let mut file = anki_io::new_tempfile_in(folder)?;
+        serde_json::to_writer(&mut file, self)?;
+        anki_io::atomic_rename(file, &folder.join(BACKUP_CACHE), false)?;
+        Ok(())
+    }
+
+    fn matches_latest(&self, folder: &Path, modified: TimestampMillis, data: &[u8]) -> bool {
+        // Keep hashing off the collection lock for changed collections. An
+        // equal timestamp alone cannot identify a restored or replaced file.
+        self.snapshot_modified == Some(modified)
+            && self.snapshot_hash == blake3::hash(data).to_string()
+            && backups_in_folder(folder)
+                .ok()
+                .and_then(|backups| backups.max_by_key(|backup| backup.datetime))
+                .and_then(|latest| colpkg_hash(&latest.path).ok())
+                .is_some_and(|hash| hash == self.archive_hash)
+    }
+}
+
+fn backups_in_folder(folder: &Path) -> Result<impl Iterator<Item = Backup>> {
+    Ok(read_dir(folder)?.filter_map(|entry| entry.ok().and_then(Backup::from_entry)))
 }
 
 fn has_recent_backup(backup_folder: &Path, recent_mins: u32) -> Result<bool> {
     let recent_secs = u64::from(recent_mins) * 60;
     let now = SystemTime::now();
-    Ok(read_dir(backup_folder)?
-        .filter_map(|res| res.ok())
-        .filter_map(Backup::from_entry)
+    Ok(backups_in_folder(backup_folder)?
         .filter(|backup| {
             let Ok(meta) = backup.path.metadata() else {
                 return false;
@@ -90,30 +134,33 @@ fn has_recent_backup(backup_folder: &Path, recent_mins: u32) -> Result<bool> {
         .any(|backup| backup.has_usable_header()))
 }
 
-fn backup_inner<P: AsRef<Path>>(
+fn backup_inner(
     col_data: &[u8],
-    backup_folder: P,
+    folder: &Path,
     limits: BackupLimits,
     tr: &I18n,
+    mut cache: BackupCache,
+    snapshot_modified: TimestampMillis,
 ) -> Result<()> {
-    write_backup(col_data, backup_folder.as_ref(), tr)?;
-    thin_backups(backup_folder, limits, Local::now())
+    let out_path = folder.join(Local::now().format(BACKUP_FORMAT_STRING).to_string());
+    cache.archive_hash = export_colpkg_from_data(out_path, col_data, tr)?;
+    cache.snapshot_modified = Some(snapshot_modified);
+    cache.snapshot_hash = blake3::hash(col_data).to_string();
+    cache.verified.insert(cache.archive_hash.clone());
+    thin_backups(folder, limits, Local::now(), &mut cache)?;
+    if let Err(error) = cache.save(folder) {
+        warn!(?error, "could not cache backup verification");
+    }
+    Ok(())
 }
 
-fn write_backup<S: AsRef<OsStr>>(col_data: &[u8], backup_folder: S, tr: &I18n) -> Result<()> {
-    let out_path =
-        Path::new(&backup_folder).join(format!("{}", Local::now().format(BACKUP_FORMAT_STRING)));
-    export_colpkg_from_data(out_path, col_data, tr)
-}
-
-fn thin_backups<P: AsRef<Path>>(
-    backup_folder: P,
+fn thin_backups(
+    backup_folder: &Path,
     limits: BackupLimits,
     now: DateTime<Local>,
+    cache: &mut BackupCache,
 ) -> Result<()> {
-    let backups: Vec<_> = read_dir(backup_folder)?
-        .filter_map(|entry| entry.ok().and_then(Backup::from_entry))
-        .collect();
+    let backups: Vec<_> = backups_in_folder(backup_folder)?.collect();
     // If all candidates fit, leave every file in place without extracting old
     // collections. Before any deletion, validate which archives can occupy slots.
     if BackupFilter::new(now, limits)
@@ -122,8 +169,19 @@ fn thin_backups<P: AsRef<Path>>(
     {
         return Ok(());
     }
-    let obsolete_backups = BackupFilter::new(now, limits)
-        .obsolete_backups(backups.into_iter().filter(Backup::is_usable));
+    // Drop hashes for files that have disappeared since the last rotation.
+    let previous = std::mem::take(&mut cache.verified);
+    let usable = backups.into_iter().filter(|backup| {
+        backup.passes(|path| {
+            let hash = colpkg_hash(path)?;
+            if !previous.contains(&hash) && !cache.verified.contains(&hash) {
+                validate_colpkg(path)?;
+            }
+            cache.verified.insert(hash);
+            Ok(())
+        })
+    });
+    let obsolete_backups = BackupFilter::new(now, limits).obsolete_backups(usable);
     for backup in obsolete_backups {
         if let Err(error) = remove_file(&backup.path) {
             error!("failed to remove {:?}: {error:?}", &backup.path);
@@ -179,16 +237,11 @@ impl Backup {
             })
     }
 
-    /// Full check, required before a backup may displace older ones.
-    fn is_usable(&self) -> bool {
-        self.passes(validate_colpkg)
-    }
-
     fn has_usable_header(&self) -> bool {
         self.passes(check_colpkg_header)
     }
 
-    fn passes(&self, check: fn(&Path) -> Result<()>) -> bool {
+    fn passes(&self, check: impl FnOnce(&Path) -> Result<()>) -> bool {
         match check(&self.path) {
             Ok(()) => true,
             Err(error) => {
@@ -352,12 +405,13 @@ mod test {
                 create_backup(&valid);
                 let original = std::fs::read(&valid).unwrap();
                 std::fs::write(&corrupt, corrupt_data).unwrap();
-                thin_backups(dir.path(), limits, now).unwrap();
+                let mut cache = BackupCache::default();
+                thin_backups(dir.path(), limits, now, &mut cache).unwrap();
                 assert_eq!(std::fs::read(&valid).unwrap(), original);
                 assert_eq!(std::fs::read(&corrupt).unwrap(), corrupt_data);
                 // A valid newer backup still occupies the slot and removes the old one.
                 create_backup(&corrupt);
-                thin_backups(dir.path(), limits, now).unwrap();
+                thin_backups(dir.path(), limits, now, &mut cache).unwrap();
                 assert!(!valid.exists());
                 assert!(corrupt.exists());
             }
@@ -378,6 +432,7 @@ mod test {
                 ..Default::default()
             },
             Local::now(),
+            &mut BackupCache::default(),
         )
         .unwrap();
         assert!(valid.exists());
@@ -418,6 +473,120 @@ mod test {
         // Full validation is left to backup creation and thinning.
         assert!(validate_colpkg(&path).is_err());
         assert!(has_recent_backup(dir.path(), 30).unwrap());
+    }
+
+    fn reopen_after_backup(dir: &Path) -> Result<(Collection, PathBuf)> {
+        let mut builder = CollectionBuilder::new(dir.join("collection.anki2"));
+        let mut col = builder.build()?;
+        col.set_backup_limits(BackupLimits {
+            minimum_interval_mins: 0,
+            ..col.get_backup_limits()
+        })?;
+        col.maybe_backup(dir.to_owned(), false)?
+            .unwrap()
+            .join()
+            .unwrap()?;
+        col.close(None)?;
+        // Leave the current second free for a second backup.
+        let backup = dir.join("backup-2000-01-01-00.00.00.colpkg");
+        std::fs::rename(backups_in_folder(dir)?.next().unwrap().path, &backup)?;
+        Ok((builder.build()?, backup))
+    }
+
+    #[test]
+    fn automatic_backup_skips_identical_snapshot_after_reopen() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut col, _) = reopen_after_backup(dir.path())?;
+        assert!(col.maybe_backup(dir.path().to_owned(), false)?.is_none());
+        assert!(!col.changed_since_last_backup()?);
+        Ok(())
+    }
+
+    #[test]
+    fn forced_backup_still_runs_after_reopen() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut col, _) = reopen_after_backup(dir.path())?;
+        col.maybe_backup(dir.path().to_owned(), true)?
+            .unwrap()
+            .join()
+            .unwrap()?;
+        assert_eq!(backups_in_folder(dir.path())?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn changed_collection_with_same_timestamp_gets_a_new_backup() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut col, _) = reopen_after_backup(dir.path())?;
+        let original = col.storage.get_collection_timestamps()?.collection_change;
+        col.set_config("test", &true)?;
+        assert_eq!(
+            col.storage.get_collection_timestamps()?.collection_change,
+            original
+        );
+        col.maybe_backup(dir.path().to_owned(), false)?
+            .unwrap()
+            .join()
+            .unwrap()?;
+        assert_eq!(backups_in_folder(dir.path())?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_or_corrupt_backup_or_cache_cannot_suppress_a_due_backup() -> Result<()> {
+        for case in ["deleted", "damaged", "missing cache", "invalid cache"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut col, backup) = reopen_after_backup(dir.path())?;
+            let cache = dir.path().join(BACKUP_CACHE);
+            match case {
+                "deleted" => std::fs::remove_file(&backup)?,
+                "damaged" => damage_archive(&backup)?,
+                "missing cache" => std::fs::remove_file(cache)?,
+                _ => std::fs::write(cache, b"{")?,
+            }
+            col.maybe_backup(dir.path().to_owned(), false)?
+                .expect(case)
+                .join()
+                .unwrap()?;
+            let new = backups_in_folder(dir.path())?
+                .find(|entry| entry.path != backup)
+                .expect(case);
+            validate_colpkg(&new.path)?;
+        }
+        Ok(())
+    }
+
+    fn damage_archive(path: &Path) -> Result<()> {
+        let mut data = std::fs::read(path)?;
+        let offset = zip::ZipArchive::new(std::fs::File::open(path)?)?
+            .by_name("collection.anki21b")?
+            .central_header_start() as usize;
+        // Change just the CRC, leaving the collection header and length intact.
+        data[offset + 16] ^= 1;
+        std::fs::write(path, data)?;
+        Ok(())
+    }
+
+    #[test]
+    fn previously_verified_archive_cannot_displace_a_good_backup_after_corruption() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let (_col, newest) = reopen_after_backup(dir.path())?;
+        let older = dir.path().join("backup-1999-12-30-00.00.00.colpkg");
+        create_backup(&older);
+        damage_archive(&newest)?;
+        let mut cache = BackupCache::load(dir.path());
+        thin_backups(
+            dir.path(),
+            BackupLimits {
+                daily: 1,
+                ..Default::default()
+            },
+            Local::now(),
+            &mut cache,
+        )?;
+        assert!(older.exists());
+        assert!(newest.exists());
+        Ok(())
     }
 
     #[test]
