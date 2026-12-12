@@ -35,11 +35,23 @@ use crate::storage::SqliteStorage;
 /// collection is extracted to a disposable file and opened read-only, without
 /// applying migrations or modifying the archive.
 pub(crate) fn validate_colpkg(path: &Path) -> Result<()> {
+    validate_colpkg_contents(path, None)
+}
+
+/// When the original snapshot is checked separately, verify the full decoded
+/// stream against it before publication. Older archives have no such snapshot.
+pub(super) fn validate_colpkg_contents(path: &Path, snapshot: Option<blake3::Hash>) -> Result<()> {
     let mut archive = ZipArchive::new(open_file(path)?)?;
     let meta = Meta::from_archive(&mut archive)?;
-    let mut collection = new_tempfile()?;
-    copy_collection(&mut archive, &mut collection, &meta)?;
-    SqliteStorage::check_backup_file(collection.path())?;
+    if let Some(expected) = snapshot {
+        let mut hasher = blake3::Hasher::new();
+        copy_collection(&mut archive, &mut hasher, &meta)?;
+        require!(hasher.finalize() == expected, "backup snapshot mismatch");
+    } else {
+        let mut collection = new_tempfile()?;
+        copy_collection(&mut archive, &mut collection, &meta)?;
+        SqliteStorage::check_backup_file(collection.path())?;
+    }
     for entry in extract_media_entries(&meta, &mut archive)? {
         let mut file = entry.fetch_file(&mut archive)?;
         meta.copy(&mut file, &mut io::sink())?;

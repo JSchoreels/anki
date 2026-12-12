@@ -7,13 +7,18 @@ use std::path::Path;
 
 use anki_io::create_dir_all;
 use anki_io::read_file;
+use anki_io::read_locked_db_file;
 use tempfile::tempdir;
 
+use super::export::export_colpkg_from_data;
+use super::import::validate_colpkg_contents;
 use crate::collection::CollectionBuilder;
 use crate::import_export::package::import_colpkg;
 use crate::import_export::package::validate_colpkg;
 use crate::media::MediaManager;
 use crate::prelude::*;
+use crate::storage::BackupSnapshot;
+use crate::storage::SchemaVersion;
 
 fn collection_with_media(dir: &Path, name: &str) -> Result<Collection> {
     let name = format!("{name}_src");
@@ -80,6 +85,45 @@ fn roundtrip() -> Result<()> {
 }
 
 #[test]
+fn backup_verification_preserves_wal_and_rollback_snapshots() -> Result<()> {
+    for (version, mode) in [(None, 2), (Some(SchemaVersion::V11), 1)] {
+        let dir = tempdir()?;
+        let path = dir.path().join("collection.anki2");
+        CollectionBuilder::new(&path).build()?.close(version)?;
+        let data = read_locked_db_file(&path)?;
+        assert_eq!(&data[18..20], &[mode, mode]);
+        let expected = blake3::hash(&data);
+        let snapshot = BackupSnapshot::new(data)?;
+        assert!(snapshot.try_check_in_memory()?);
+        let archive = dir.path().join("backup.colpkg");
+        let (_, cached) = export_colpkg_from_data(
+            &archive,
+            read_locked_db_file(&path)?,
+            &I18n::template_only(),
+        )?;
+        assert_eq!(cached, expected.to_string());
+        validate_colpkg_contents(&archive, Some(expected))?;
+        validate_colpkg(&archive)?;
+        assert!(validate_colpkg_contents(&archive, Some(blake3::hash(b"other"))).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn unsupported_journal_header_cannot_bypass_file_verification() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("collection.anki2");
+    CollectionBuilder::new(&path).build()?.close(None)?;
+    let mut data = read_locked_db_file(&path)?;
+    data[19] = 0xff;
+    assert!(!BackupSnapshot::new(data.clone())?.try_check_in_memory()?);
+    let archive = dir.path().join("backup.colpkg");
+    assert!(export_colpkg_from_data(&archive, data, &I18n::template_only()).is_err());
+    assert!(!archive.exists());
+    Ok(())
+}
+
+#[test]
 fn archive_validation_rejects_corrupt_members() -> Result<()> {
     use std::fs::OpenOptions;
     use std::io::Read;
@@ -98,6 +142,9 @@ fn archive_validation_rejects_corrupt_members() -> Result<()> {
         let path = dir.path().join("backup.colpkg");
         collection_with_media(dir.path(), "corrupt")?.export_colpkg(&path, true, legacy)?;
         validate_colpkg(&path)?;
+        let data = read_file(dir.path().join("corrupt_src.anki2"))?;
+        let expected = blake3::hash(&data);
+        validate_colpkg_contents(&path, Some(expected))?;
         let offset = zip::ZipArchive::new(std::fs::File::open(&path)?)?
             .by_name(member)?
             .central_header_start()
@@ -113,6 +160,10 @@ fn archive_validation_rejects_corrupt_members() -> Result<()> {
         file.write_all(&byte)?;
         drop(file);
         assert!(validate_colpkg(&path).is_err(), "accepted corrupt {member}");
+        assert!(
+            validate_colpkg_contents(&path, Some(expected)).is_err(),
+            "accepted corrupt {member} with matching snapshot"
+        );
     }
     Ok(())
 }
@@ -143,6 +194,9 @@ fn archive_validation_checks_sqlite_pages() -> Result<()> {
     let path = dir.path().join("backup.colpkg");
     archive_with_collection(&path, &data)?;
     assert!(validate_colpkg(&path).is_err());
+    let output = dir.path().join("new.colpkg");
+    assert!(export_colpkg_from_data(&output, data, &I18n::template_only()).is_err());
+    assert!(!output.exists());
     Ok(())
 }
 

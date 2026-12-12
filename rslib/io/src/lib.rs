@@ -180,8 +180,12 @@ pub fn copy_if_newer(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Result<boo
     }
 }
 
+/// Extra readable bytes recommended by sqlite3_deserialize() for malformed
+/// databases. Reserve them up front so verification needn't move the snapshot.
+pub const SQLITE_DESERIALIZE_PADDING: usize = 20;
+
 /// Like [read_file], but skips the section that is potentially locked by
-/// SQLite.
+/// SQLite and leaves capacity for SQLITE_DESERIALIZE_PADDING.
 pub fn read_locked_db_file(path: impl AsRef<Path>) -> Result<Vec<u8>> {
     read_locked_db_file_inner(&path).context(FileIoSnafu {
         path: path.as_ref(),
@@ -194,13 +198,16 @@ const LOCKED_SECTION_LEN_BYTES: usize = 512;
 const LOCKED_SECTION_END_BYTE: usize = LOCKED_SECTION_START_BYTE + LOCKED_SECTION_LEN_BYTES;
 
 fn read_locked_db_file_inner(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
-    let size = std::fs::metadata(&path)?.len() as usize;
+    let mut file = File::open(path)?;
+    let size = usize::try_from(file.metadata()?.len()).map_err(std::io::Error::other)?;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(size.saturating_add(SQLITE_DESERIALIZE_PADDING))
+        .map_err(std::io::Error::other)?;
+    buf.resize(size, 0);
     if size < LOCKED_SECTION_END_BYTE {
-        return std::fs::read(path);
+        file.read_exact(&mut buf)?;
+        return Ok(buf);
     }
-
-    let mut file = File::open(&path)?;
-    let mut buf = vec![0; size];
     file.read_exact(&mut buf[..LOCKED_SECTION_START_BYTE])?;
     file.seek(std::io::SeekFrom::Current(LOCKED_SECTION_LEN_BYTES as i64))?;
     file.read_exact(&mut buf[LOCKED_SECTION_END_BYTE..])?;

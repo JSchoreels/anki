@@ -57,7 +57,7 @@ impl Collection {
         let tr = self.tr.clone();
         Ok(Some(thread::spawn(move || {
             backup_inner(
-                &col_data,
+                col_data,
                 backup_folder.as_ref(),
                 limits,
                 &tr,
@@ -135,7 +135,7 @@ fn has_recent_backup(backup_folder: &Path, recent_mins: u32) -> Result<bool> {
 }
 
 fn backup_inner(
-    col_data: &[u8],
+    col_data: Vec<u8>,
     folder: &Path,
     limits: BackupLimits,
     tr: &I18n,
@@ -143,9 +143,8 @@ fn backup_inner(
     snapshot_modified: TimestampMillis,
 ) -> Result<()> {
     let out_path = folder.join(Local::now().format(BACKUP_FORMAT_STRING).to_string());
-    cache.archive_hash = export_colpkg_from_data(out_path, col_data, tr)?;
+    (cache.archive_hash, cache.snapshot_hash) = export_colpkg_from_data(out_path, col_data, tr)?;
     cache.snapshot_modified = Some(snapshot_modified);
-    cache.snapshot_hash = blake3::hash(col_data).to_string();
     cache.verified.insert(cache.archive_hash.clone());
     thin_backups(folder, limits, Local::now(), &mut cache)?;
     if let Err(error) = cache.save(folder) {

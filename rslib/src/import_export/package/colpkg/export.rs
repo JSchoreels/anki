@@ -29,6 +29,7 @@ use super::super::MediaEntries;
 use super::super::MediaEntry;
 use super::super::Meta;
 use super::super::Version;
+use super::import::validate_colpkg_contents;
 use crate::collection::CollectionBuilder;
 use crate::import_export::package::media::new_media_entry;
 use crate::import_export::package::media::MediaCopier;
@@ -37,6 +38,7 @@ use crate::import_export::package::validate_colpkg;
 use crate::import_export::ExportProgress;
 use crate::prelude::*;
 use crate::progress::ThrottlingProgressHandler;
+use crate::storage::BackupSnapshot;
 use crate::storage::SchemaVersion;
 
 /// Enable multithreaded compression if over this size. For smaller files,
@@ -105,30 +107,46 @@ fn export_collection_file(
     export_collection(meta, out_path, &mut col_file, col_size, media, tr, progress)
 }
 
-/// Publish copied collection data without media, returning the verified
-/// archive's hash.
+/// Publish copied collection data without media, returning the fingerprints
+/// of the verified archive and the original checkpointed collection.
 pub(crate) fn export_colpkg_from_data(
     out_path: impl AsRef<Path>,
-    mut col_data: &[u8],
+    col_data: Vec<u8>,
     tr: &I18n,
-) -> Result<String> {
+) -> Result<(String, String)> {
     let out_path = out_path.as_ref();
     let tempfile = new_tempfile_in_parent_of(out_path)?;
     let col_size = col_data.len();
-    let mut progress = ThrottlingProgressHandler::new(Default::default());
-    export_collection(
-        Meta::new(),
-        tempfile.path(),
-        &mut col_data,
-        col_size,
-        MediaIter::empty(),
-        tr,
-        &mut progress,
-    )?;
-    validate_colpkg(tempfile.path())?;
-    let hash = super::colpkg_hash(tempfile.path())?;
+    let snapshot = BackupSnapshot::new(col_data)?;
+    let write_archive = || -> Result<_> {
+        export_collection(
+            Meta::new(),
+            tempfile.path(),
+            &mut snapshot.reader(),
+            col_size,
+            MediaIter::empty(),
+            tr,
+            &mut ThrottlingProgressHandler::new(Default::default()),
+        )?;
+        let snapshot_hash = snapshot.hash();
+        validate_colpkg_contents(tempfile.path(), Some(snapshot_hash))?;
+        Ok((
+            super::colpkg_hash(tempfile.path())?,
+            snapshot_hash.to_string(),
+        ))
+    };
+    // Neither task touches the live database. Wait for both before publishing.
+    let (archive, checked) = if col_size > MULTITHREAD_MIN_BYTES {
+        rayon::join(write_archive, || snapshot.try_check_in_memory())
+    } else {
+        (write_archive(), snapshot.try_check_in_memory())
+    };
+    let hashes = archive?;
+    if !checked? {
+        validate_colpkg(tempfile.path())?;
+    }
     atomic_rename_noclobber(tempfile, out_path, true)?;
-    Ok(hash)
+    Ok(hashes)
 }
 
 pub(crate) fn export_collection(
@@ -338,7 +356,7 @@ mod test {
             .unwrap();
         let original = std::fs::read(&path).unwrap();
         let data = std::fs::read(dir.path().join("collection.anki2")).unwrap();
-        let error = export_colpkg_from_data(&path, &data, &I18n::template_only()).unwrap_err();
+        let error = export_colpkg_from_data(&path, data, &I18n::template_only()).unwrap_err();
         assert!(
             matches!(error, AnkiError::FileIoError { source } if source.source.kind() == io::ErrorKind::AlreadyExists)
         );
@@ -350,7 +368,8 @@ mod test {
     fn invalid_snapshot_is_not_published() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("backup.colpkg");
-        assert!(export_colpkg_from_data(&path, b"not a database", &I18n::template_only()).is_err());
+        let data = b"not a database".to_vec();
+        assert!(export_colpkg_from_data(&path, data, &I18n::template_only()).is_err());
         assert!(!path.exists());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     }
@@ -389,7 +408,7 @@ mod test {
             );
             let error = export_colpkg_from_data(
                 Path::new(&backup_dir).join(NAME),
-                &data,
+                data,
                 &I18n::template_only(),
             )
             .unwrap_err();

@@ -5,15 +5,18 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt::Display;
 use std::hash::Hasher;
+use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use anki_io::SQLITE_DESERIALIZE_PADDING;
 use bitflags::bitflags;
 use fnv::FnvHasher;
 use fsrs::current_retrievability;
 use fsrs::FSRS5_DEFAULT_DECAY;
 use regex::Regex;
+use rusqlite::ffi;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::params;
 use rusqlite::trace::TraceEvent;
@@ -211,6 +214,72 @@ fn attach_retrievability_cache_db(db: &Connection, collection_path: Option<&Path
     Ok(())
 }
 
+/// A checkpointed database shared by the archive writer and SQLite. Only the
+/// in-memory view needs rollback mode. Keep the original prefix for the ZIP.
+pub(crate) struct BackupSnapshot {
+    prefix: [u8; 20],
+    data: Vec<u8>,
+    size: usize,
+}
+
+impl BackupSnapshot {
+    pub(crate) fn new(mut data: Vec<u8>) -> Result<Self> {
+        let size = data.len();
+        let prefix = *data.first_chunk().or_invalid("short backup snapshot")?;
+        // sqlite3_deserialize cannot open a WAL database. The checkpoint
+        // already includes all committed pages, so no WAL is needed here.
+        if data[18..20] == [2, 2] {
+            data[18..20].copy_from_slice(&[1, 1]);
+        }
+        if data.try_reserve_exact(SQLITE_DESERIALIZE_PADDING).is_ok() {
+            data.resize(size + SQLITE_DESERIALIZE_PADDING, 0);
+        }
+        Ok(Self { prefix, data, size })
+    }
+
+    fn body(&self) -> &[u8] {
+        &self.data[self.prefix.len()..self.size]
+    }
+
+    pub(crate) fn reader(&self) -> impl Read + '_ {
+        self.prefix.as_slice().chain(self.body())
+    }
+
+    pub(crate) fn hash(&self) -> blake3::Hash {
+        blake3::Hasher::new()
+            .update(&self.prefix)
+            .update(self.body())
+            .finalize()
+    }
+
+    /// False requests the existing file-based check if SQLite cannot attach
+    /// this buffer. A failed integrity check is always an error.
+    pub(crate) fn try_check_in_memory(&self) -> Result<bool> {
+        if self.data.len() == self.size || self.data[18..20] != [1, 1] {
+            return Ok(false);
+        }
+        let db = Connection::open_in_memory()?;
+        // SAFETY: the snapshot (including initialized padding) outlives this
+        // local connection and all its statements. READONLY, without RESIZEABLE
+        // or FREEONCLOSE, lets SQLite borrow it without mutation or deallocation.
+        let rc = unsafe {
+            ffi::sqlite3_deserialize(
+                db.handle(),
+                c"main".as_ptr(),
+                self.data.as_ptr().cast_mut(),
+                self.size as i64,
+                self.data.len() as i64,
+                ffi::SQLITE_DESERIALIZE_READONLY,
+            )
+        };
+        if rc != ffi::SQLITE_OK {
+            return Ok(false);
+        }
+        SqliteStorage::check_backup_db(&db)?;
+        Ok(true)
+    }
+}
+
 impl SqliteStorage {
     /// Validate an extracted backup without creating sidecars or upgrading it.
     pub(crate) fn check_backup_file(path: &Path) -> Result<()> {
@@ -224,8 +293,12 @@ impl SqliteStorage {
             uri.as_str(),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
         )?;
+        Self::check_backup_db(&db)
+    }
+
+    fn check_backup_db(db: &Connection) -> Result<()> {
         db.create_collation("unicase", unicase_compare)?;
-        let (create, version) = schema_version(&db)?;
+        let (create, version) = schema_version(db)?;
         require!(
             !create
                 && (SCHEMA_MIN_VERSION..=SCHEMA_MAX_VERSION).contains(&version)
