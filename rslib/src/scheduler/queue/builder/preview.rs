@@ -563,14 +563,22 @@ mod tests {
         let second = CardAdder::new().due_dates(["5"]).add(&mut col)[0].id;
         col.set_rwkv_review_queue_scores(deck.id, HashMap::from([(first, 0.95), (second, 0.97)]))?;
 
-        for (deck_override, expected) in [(Some(0), 0), (None, 1)] {
+        for (deck_override, today_override, expected) in [
+            (Some(0), None, 0),
+            (None, None, 1),
+            (Some(2), Some(0), 0),
+            (None, Some(2), 2),
+        ] {
             let mut options = Options {
                 target_deck_id: deck.id.0,
                 configs: vec![preset.clone().into()],
                 ..Default::default()
             };
-            options.limits.get_or_insert_default().rwkv_review_minimum =
-                Some(RwkvReviewMinimum { deck_override });
+            options.limits.get_or_insert_default().rwkv_review_minimum = Some(RwkvReviewMinimum {
+                deck_override,
+                today_override,
+                today_active: Some(today_override.is_some()),
+            });
             let preview = col.study_session_preview(PreviewStudySessionRequest {
                 options: Some(options),
                 source: Source::Deck as i32,

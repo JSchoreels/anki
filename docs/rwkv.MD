@@ -697,9 +697,11 @@ fields. The two spacing minimums appear in one row with units inside the fields.
 With Instant enabled, **Daily Limits** shows **Minimum reviews per day**,
 **New cards ignore minimum reviews** and **Also honor subdeck minimums** in both
 layouts: inline in the modern layout, and right after **Maximum reviews/day** in
-the classic layout. Choose **This deck** under **Minimum reviews per day** to
-override the shared target, or **Preset** to remove the override. A deck value
-of 0 disables its own minimum even when the preset has a positive target.
+the classic layout. Under **Minimum reviews per day**, choose **This deck** to
+override the shared target or **Today only** to change it until the next Anki
+study day. **Today only** preserves the saved deck and preset values. Select
+**This deck** to end the temporary change early or **Preset** to clear both
+overrides. A value of 0 disables the minimum for the selected scope.
 **New cards ignore minimum reviews** is greyed out while the effective minimum
 is 0 and keeps its saved value. Their help entries appear in the Daily
 Limits help only while Instant is enabled. The RWKV card keeps repeat spacing,
@@ -1306,8 +1308,10 @@ answered during the current scheduler day remains available after the maximum
 review limit is reached. It does not reserve review-limit capacity, and
 answering it again does not increment the deck's completed-review counter.
 
-The selected deck's daily floor comes from its override when present and
-otherwise from the preset's `rwkv_review_minimum_reviews_per_day`.
+Each deck uses its **Today only** minimum for the matching study day, then
+falls back to **This deck** if set, or the preset's
+`rwkv_review_minimum_reviews_per_day`. The last temporary value is available
+when selecting **Today only** again.
 Normally eligible review and interday learning cards, plus
 reviews already completed today in the selected deck and its subdecks, count
 toward it. If more reviews are needed, RWKV pulls forward scored review cards
@@ -1359,9 +1363,11 @@ and Instant forecasts use the same selected-deck and recursive minimum rules.
 Cards currently in a filtered deck's review or interday-learning queue count
 toward their original deck's applicable minimums. This accounting is transient
 and does not mark those cards as reviewed today. The deck's `other` metadata
-stores the optional minimum under `jschoreels.rwkv.minimum_reviews_per_day`
-and the subdeck option under `jschoreels.rwkv.respect_subdeck_minimums`.
-Both survive legacy deck serialization without changing shared presets.
+stores the optional minimum under `jschoreels.rwkv.minimum_reviews_per_day`,
+the temporary minimum and study day as `{limit, today}` under
+`jschoreels.rwkv.minimum_reviews_today`, and the subdeck option under
+`jschoreels.rwkv.respect_subdeck_minimums`. These settings survive legacy deck
+serialization without changing shared presets.
 
 Instant admits reviews once it has their RWKV scores. When the new-card gather order is `Ascending
 retrievability (RWKV)` or `Descending retrievability (RWKV)`, queue scoring also

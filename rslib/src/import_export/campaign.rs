@@ -36,9 +36,11 @@ fn anonymize_decks(decks: &mut [Deck]) -> Result<()> {
         deck.name = NativeDeckName::from_native_str(components.join("\x1f"));
         let respect_subdeck_minimums = deck.rwkv_respect_subdeck_minimums();
         let review_minimum = deck.rwkv_review_minimum();
+        let minimum_today = deck.rwkv_review_minimum_today();
         deck.common.other.clear();
         deck.set_rwkv_respect_subdeck_minimums(respect_subdeck_minimums)?;
         deck.set_rwkv_review_minimum(review_minimum)?;
+        deck.set_rwkv_review_minimum_today(minimum_today)?;
         match &mut deck.kind {
             DeckKind::Normal(normal) => normal.description.clear(),
             DeckKind::Filtered(filtered) => {
@@ -363,6 +365,8 @@ mod tests {
         child.normal_mut()?.description = "private-deckdesc-8672".into();
         child.set_rwkv_respect_subdeck_minimums(true)?;
         child.set_rwkv_review_minimum(Some(15))?;
+        let temporary = Some(crate::decks::NormalDeckDayLimit { today: 0, limit: 8 });
+        child.set_rwkv_review_minimum_today(temporary)?;
         source.update_deck(&mut child)?;
         let parent = source.get_or_create_normal_deck("private-parent-8672")?;
         let mut filtered = Deck::new_filtered();
@@ -413,6 +417,7 @@ mod tests {
         assert_eq!(copied_child.config_id(), Some(preset.id));
         assert!(copied_child.rwkv_respect_subdeck_minimums());
         assert_eq!(copied_child.rwkv_review_minimum(), Some(15));
+        assert_eq!(copied_child.rwkv_review_minimum_today(), temporary);
         let copied_filtered = copy.storage.get_deck(filtered.id)?.unwrap();
         let terms = &copied_filtered.filtered()?.search_terms;
         assert_eq!(terms.len(), 2);

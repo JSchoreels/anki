@@ -98,7 +98,7 @@ test("Daily Limits holds the RWKV-Instant minimum and saves new cards ignoring i
     expect(saved?.rwkvReviewMinimumReviewsPerDay).toBe(30);
 });
 
-test("Daily Limits saves a zero review minimum for this deck and can restore the preset", async ({ page }) => {
+test("Daily Limits restores the deck and preset minimums after a today-only change", async ({ page }) => {
     let saved: UpdateDeckConfigsRequest | undefined;
     await page.route("**/_anki/getDeckConfigsForUpdate", async (route) => {
         const response = await route.fetch();
@@ -113,6 +113,7 @@ test("Daily Limits saves a zero review minimum for this deck and can restore the
         );
         if (saved) {
             data.currentDeck!.limits = saved.limits;
+            data.currentDeck!.configId = saved.configs.at(-1)!.id;
         }
         await route.fulfill({ response, body: Buffer.from(data.toBinary()) });
     });
@@ -125,6 +126,7 @@ test("Daily Limits saves a zero review minimum for this deck and can restore the
     const row = limits.locator(".row").filter({ hasText: /^Minimum reviews per day/ });
     const minimum = row.getByRole("spinbutton");
     const deck = row.getByRole("button", { name: "This deck", exact: true });
+    const today = row.getByRole("button", { name: "Today only", exact: true });
     const preset = row.getByRole("button", { name: "Preset", exact: true });
     const ignore = limits.getByRole("checkbox", { name: "New cards ignore minimum reviews", exact: true });
     const save = page.getByRole("button", { name: "Save", exact: true });
@@ -141,18 +143,38 @@ test("Daily Limits saves a zero review minimum for this deck and can restore the
     await page.reload();
     await expect(deck).toHaveAttribute("aria-pressed", "true");
     await expect(minimum).toHaveValue("0");
+    await today.click();
+    await minimum.fill("8");
+    await minimum.blur();
+    await expect(ignore).toBeEnabled();
+    await save.click();
+    await expect.poll(() => saved?.limits?.rwkvReviewMinimum?.todayOverride).toBe(8);
+    expect(saved?.limits?.rwkvReviewMinimum?.todayActive).toBe(true);
+    expect(saved?.limits?.rwkvReviewMinimum?.deckOverride).toBe(0);
+    expect(saved?.configs.at(-1)?.config?.rwkvReviewMinimumReviewsPerDay).toBe(40);
+
+    await page.reload();
+    await expect(today).toHaveAttribute("aria-pressed", "true");
+    await expect(minimum).toHaveValue("8");
+    await deck.click();
+    await expect(minimum).toHaveValue("0");
     await page.locator(".button-bar").getByRole("combobox").click();
     await page.getByRole("option", { name: /^Other / }).click();
     await expect(minimum).toHaveValue("0");
     await preset.click();
+    await expect(preset).toHaveAttribute("aria-pressed", "true");
     await expect(minimum).toHaveValue("12");
     await expect(ignore).toBeEnabled();
     await page.route("**/_anki/setProfileConfigJson", (route) => route.fulfill({ body: Buffer.alloc(0) }));
     await page.getByRole("switch", { name: "Classic view" }).uncheck();
     await expect(limits.getByRole("combobox", { name: "Review minimum scope" })).toHaveText("Preset");
+    await expect(limits.getByRole("spinbutton", { name: "Minimum reviews per day", exact: true })).toHaveValue("12");
     await save.click();
     await expect.poll(() => saved?.limits?.rwkvReviewMinimum?.deckOverride).toBeUndefined();
-    expect(saved?.limits?.rwkvReviewMinimum).toBeDefined();
+    expect(saved?.limits?.rwkvReviewMinimum?.todayActive).toBe(false);
+    await page.reload();
+    await expect(preset).toHaveAttribute("aria-pressed", "true");
+    await expect(minimum).toHaveValue("12");
 });
 
 test("Daily Limits disables new cards ignoring the minimum while the minimum is 0", async ({ page }) => {

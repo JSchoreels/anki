@@ -185,8 +185,11 @@ impl Collection {
         let normal = deck.normal()?;
         let today = self.timing_today()?.days_elapsed;
         let mut limits = normal_deck_to_limits(normal, today);
+        let minimum_today = deck.rwkv_review_minimum_today();
         limits.rwkv_review_minimum = Some(RwkvReviewMinimum {
             deck_override: deck.rwkv_review_minimum(),
+            today_override: minimum_today.map(|limit| limit.limit),
+            today_active: Some(minimum_today.is_some_and(|limit| limit.today == today)),
         });
         limits.rwkv_respect_subdeck_minimums = Some(deck.rwkv_respect_subdeck_minimums());
 
@@ -750,6 +753,11 @@ pub(crate) fn update_deck_limits(
     if selected {
         if let Some(minimum) = &limits.rwkv_review_minimum {
             deck.set_rwkv_review_minimum(minimum.deck_override)?;
+            if let Some(active) = minimum.today_active {
+                let mut limit = deck.rwkv_review_minimum_today();
+                update_day_limit(&mut limit, minimum.today_override.filter(|_| active), today);
+                deck.set_rwkv_review_minimum_today(limit)?;
+            }
         }
     }
     Ok(())

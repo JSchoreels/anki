@@ -568,6 +568,26 @@ mod tests {
     }
 
     #[test]
+    fn today_only_minimum_expires_to_the_deck_or_preset_minimum() {
+        use crate::decks::NormalDeckDayLimit;
+
+        let mut decks = [deck(1, "Parent", 1)];
+        let configs = HashMap::from([(DeckConfigId(1), config(1, 1, 20))]);
+        let cards = [card(1, 1, 0.93), card(2, 1, 0.96)];
+        decks[0]
+            .set_rwkv_review_minimum_today(Some(NormalDeckDayLimit { today: 5, limit: 0 }))
+            .unwrap();
+        for (deck_override, next_day) in [(Some(2), vec![0, 1]), (None, vec![0])] {
+            decks[0].set_rwkv_review_minimum(deck_override).unwrap();
+            let reviews = |today| {
+                instant_review_candidates(&cards, &decks, &configs, today, true, policy()).unwrap()
+            };
+            assert!(reviews(5).is_empty());
+            assert_eq!(reviews(6), next_day);
+        }
+    }
+
+    #[test]
     fn minimum_ignores_ancestor_when_studying_child() {
         let decks = [deck(1, "Parent", 1), deck(2, "Parent::Child", 2)];
         let mut policy = policy();

@@ -115,17 +115,31 @@
         ),
     ];
 
+    const minimum = $limits.rwkvReviewMinimum;
     const minimumTabs = [
         presetTab("rwkvReviewMinimumReviewsPerDay"),
         new ValueTab(
             tr.deckConfigDeckOnly(),
-            $limits.rwkvReviewMinimum?.deckOverride ?? null,
+            minimum?.deckOverride ?? null,
             (value) =>
                 ($limits.rwkvReviewMinimum = new RwkvReviewMinimum({
+                    ...$limits.rwkvReviewMinimum,
                     deckOverride: value ?? undefined,
                 })),
             null,
             null,
+        ),
+        new ValueTab(
+            tr.deckConfigTodayOnly(),
+            minimum?.todayActive ? (minimum.todayOverride ?? null) : null,
+            (value) =>
+                ($limits.rwkvReviewMinimum = new RwkvReviewMinimum({
+                    ...$limits.rwkvReviewMinimum,
+                    todayOverride: value ?? undefined,
+                    todayActive: value !== null,
+                })),
+            null,
+            minimum?.todayOverride ?? null,
         ),
     ];
 

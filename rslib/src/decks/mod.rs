@@ -42,6 +42,7 @@ define_newtype!(DeckId, i64);
 
 const RWKV_RESPECT_SUBDECK_MINIMUMS_KEY: &str = "jschoreels.rwkv.respect_subdeck_minimums";
 const RWKV_REVIEW_MINIMUM_KEY: &str = "jschoreels.rwkv.minimum_reviews_per_day";
+const RWKV_REVIEW_MINIMUM_TODAY_KEY: &str = "jschoreels.rwkv.minimum_reviews_today";
 /// Today's net Custom study change to the deck's review limit, stored as
 /// `{"day": <day>, "reviews": <delta>}`. Custom study changes the limit by
 /// lowering the deck's studied count, which the RWKV daily minimum also reads.
@@ -83,6 +84,30 @@ impl Deck {
             "invalid review minimum"
         );
         self.set_other_value(RWKV_REVIEW_MINIMUM_KEY, minimum.map(Into::into))
+    }
+
+    pub(crate) fn rwkv_review_minimum_today(&self) -> Option<NormalDeckDayLimit> {
+        let value = self.other_value(RWKV_REVIEW_MINIMUM_TODAY_KEY)?;
+        serde_json::from_value::<NormalDeckDayLimit>(value)
+            .ok()
+            .filter(|minimum| minimum.limit <= 9999)
+    }
+
+    pub(crate) fn set_rwkv_review_minimum_today(
+        &mut self,
+        minimum: Option<NormalDeckDayLimit>,
+    ) -> Result<()> {
+        if self.rwkv_review_minimum_today() == minimum {
+            return Ok(());
+        }
+        require!(
+            minimum.is_none_or(|value| value.limit <= 9999),
+            "invalid review minimum"
+        );
+        self.set_other_value(
+            RWKV_REVIEW_MINIMUM_TODAY_KEY,
+            minimum.map(serde_json::to_value).transpose()?,
+        )
     }
 
     /// Whether this deck includes its direct subdecks' RWKV minimums.
@@ -321,6 +346,7 @@ impl Collection {
 #[cfg(test)]
 mod test {
     use super::DeckSchema11;
+    use super::NormalDeckDayLimit;
     use crate::prelude::*;
     use crate::search::SortMode;
 
@@ -332,12 +358,15 @@ mod test {
         assert_eq!(deck.rwkv_review_minimum(), None);
         deck.set_rwkv_respect_subdeck_minimums(true)?;
         deck.set_rwkv_review_minimum(Some(0))?;
+        let temporary = Some(NormalDeckDayLimit { today: 2, limit: 8 });
+        deck.set_rwkv_review_minimum_today(temporary)?;
 
         let legacy: DeckSchema11 = deck.clone().into();
         let restored: Deck =
             serde_json::from_slice::<DeckSchema11>(&serde_json::to_vec(&legacy)?)?.into();
         assert!(restored.rwkv_respect_subdeck_minimums());
         assert_eq!(restored.rwkv_review_minimum(), Some(0));
+        assert_eq!(restored.rwkv_review_minimum_today(), temporary);
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&restored.common.other)?["addon"],
             serde_json::json!({"keep": true})
@@ -345,6 +374,7 @@ mod test {
         deck.set_rwkv_respect_subdeck_minimums(false)?;
         assert_eq!(deck.rwkv_review_minimum(), Some(0));
         deck.set_rwkv_review_minimum(None)?;
+        deck.set_rwkv_review_minimum_today(None)?;
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&deck.common.other)?,
             serde_json::json!({"addon": {"keep": true}})

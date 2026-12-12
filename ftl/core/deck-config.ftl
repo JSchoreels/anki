@@ -463,8 +463,9 @@ deck-config-rwkv-review-minimum-reviews-per-day-tooltip =
     target is met. Reviews already completed today count toward the target. The
     normal maximum review limits and same-day repeat safeguards still apply.
 
-    Choose `This deck` to set a different minimum for this deck, including 0
-    to disable it. Choose `Preset` to use the shared minimum again.
+    Choose `This deck` to set a separate minimum or `Preset` to use the shared
+    minimum. Choose `Today only` to change this deck's minimum until the next
+    study day. Set it to 0 to disable the minimum.
 deck-config-rwkv-review-new-cards-ignore-minimum-reviews = New cards ignore minimum reviews
 deck-config-rwkv-review-new-cards-ignore-minimum-reviews-tooltip =
     Only applies with RWKV-Instant. When the only reviews left are ones pulled

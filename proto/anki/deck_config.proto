@@ -391,6 +391,10 @@ message DeckConfigsForUpdate {
 message RwkvReviewMinimum {
   // Absent selects the preset. Zero explicitly disables the deck's minimum.
   optional uint32 deck_override = 1;
+  // Keep the last value available even after the study day ends.
+  optional uint32 today_override = 2;
+  // Older clients omit this flag and leave the temporary override unchanged.
+  optional bool today_active = 3;
 }
 
 message RwkvCollectionCounts {

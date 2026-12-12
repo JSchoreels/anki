@@ -41,7 +41,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 #### New Features
 
 - Big, Small and Tiny now use the new RWKV models that take review sessions into account. Anki keeps your chosen size and the **Use one model for RWKV** setting. Small remains the default. When you upgrade from the previous models, Anki rebuilds RWKV state once from your review history.
-- In **Daily Limits**, choose **This deck** for RWKV-Instant’s **Minimum reviews per day** to set a separate target without changing other decks that share the preset. Choose **Preset** to use the shared target again.
+- In **Daily Limits**, RWKV-Instant’s **Minimum reviews per day** now offers **Preset**, **This deck** and **Today only**. Choose **This deck** to set a separate target or **Today only** to change it until the next study day. Set **Today only** to 0 to skip the minimum for a day.
 - Open **RWKV** next to **Sync** to compare predicted and actual recall by day or over the last N reviews and view calibration and UM+ curves for RWKV and FSRS. The dashboard shows model status, lets you inspect files, rebuild state or export diagnostics, and has a **×** button that closes the window from any view.
 
 #### Fixes
@@ -56,7 +56,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 <details>
 <summary><strong>Technical details</strong></summary>
 
-- The reviewer, deck counts, session preview and Instant forecasts use each deck’s minimum override when present. A value of 0 disables that deck’s minimum. Existing decks inherit their preset until an override is saved.
+- The reviewer, deck counts, session preview and Instant forecasts use the minimum for the current study day first, then the deck override, then the shared preset. A temporary override preserves the deck’s regular target.
 - The RWKV dashboard reads the profile-local prediction caches shared with Search Stats Extended. Calibration and UM+ compare matched reviews, and hiding UM+ groups below 200 reviews leaves both scores unchanged. The daily chart covers 30 study days and reports the number of predictions available alongside the graded review count.
 
 - Automatic backups compare BLAKE3 fingerprints of the checkpointed collection and the latest verified archive after reopening. New backups reuse the snapshot for a read-only SQLite integrity check and verify the decoded archive against its original contents before publication. For collections over 10 MiB, the integrity check can run alongside compression and archive verification. The existing file-based check remains available when SQLite cannot open the buffer. Cleanup reuses validation for byte-identical archives. The disposable `.anki-backup-cache-v1.json` file stays in the backups folder and the `.colpkg` format is unchanged.

@@ -106,6 +106,7 @@ impl DeckContext<'_> {
             };
             normal.new_limit_today = normal.new_limit_today.and_then(op);
             normal.review_limit_today = normal.review_limit_today.and_then(op);
+            deck.set_rwkv_review_minimum_today(deck.rwkv_review_minimum_today().and_then(op))?;
         }
         Ok(())
     }
@@ -135,6 +136,9 @@ impl DeckContext<'_> {
         let mut new_deck = original.clone();
         if let (Ok(new), Ok(old)) = (new_deck.normal_mut(), deck.normal()) {
             update_normal_with_other(new, old);
+            if let Some(minimum) = deck.rwkv_review_minimum_today() {
+                new_deck.set_rwkv_review_minimum_today(Some(minimum))?;
+            }
         } else if let (Ok(new), Ok(old)) = (new_deck.filtered_mut(), deck.filtered()) {
             *new = old.clone();
         } else {
@@ -257,6 +261,12 @@ mod test {
             limit: 456,
             today: exporting_col_today - 100,
         });
+        exported_deck
+            .set_rwkv_review_minimum_today(Some(NormalDeckDayLimit {
+                limit: 8,
+                today: exporting_col_today,
+            }))
+            .unwrap();
 
         let mut ctx = DeckContext::new(&mut col, Usn(1), exporting_col_today);
         ctx.import_decks(vec![exported_deck]).unwrap();
@@ -264,6 +274,13 @@ mod test {
         let imported_deck_id = ctx.target_col.get_deck_id(deck_name).unwrap().unwrap();
         let imported_deck = ctx.target_col.get_deck(imported_deck_id).unwrap().unwrap();
 
+        assert_eq!(
+            imported_deck.rwkv_review_minimum_today(),
+            Some(NormalDeckDayLimit {
+                limit: 8,
+                today: importing_col_today,
+            })
+        );
         let imported_deck = imported_deck.normal().unwrap();
 
         // active day limit should carry over regardless of collection age

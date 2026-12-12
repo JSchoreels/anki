@@ -266,7 +266,9 @@ fn remaining_rwkv_review_minimum(deck: &Deck, config: Option<&DeckConfig>, today
     let minimum = config
         .filter(|config| config.inner.rwkv_review_instant_order_enabled)
         .map(|config| {
-            deck.rwkv_review_minimum()
+            deck.rwkv_review_minimum_today()
+                .and_then(|limit| limit_if_today(limit, today))
+                .or_else(|| deck.rwkv_review_minimum())
                 .unwrap_or(config.inner.rwkv_review_minimum_reviews_per_day)
         })
         .unwrap_or_default();
