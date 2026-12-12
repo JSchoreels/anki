@@ -73,7 +73,7 @@ const Q6: (&str, StatePrecision) = (
 );
 const Q8: (&str, StatePrecision) = ("t24", StatePrecision::CompactLowRank(RankSchedule::DEFAULT));
 
-const MODELS: [Model; 9] = [
+const MODELS: [Model; 11] = [
     Model {
         key: "sm187",
         kind: ModelKind::Sm187,
@@ -111,7 +111,8 @@ const MODELS: [Model; 9] = [
         shipped: Q8,
     },
     // The labels-only Instant-Only models (D-1206-01, D-1206-02): the
-    // next family's Tiny and Small Instant-Only models since 2026-12-06.
+    // next family's Tiny (until 2026-12-12) and Small Instant-Only models
+    // since 2026-12-06.
     Model {
         key: "sm204tio",
         kind: ModelKind::Sm204Tio,
@@ -125,10 +126,25 @@ const MODELS: [Model; 9] = [
         shipped: Q6,
     },
     // The SM209 Tiny two-head (D-1209-03, D-1210-01): the next family's Tiny
-    // two-head model since 2026-12-10.
+    // two-head model from 2026-12-10 to 2026-12-12.
     Model {
         key: "sm209tth",
         kind: ModelKind::Sm209Tth,
+        big: false,
+        shipped: Q8,
+    },
+    // The recall-weighted Tiny pair (SM217 seed 2026, exported by SM219):
+    // the next family's Tiny two-head and Instant-Only models since
+    // 2026-12-12.
+    Model {
+        key: "sm217tth",
+        kind: ModelKind::Sm217Tth,
+        big: false,
+        shipped: Q8,
+    },
+    Model {
+        key: "sm217tio",
+        kind: ModelKind::Sm217Tio,
         big: false,
         shipped: Q8,
     },
@@ -149,6 +165,8 @@ fn fixture(key: &str, kind: &str) -> Vec<User> {
         ("sm204tio", "vectors") => include_bytes!("testdata/sm204tio-vectors.json.gz"),
         ("sm205sio", "vectors") => include_bytes!("testdata/sm205sio-vectors.json.gz"),
         ("sm209tth", "vectors") => include_bytes!("testdata/sm209tth-vectors.json.gz"),
+        ("sm217tth", "vectors") => include_bytes!("testdata/sm217tth-vectors.json.gz"),
+        ("sm217tio", "vectors") => include_bytes!("testdata/sm217tio-vectors.json.gz"),
         ("sm187", "lowrank") => include_bytes!("testdata/sm187-lowrank-vectors.json.gz"),
         ("sm188", "lowrank") => include_bytes!("testdata/sm188-lowrank-vectors.json.gz"),
         ("sm195th", "lowrank") => include_bytes!("testdata/sm195th-lowrank-vectors.json.gz"),
@@ -158,6 +176,8 @@ fn fixture(key: &str, kind: &str) -> Vec<User> {
         ("sm204tio", "lowrank") => include_bytes!("testdata/sm204tio-lowrank-vectors.json.gz"),
         ("sm205sio", "lowrank") => include_bytes!("testdata/sm205sio-lowrank-vectors.json.gz"),
         ("sm209tth", "lowrank") => include_bytes!("testdata/sm209tth-lowrank-vectors.json.gz"),
+        ("sm217tth", "lowrank") => include_bytes!("testdata/sm217tth-lowrank-vectors.json.gz"),
+        ("sm217tio", "lowrank") => include_bytes!("testdata/sm217tio-lowrank-vectors.json.gz"),
         _ => unreachable!(),
     };
     let mut data = Vec::new();
@@ -227,7 +247,7 @@ fn rwkv_next_family_keys_and_packages() {
             kind.instant_only(),
             matches!(
                 model.key,
-                "sm188" | "sm197sio" | "sm189tio" | "sm204tio" | "sm205sio"
+                "sm188" | "sm197sio" | "sm189tio" | "sm204tio" | "sm205sio" | "sm217tio"
             ),
             "{}",
             model.key
@@ -531,6 +551,8 @@ fn answer_time_fixture(key: &str) -> Vec<AnswerTimeUser> {
         "sm204tio" => include_bytes!("testdata/sm204tio-time-vectors.json.gz"),
         "sm205sio" => include_bytes!("testdata/sm205sio-time-vectors.json.gz"),
         "sm209tth" => include_bytes!("testdata/sm209tth-time-vectors.json.gz"),
+        "sm217tth" => include_bytes!("testdata/sm217tth-time-vectors.json.gz"),
+        "sm217tio" => include_bytes!("testdata/sm217tio-time-vectors.json.gz"),
         _ => unreachable!(),
     };
     let mut data = Vec::new();
@@ -576,7 +598,7 @@ fn rwkv_next_family_answer_time_heads_load_beside_the_weights() {
             let weights = dir.join(format!("weights.{format}.bin"));
             let inputs = answer_time_inputs(load(model, format).layer_plan);
             let expected = match model.key {
-                "sm197tth" | "sm189tio" | "sm204tio" | "sm209tth" => 346,
+                "sm197tth" | "sm189tio" | "sm204tio" | "sm209tth" | "sm217tth" | "sm217tio" => 346,
                 "sm195th" | "sm197sio" | "sm205sio" => 474,
                 _ => 1306,
             };

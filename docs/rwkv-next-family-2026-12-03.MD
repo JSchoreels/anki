@@ -162,6 +162,44 @@ T24 instant -0.096%, curve -0.010%; on the decisive users (761) instant -0.104%,
   older pairs keep 0.70 (`sm197tth`, `sm204tio`) and 0.72 (`sm197tth`, `sm189tio`).
 - Tests: `next_family_tests` covers nine models.
 
+## SM217 recall-weighted Tiny pair (`sm217tth`, `sm217tio`; 2026-12-12)
+
+Since 2026-12-12 both Tiny models of the next family come from SM217 (seed 2026; exported by SM219): each shipped Tiny
+model got one more extra pass (5,500 user passes, 2,750 steps, hard labels, no teacher, session inputs on) with the
+instant loss replaced by SM216's recall-weighted loss `BCE(recall) + K x CE(grade | pass)`: the binary recall LogLoss
+of `p_imm` plus K times the 4-class grade cross-entropy given a pass. `RWKV_NEXT_TINY_TWO_HEAD_MODEL` points to
+`sm217tth` and `RWKV_NEXT_TINY_INSTANT_MODEL` to `sm217tio`; `sm209tth` and `sm204tio` stay bundled
+(`RWKV_NEXT_TINY_TWO_HEAD_MODEL_SM209`, `RWKV_NEXT_TINY_INSTANT_MODEL_SM204`). Same layer plan, state size and format
+(T24) as the keys they replace.
+
+| Key | Model | Master sha256 | vs the key it replaces (732 set REF / 732 set T24 / decisive REF) |
+| --- | --- | --- | --- |
+| `sm217tth` | `sm209tth` + two-head extra pass, K 0.2, curve weight 2 (SM217 arm thk2, seed 2026) | `33f946e2` | instant -0.009% / -0.008% / -0.005%; curve -0.023% [-0.041, -0.006] / -0.024% / +0.001% [-0.010, +0.013] |
+| `sm217tio` | `sm204tio` + Instant-Only extra pass, K 0 (SM217 arm tk0, seed 2026) | `fb453127` | instant -0.045% [-0.054, -0.037] / -0.048% / -0.034% |
+
+The pair is the product: the Tiny instant ensemble of the two vs the shipped one (`sm209tth` + `sm204tio` at 0.66),
+732 set at T24, 723 users: -0.0356% [-0.0424, -0.0290] at 0.66 (SM217, seed 2026; seed 2025 -0.0339%), -0.0360%
+[-0.0430, -0.0294] at the refit weight 0.68 (SM219). The accepted cost of K 0 is the Instant-Only model's grade split
+given a pass: +0.42% grade-given-pass cross-entropy and +0.17% 4-class cross-entropy vs `sm204tio` (guards +1.0% /
++0.5%); the two-head's split moves +0.06% / +0.02%. In the app the ensemble's button probabilities and the answer-time
+weighting still come from these outputs; SM219's grade-weighted answer-time check (H3) passed for both keys.
+
+- Packages: parity PyTorch vs NumPy reference on 3 held-out users, `sm217tth` f32 <= 1.3e-6 and int8 <= 1.6e-6,
+  `sm217tio` f32 <= 3.5e-6 and int8 <= 1.5e-6 (rule 1e-5); `check_testvectors.py` PASS; fixtures
+  `<key>-vectors.json.gz` and `<key>-lowrank-vectors.json.gz` (t24), synthetic users 900001 / 900002 only.
+- Answer-time heads (SM200 recipe, run SM219; each key carries its own): `sm217tth` 1.9094 held-out time LogLoss (722
+  users, -19.9% vs the user median; `sm209tth`'s head 1.9096, paired -0.013% [-0.061, +0.040]); `sm217tio` 1.9025
+  (-20.2%; `sm204tio`'s head 1.9039, paired -0.074% [-0.120, -0.029]). Grades unchanged bit for bit; recalibration go
+  for both (reliable 2-10 s cells 12 of 21 raw, 21 of 21 after the rolling recalibration). Fixtures
+  `<key>-time-vectors.json.gz`.
+- Member re-check (SM219, the exported trunks): SM217's rows reproduced exactly (max |d| 0.0); the two-head curve vs
+  `sm209tth` passes SM217's curve rule on all three sets (decisive +0.0014% [-0.0097, +0.0125]).
+- Tiny instant ensemble (`sm217tth` + `sm217tio`): refit with the SM160 protocol above, weight **0.68** (-0.092% on the
+  100 training users); SM160's go check on the 732 set: -0.079% [-0.087, -0.071] instant LogLoss against `sm217tio`
+  alone on 723 users, oracle weight 0.68: go. `NEXT_TINY_SM217_INSTANT_ENSEMBLE_WEIGHT` in `rslib/src/rwkv/runtime.rs`;
+  the older pairs keep 0.66 (`sm209tth`, `sm204tio`), 0.70 (`sm197tth`, `sm204tio`) and 0.72 (`sm197tth`, `sm189tio`).
+- Tests: `next_family_tests` covers eleven models.
+
 ## The Big curve's "ahead" residual (measured 2026-12-04; applied in the app 2026-12-09)
 
 **Update 2026-12-09 (user OK 12-09 ~22:40, branch `big-app-curve`):** `predict_curve` now uses the residual for the
