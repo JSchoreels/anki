@@ -40,6 +40,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 
 #### New Features
 
+- In **Daily Limits**, choose **This deck** for RWKV-Instant’s **Minimum reviews per day** to set a separate target without changing other decks that share the preset. Choose **Preset** to use the shared target again.
 - Open **RWKV** next to **Sync** to compare daily recall with predictions, switch to the last N reviews across days, or compare RWKV and FSRS on calibration and UM+ curves. The status light shows when the context is ready, building or needs attention, with state file details, a rebuild action and a diagnostic report in the same window.
 
 #### Fixes
@@ -53,6 +54,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 <details>
 <summary><strong>Technical details</strong></summary>
 
+- The reviewer, deck counts, session preview and Instant forecasts use each deck’s minimum override when present. A value of 0 disables that deck’s minimum. Existing decks inherit their preset until an override is saved.
 - The RWKV dashboard reads the profile-local prediction caches shared with Search Stats Extended. Calibration and UM+ compare matched reviews, and hiding UM+ groups below 200 reviews leaves both scores unchanged. The daily chart covers 30 study days and reports the number of predictions available alongside the graded review count.
 
 - Automatic backups compare BLAKE3 fingerprints of the checkpointed collection and the latest verified archive after reopening. New backups reuse the snapshot for a read-only SQLite integrity check and verify the decoded archive against its original contents before publication. For collections over 10 MiB, the integrity check can run alongside compression and archive verification. The existing file-based check remains available when SQLite cannot open the buffer. Cleanup reuses validation for byte-identical archives. The disposable `.anki-backup-cache-v1.json` file stays in the backups folder and the `.colpkg` format is unchanged.

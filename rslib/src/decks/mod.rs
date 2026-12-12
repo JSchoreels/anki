@@ -41,6 +41,7 @@ use crate::text::sanitize_html_no_images;
 define_newtype!(DeckId, i64);
 
 const RWKV_RESPECT_SUBDECK_MINIMUMS_KEY: &str = "jschoreels.rwkv.respect_subdeck_minimums";
+const RWKV_REVIEW_MINIMUM_KEY: &str = "jschoreels.rwkv.minimum_reviews_per_day";
 
 impl DeckId {
     pub(crate) fn or(self, other: DeckId) -> Self {
@@ -63,15 +64,27 @@ pub struct Deck {
 }
 
 impl Deck {
+    /// None inherits the preset, while Some(0) opts out of its minimum.
+    pub(crate) fn rwkv_review_minimum(&self) -> Option<u32> {
+        let value = self.other_value(RWKV_REVIEW_MINIMUM_KEY)?.as_u64()?;
+        (value <= 9999).then_some(value as u32)
+    }
+
+    pub(crate) fn set_rwkv_review_minimum(&mut self, minimum: Option<u32>) -> Result<()> {
+        if self.rwkv_review_minimum() == minimum {
+            return Ok(());
+        }
+        require!(
+            minimum.is_none_or(|value| value <= 9999),
+            "invalid review minimum"
+        );
+        self.set_other_value(RWKV_REVIEW_MINIMUM_KEY, minimum.map(Into::into))
+    }
+
     /// Whether this deck includes its direct subdecks' RWKV minimums.
     pub(crate) fn rwkv_respect_subdeck_minimums(&self) -> bool {
-        serde_json::from_slice::<serde_json::Value>(&self.common.other)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get(RWKV_RESPECT_SUBDECK_MINIMUMS_KEY)
-                    .and_then(serde_json::Value::as_bool)
-            })
+        self.other_value(RWKV_RESPECT_SUBDECK_MINIMUMS_KEY)
+            .and_then(|value| value.as_bool())
             .unwrap_or(false)
     }
 
@@ -79,16 +92,33 @@ impl Deck {
         if self.rwkv_respect_subdeck_minimums() == enabled {
             return Ok(());
         }
+        self.set_other_value(
+            RWKV_RESPECT_SUBDECK_MINIMUMS_KEY,
+            enabled.then(|| true.into()),
+        )
+    }
+
+    fn other_value(&self, key: &str) -> Option<serde_json::Value> {
+        if self.common.other.is_empty() {
+            return None;
+        }
+        serde_json::from_slice::<serde_json::Value>(&self.common.other)
+            .ok()?
+            .get_mut(key)
+            .map(serde_json::Value::take)
+    }
+
+    fn set_other_value(&mut self, key: &str, value: Option<serde_json::Value>) -> Result<()> {
         let mut other: serde_json::Map<String, serde_json::Value> = if self.common.other.is_empty()
         {
             Default::default()
         } else {
             serde_json::from_slice(&self.common.other)?
         };
-        if enabled {
-            other.insert(RWKV_RESPECT_SUBDECK_MINIMUMS_KEY.into(), true.into());
+        if let Some(value) = value {
+            other.insert(key.into(), value);
         } else {
-            other.remove(RWKV_RESPECT_SUBDECK_MINIMUMS_KEY);
+            other.remove(key);
         }
         self.common.other = if other.is_empty() {
             vec![]
@@ -240,21 +270,26 @@ mod test {
     use crate::search::SortMode;
 
     #[test]
-    fn rwkv_subdeck_minimum_setting_preserves_deck_metadata() -> Result<()> {
+    fn rwkv_minimum_settings_preserve_deck_metadata() -> Result<()> {
         let mut deck = Deck::new_normal();
         deck.common.other = br#"{"addon":{"keep":true}}"#.to_vec();
         assert!(!deck.rwkv_respect_subdeck_minimums());
+        assert_eq!(deck.rwkv_review_minimum(), None);
         deck.set_rwkv_respect_subdeck_minimums(true)?;
+        deck.set_rwkv_review_minimum(Some(0))?;
 
         let legacy: DeckSchema11 = deck.clone().into();
         let restored: Deck =
             serde_json::from_slice::<DeckSchema11>(&serde_json::to_vec(&legacy)?)?.into();
         assert!(restored.rwkv_respect_subdeck_minimums());
+        assert_eq!(restored.rwkv_review_minimum(), Some(0));
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&restored.common.other)?["addon"],
             serde_json::json!({"keep": true})
         );
         deck.set_rwkv_respect_subdeck_minimums(false)?;
+        assert_eq!(deck.rwkv_review_minimum(), Some(0));
+        deck.set_rwkv_review_minimum(None)?;
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&deck.common.other)?,
             serde_json::json!({"addon": {"keep": true}})

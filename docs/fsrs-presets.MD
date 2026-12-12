@@ -352,9 +352,9 @@ other review models calculate their own due dates.
 Settings copies FSRS model parameters for all saved versions, minimum/maximum
 intervals, historical retention, review-history cutoff, optimization/evaluation
 searches, same-day optimization and scheduling-penalty choices, Dynamic DR policy
-and calibration, and RWKV grade order, minimum reviews, candidate refresh and
-repeat spacing. Desired Retention copies the preset's desired retention, leaving
-deck-specific overrides untouched. Daily limits, learning steps, display order,
+and calibration, and RWKV grade order, preset minimum reviews, candidate refresh and
+repeat spacing. Desired Retention copies the preset's desired retention. Both
+leave deck-specific overrides untouched. Other daily limits, learning steps, display order,
 audio, timers, add-on data, and collection-wide controls are not copied.
 
 ## Fork-Owned Storage

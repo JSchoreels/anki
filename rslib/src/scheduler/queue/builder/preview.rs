@@ -64,13 +64,11 @@ pub(super) fn apply_draft(
     for deck in decks.values_mut() {
         let Some(id) = deck.config_id() else { continue };
         let in_scope = deck_is_within_scope(deck, root);
-        if deck.id == root.id
-            || (in_scope && draft.mode == UpdateDeckConfigsMode::ApplyToChildren)
-            || draft.removed_config_ids.contains(&id)
-        {
-            let normal = deck.normal_mut()?;
-            normal.config_id = selected.0;
-            update_deck_limits(normal, &draft.limits, today);
+        let selected_deck = deck.id == root.id
+            || (in_scope && draft.mode == UpdateDeckConfigsMode::ApplyToChildren);
+        if selected_deck || draft.removed_config_ids.contains(&id) {
+            deck.normal_mut()?.config_id = selected.0;
+            update_deck_limits(deck, &draft.limits, today, selected_deck)?;
         }
         if deck.id == root.id
             || (in_scope && draft.limits.rwkv_apply_respect_subdeck_minimums_to_children)
@@ -546,6 +544,40 @@ mod tests {
             (held.id, held.position, held.daily_limit),
             (last.0, 0, Some(DailyLimit::Reviews as i32))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn preview_uses_the_draft_review_minimum_without_changing_the_live_queue() -> Result<()> {
+        use anki_proto::deck_config::RwkvReviewMinimum;
+
+        let mut col = Collection::new();
+        let mut preset = col.get_deck_config(DeckConfigId(1), false)?.unwrap();
+        preset.inner.rwkv_review_instant_order_enabled = true;
+        preset.inner.rwkv_review_minimum_reviews_per_day = 1;
+        col.add_or_update_deck_config(&mut preset)?;
+        let mut deck = col.get_or_create_normal_deck("Default")?;
+        deck.set_rwkv_review_minimum(Some(2))?;
+        col.add_or_update_deck(&mut deck)?;
+        let first = CardAdder::new().due_dates(["5"]).add(&mut col)[0].id;
+        let second = CardAdder::new().due_dates(["5"]).add(&mut col)[0].id;
+        col.set_rwkv_review_queue_scores(deck.id, HashMap::from([(first, 0.95), (second, 0.97)]))?;
+
+        for (deck_override, expected) in [(Some(0), 0), (None, 1)] {
+            let mut options = Options {
+                target_deck_id: deck.id.0,
+                configs: vec![preset.clone().into()],
+                ..Default::default()
+            };
+            options.limits.get_or_insert_default().rwkv_review_minimum =
+                Some(RwkvReviewMinimum { deck_override });
+            let preview = col.study_session_preview(PreviewStudySessionRequest {
+                options: Some(options),
+                source: Source::Deck as i32,
+            })?;
+            assert_eq!(preview.review_count, expected);
+        }
+        assert_eq!(col.get_queued_cards(2, false, true)?.review_count, 2);
         Ok(())
     }
 

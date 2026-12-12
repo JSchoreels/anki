@@ -462,6 +462,9 @@ deck-config-rwkv-review-minimum-reviews-per-day-tooltip =
     lowest-retrievability review cards from this deck and its subdecks until the
     target is met. Reviews already completed today count toward the target. The
     normal maximum review limits and same-day repeat safeguards still apply.
+
+    Choose `This deck` to set a different minimum for this deck, including 0
+    to disable it. Choose `Preset` to use the shared minimum again.
 deck-config-rwkv-review-new-cards-ignore-minimum-reviews = New cards ignore minimum reviews
 deck-config-rwkv-review-new-cards-ignore-minimum-reviews-tooltip =
     Only applies with RWKV-Instant. When the only reviews left are ones pulled
@@ -1068,6 +1071,7 @@ deck-config-study-new-limit = New cards per day
 deck-config-study-minimum = Review minimum
 deck-config-study-maximum = Review maximum
 deck-config-study-new-scope = New-card limit scope
+deck-config-study-minimum-scope = Review minimum scope
 deck-config-study-review-scope = Review limit scope
 deck-config-study-retention-scope = Desired retention scope
 deck-config-study-pool = Cards to select

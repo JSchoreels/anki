@@ -660,6 +660,10 @@ export class ValueTab {
     }
 
     disable(): void {
+        // A remounted TabbedValue infers the active tab from non-null values.
+        // Remember the last edit only for an explicit switch back to this tab.
+        this.startValue = this.value ?? this.startValue;
+        this.value = null;
         this.setter(this.disabledValue);
     }
 

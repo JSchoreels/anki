@@ -350,6 +350,8 @@ message DeckConfigsForUpdate {
       // Deck-specific RWKV option; absent when older clients save options.
       optional bool rwkv_respect_subdeck_minimums = 8;
       bool rwkv_apply_respect_subdeck_minimums_to_children = 9;
+      // Older clients omit the message, leaving the deck's setting unchanged.
+      RwkvReviewMinimum rwkv_review_minimum = 10;
     }
     string name = 1;
     int64 config_id = 2;
@@ -384,6 +386,11 @@ message DeckConfigsForUpdate {
   // Desktop-only inputs for the RWKV model-state estimate.
   RwkvCollectionCounts rwkv_collection_counts = 22;
   repeated string field_names = 23;
+}
+
+message RwkvReviewMinimum {
+  // Absent selects the preset. Zero explicitly disables the deck's minimum.
+  optional uint32 deck_override = 1;
 }
 
 message RwkvCollectionCounts {

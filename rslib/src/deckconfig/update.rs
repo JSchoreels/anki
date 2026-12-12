@@ -10,6 +10,7 @@ use std::iter;
 use anki_proto::deck_config::deck_configs_for_update::current_deck::Limits;
 use anki_proto::deck_config::deck_configs_for_update::ConfigWithExtra;
 use anki_proto::deck_config::deck_configs_for_update::CurrentDeck;
+use anki_proto::deck_config::RwkvReviewMinimum;
 use anki_proto::deck_config::UpdateDeckConfigsMode;
 use anki_proto::decks::deck::normal::DayLimit;
 use fsrs::ComputeParametersVersion;
@@ -184,6 +185,9 @@ impl Collection {
         let normal = deck.normal()?;
         let today = self.timing_today()?.days_elapsed;
         let mut limits = normal_deck_to_limits(normal, today);
+        limits.rwkv_review_minimum = Some(RwkvReviewMinimum {
+            deck_override: deck.rwkv_review_minimum(),
+        });
         limits.rwkv_respect_subdeck_minimums = Some(deck.rwkv_respect_subdeck_minimums());
 
         Ok(CurrentDeck {
@@ -391,7 +395,12 @@ impl Collection {
                         let mut updated = deck.clone();
                         let config_id = if change_config {
                             updated.normal_mut()?.config_id = selected_config.id.0;
-                            update_deck_limits(updated.normal_mut()?, &req.limits, today);
+                            update_deck_limits(
+                                &mut updated,
+                                &req.limits,
+                                today,
+                                selected_deck_ids.contains(&deck.id),
+                            )?;
                             selected_config.id
                         } else {
                             previous_config_id
@@ -725,12 +734,25 @@ fn normal_deck_to_limits(deck: &NormalDeck, today: u32) -> Limits {
     }
 }
 
-pub(crate) fn update_deck_limits(deck: &mut NormalDeck, limits: &Limits, today: u32) {
-    deck.review_limit = limits.review;
-    deck.new_limit = limits.new;
-    update_day_limit(&mut deck.review_limit_today, limits.review_today, today);
-    update_day_limit(&mut deck.new_limit_today, limits.new_today, today);
-    deck.desired_retention = limits.desired_retention;
+pub(crate) fn update_deck_limits(
+    deck: &mut Deck,
+    limits: &Limits,
+    today: u32,
+    selected: bool,
+) -> Result<()> {
+    let normal = deck.normal_mut()?;
+    normal.review_limit = limits.review;
+    normal.new_limit = limits.new;
+    update_day_limit(&mut normal.review_limit_today, limits.review_today, today);
+    update_day_limit(&mut normal.new_limit_today, limits.new_today, today);
+    normal.desired_retention = limits.desired_retention;
+    // Reassigning decks from a deleted preset must preserve their own minimums.
+    if selected {
+        if let Some(minimum) = &limits.rwkv_review_minimum {
+            deck.set_rwkv_review_minimum(minimum.deck_override)?;
+        }
+    }
+    Ok(())
 }
 
 fn update_day_limit(day_limit: &mut Option<DayLimit>, new_limit: Option<u32>, today: u32) {

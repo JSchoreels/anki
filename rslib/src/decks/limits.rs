@@ -265,7 +265,10 @@ impl NodeLimits {
 fn remaining_rwkv_review_minimum(deck: &Deck, config: Option<&DeckConfig>, today: u32) -> u32 {
     let minimum = config
         .filter(|config| config.inner.rwkv_review_instant_order_enabled)
-        .map(|config| config.inner.rwkv_review_minimum_reviews_per_day)
+        .map(|config| {
+            deck.rwkv_review_minimum()
+                .unwrap_or(config.inner.rwkv_review_minimum_reviews_per_day)
+        })
         .unwrap_or_default();
     let (_, reviewed_today) = deck.new_rev_counts(today);
     (i64::from(minimum) - i64::from(reviewed_today)).clamp(0, u32::MAX as i64) as u32

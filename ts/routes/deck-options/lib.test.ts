@@ -18,7 +18,7 @@ import { get } from "svelte/store";
 import { expect, test } from "vitest";
 
 import { defaultScheduleCopyOptions } from "./apply-schedule";
-import { DeckOptionsState } from "./lib";
+import { DeckOptionsState, ValueTab } from "./lib";
 
 const exampleData = {
     allConfig: [
@@ -340,6 +340,18 @@ test("saving", () => {
     out = state.dataForSaving(UpdateDeckConfigsMode.APPLY_TO_CHILDREN);
     expect(out.removedConfigIds).toStrictEqual([1618570764780n]);
     expect(out.configs!.map((c) => c.name)).toStrictEqual(["Default"]);
+});
+
+test("a disabled deck limit stays inactive and remembers zero when reselected", () => {
+    let override: number | null = null;
+    const tab = new ValueTab("This deck", null, (value) => (override = value), null, null);
+    tab.enable(40);
+    tab.setValue(0);
+    tab.disable();
+    expect(override).toBeNull();
+    expect(tab.value).toBeNull();
+    tab.enable(40);
+    expect(override).toBe(0);
 });
 
 test("subdeck minimum option is deck-specific and can be applied to descendants", async () => {

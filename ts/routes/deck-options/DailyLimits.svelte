@@ -3,6 +3,7 @@
     License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 -->
 <script lang="ts">
+    import { RwkvReviewMinimum } from "@generated/anki/deck_config_pb";
     import * as tr from "@generated/ftl";
     import { HelpPage } from "@tslib/help-page";
     import type Carousel from "bootstrap/js/dist/carousel";
@@ -32,20 +33,9 @@
     export let api: Record<string, never>;
 
     export function onPresetChange() {
-        newTabs[0] = new ValueTab(
-            tr.deckConfigSharedPreset(),
-            $config.newPerDay,
-            (value) => ($config.newPerDay = value!),
-            $config.newPerDay,
-            null,
-        );
-        reviewTabs[0] = new ValueTab(
-            tr.deckConfigSharedPreset(),
-            $config.reviewsPerDay,
-            (value) => ($config.reviewsPerDay = value!),
-            $config.reviewsPerDay,
-            null,
-        );
+        newTabs[0] = presetTab("newPerDay");
+        reviewTabs[0] = presetTab("reviewsPerDay");
+        minimumTabs[0] = presetTab("rwkvReviewMinimumReviewsPerDay");
     }
 
     const config = state.currentConfig;
@@ -77,14 +67,20 @@
               })
             : "";
 
-    const newTabs: ValueTab[] = [
-        new ValueTab(
+    function presetTab(
+        key: "newPerDay" | "reviewsPerDay" | "rwkvReviewMinimumReviewsPerDay",
+    ): ValueTab {
+        return new ValueTab(
             tr.deckConfigSharedPreset(),
-            $config.newPerDay,
-            (value) => ($config.newPerDay = value!),
-            $config.newPerDay,
+            $config[key],
+            (value) => ($config[key] = value!),
+            $config[key],
             null,
-        ),
+        );
+    }
+
+    const newTabs: ValueTab[] = [
+        presetTab("newPerDay"),
         new ValueTab(
             tr.deckConfigDeckOnly(),
             $limits.new ?? null,
@@ -102,13 +98,7 @@
     ];
 
     const reviewTabs: ValueTab[] = [
-        new ValueTab(
-            tr.deckConfigSharedPreset(),
-            $config.reviewsPerDay,
-            (value) => ($config.reviewsPerDay = value!),
-            $config.reviewsPerDay,
-            null,
-        ),
+        presetTab("reviewsPerDay"),
         new ValueTab(
             tr.deckConfigDeckOnly(),
             $limits.review ?? null,
@@ -125,8 +115,23 @@
         ),
     ];
 
+    const minimumTabs = [
+        presetTab("rwkvReviewMinimumReviewsPerDay"),
+        new ValueTab(
+            tr.deckConfigDeckOnly(),
+            $limits.rwkvReviewMinimum?.deckOverride ?? null,
+            (value) =>
+                ($limits.rwkvReviewMinimum = new RwkvReviewMinimum({
+                    deckOverride: value ?? undefined,
+                })),
+            null,
+            null,
+        ),
+    ];
+
     let newValue = 0;
     let reviewsValue = 0;
+    let minimumValue = 0;
 
     const settings = {
         newLimit: {
@@ -191,7 +196,7 @@
             $config.rwkvReviewInstantOrderEnabled || !rwkvSettingKeys.includes(key),
     );
     $: helpSections = settingKeys.map((key) => settings[key]) as HelpItem[];
-    $: minimumIsZero = !$config.rwkvReviewMinimumReviewsPerDay;
+    $: minimumIsZero = !minimumValue;
 
     let modal: Modal;
     let carousel: Carousel;
@@ -235,8 +240,13 @@
                         >
                             {tr.deckConfigStudyMinimum()}
                             <InlineNumber
-                                label={tr.deckConfigRwkvReviewMinimumReviewsPerDay()}
-                                bind:value={$config.rwkvReviewMinimumReviewsPerDay}
+                                label={settings.rwkvMinimumReviewsPerDay.title}
+                                bind:value={minimumValue}
+                            />
+                            <TabbedValue
+                                inlineLabel={tr.deckConfigStudyMinimumScope()}
+                                tabs={minimumTabs}
+                                bind:value={minimumValue}
                             /> (RWKV-Instant)
                         </span>
                     {/if}
@@ -339,9 +349,14 @@
             {#if $config.rwkvReviewInstantOrderEnabled}
                 <Item>
                     <SpinBoxRow
-                        bind:value={$config.rwkvReviewMinimumReviewsPerDay}
+                        bind:value={minimumValue}
                         defaultValue={defaults.rwkvReviewMinimumReviewsPerDay}
                     >
+                        <TabbedValue
+                            slot="tabs"
+                            tabs={minimumTabs}
+                            bind:value={minimumValue}
+                        />
                         <SettingTitle
                             on:click={() =>
                                 openHelpModal(

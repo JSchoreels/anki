@@ -719,8 +719,11 @@ fields. The two spacing minimums appear in one row with units inside the fields.
 With Instant enabled, **Daily Limits** shows **Minimum reviews per day**,
 **New cards ignore minimum reviews** and **Also honor subdeck minimums** in both
 layouts: inline in the modern layout, and right after **Maximum reviews/day** in
-the classic layout. **New cards ignore minimum reviews** is greyed out while the
-minimum is 0; its saved value is kept. Their help entries appear in the Daily
+the classic layout. Choose **This deck** under **Minimum reviews per day** to
+override the shared target, or **Preset** to remove the override. A deck value
+of 0 disables its own minimum even when the preset has a positive target.
+**New cards ignore minimum reviews** is greyed out while the effective minimum
+is 0 and keeps its saved value. Their help entries appear in the Daily
 Limits help only while Instant is enabled. The RWKV card keeps repeat spacing,
 Curve intervals and maintenance actions visible. Its initially collapsed **Advanced** section contains
 the profile-wide model switch and **Compare RWKV with FSRS**. With Instant enabled,
@@ -1325,8 +1328,9 @@ answered during the current scheduler day remains available after the maximum
 review limit is reached. It does not reserve review-limit capacity, and
 answering it again does not increment the deck's completed-review counter.
 
-`rwkv_review_minimum_reviews_per_day` sets the selected deck's floor for a
-scheduler day. Normally eligible review and interday learning cards, plus
+The selected deck's daily floor comes from its override when present and
+otherwise from the preset's `rwkv_review_minimum_reviews_per_day`.
+Normally eligible review and interday learning cards, plus
 reviews already completed today in the selected deck and its subdecks, count
 toward it. If more reviews are needed, RWKV pulls forward scored review cards
 from the selected subtree in ascending retrievability, independently of the
@@ -1363,8 +1367,8 @@ The deck-specific **Also honor subdeck minimums** option is off by default.
 When enabled, the selected deck also enforces the minimum of each direct
 subdeck. Each of those subdecks independently decides whether to enforce its own
 direct children's minimums, allowing some branches to remain pooled while
-others are subdivided. The minimum amounts come from each deck's preset; the
-option itself belongs to the deck. **Apply this setting to all subdecks on
+others are subdivided. Each subdeck uses its own override or preset minimum.
+**Apply this setting to all subdecks on
 save** copies only the option to every descendant without changing their
 presets or their other settings. More specific minimums are satisfied first,
 so those reviews also count toward their ancestors' minimums before the
@@ -1376,10 +1380,10 @@ ancestor minimums do not apply while studying a subdeck. Deck browser counts
 and Instant forecasts use the same selected-deck and recursive minimum rules.
 Cards currently in a filtered deck's review or interday-learning queue count
 toward their original deck's applicable minimums. This accounting is transient
-and does not mark those cards as reviewed today. The deck-specific option is
-stored in the deck's `other` metadata under
-`jschoreels.rwkv.respect_subdeck_minimums`, which preserves it through legacy
-deck serialization without changing shared presets.
+and does not mark those cards as reviewed today. The deck's `other` metadata
+stores the optional minimum under `jschoreels.rwkv.minimum_reviews_per_day`
+and the subdeck option under `jschoreels.rwkv.respect_subdeck_minimums`.
+Both survive legacy deck serialization without changing shared presets.
 
 Instant admits reviews once it has their RWKV scores. When the new-card gather order is `Ascending
 retrievability (RWKV)` or `Descending retrievability (RWKV)`, queue scoring also
@@ -1609,7 +1613,7 @@ RWKV-Instant per card:
 - `is:rwkv:due` matches review cards whose source deck has
   `rwkv_review_instant_order_enabled` and whose fresh RWKV-Instant score passes
   the same target-retention, same-day, and repeat-spacing eligibility rules as
-  the review queue. The deck-wide `rwkv_review_minimum_reviews_per_day` floor is
+  the review queue. The deck's daily review minimum is
   not applied because it is not an intrinsic per-card due property. Once
   matching cards are moved into a filtered deck, however, their outstanding
   filtered reviews count toward the source deck's floor as described above.

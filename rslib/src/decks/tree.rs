@@ -925,14 +925,15 @@ mod test {
             0.75,
             None,
         )?;
-        col.set_rwkv_review_queue_scores(
-            deck.id,
-            HashMap::from([(first, 0.80), (second, 0.90), (third, 0.95)]),
-        )?;
-
-        let tree = col.deck_tree(Some(timing.now))?;
-        assert_eq!(tree.children[0].review_count, 2);
-        assert_eq!(tree.children[0].review_uncapped, 2);
+        let scores = HashMap::from([(first, 0.80), (second, 0.90), (third, 0.95)]);
+        for (minimum, expected) in [(None, 2), (Some(3), 3), (Some(0), 0)] {
+            deck.set_rwkv_review_minimum(minimum)?;
+            col.add_or_update_deck(&mut deck)?;
+            col.set_rwkv_review_queue_scores(deck.id, scores.clone())?;
+            let tree = col.deck_tree(Some(timing.now))?;
+            assert_eq!(tree.children[0].review_count, expected);
+            assert_eq!(tree.children[0].review_uncapped, expected);
+        }
         Ok(())
     }
 
