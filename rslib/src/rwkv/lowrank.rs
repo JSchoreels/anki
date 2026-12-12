@@ -268,6 +268,13 @@ fn all_finite(values: &[f32]) -> bool {
         .fold(true, |finite, value| finite & value.is_finite())
 }
 
+/// Only for factors checked by the replay preflight or written by a
+/// previous sweep. The product overwrites every entry, including at rank 0.
+pub(super) fn reconstruct_validated(block: &[u8], factors: Factors, matrix: &mut [f32]) {
+    debug_assert!(validate_block(block, factors).is_ok());
+    reconstruct(block, block[1] as usize, factors, matrix);
+}
+
 fn reconstruct(block: &[u8], rank: usize, factors: Factors, matrix: &mut [f32]) {
     debug_assert_eq!(matrix.len(), HEADS * HEAD_SIZE * HEAD_SIZE);
     let mut left = [[0.0_f32; HEAD_SIZE]; MAX_RANK];

@@ -1385,8 +1385,9 @@ impl RwkvInference {
     }
 
     pub(crate) fn rebuild_bytes_per_row(&self) -> usize {
-        // Assume every review introduces a distinct stream. The interleaved
-        // engine holds all scopes at once, Big decodes one module at a time.
+        // Budget for distinct streams and dense matrices even when replay
+        // can defer low-rank decoding. The interleaved engine holds all
+        // scopes at once, Big processes one module at a time.
         // Allow for projections, shifts, feature rows and recurrence scratch.
         let layers = self.module_layers();
         let active_layers = if SMALL_MODEL {
@@ -8065,6 +8066,8 @@ struct TimeMixParts {
 #[derive(Clone)]
 struct TimeState {
     x_shift: Vec<f32>,
+    // Empty only between low-rank bulk sweeps, when packed_matrix holds
+    // the complete state and the worker has released its dense buffer.
     matrix: Vec<f32>,
     packed_matrix: Option<precision::PackedMatrix>,
 }
@@ -9428,12 +9431,12 @@ fn single_timestep(
 ) -> (Vec<f32>, Vec<f32>) {
     let mut next_state = vec![0.0; HEADS * HEAD_SIZE * HEAD_SIZE];
     let mut out = vec![0.0; D_MODEL];
-    single_timestep_into(r, k, v, w, a, k_deformed, state, &mut out, &mut next_state);
+    single_timestep_into::<true>(r, k, v, w, a, k_deformed, state, &mut out, &mut next_state);
     (out, next_state)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn single_timestep_into(
+fn single_timestep_into<const READOUT: bool>(
     r: &[f32],
     k: &[f32],
     v: &[f32],
@@ -9464,7 +9467,7 @@ fn single_timestep_into(
     let (next_state, _) = next_state.as_chunks_mut::<{ HEAD_SIZE * HEAD_SIZE }>();
     let (out, _) = out.as_chunks_mut::<HEAD_SIZE>();
     for head in 0..HEADS {
-        single_timestep_head(
+        single_timestep_head::<READOUT>(
             &r[head],
             &k[head],
             &v[head],
@@ -9495,7 +9498,7 @@ fn single_timestep_into(
 #[cfg(any(not(target_arch = "aarch64"), test))]
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn single_timestep_head_separate(
+fn single_timestep_head_separate<const READOUT: bool>(
     r: &[f32],
     k: &[f32],
     v: &[f32],
@@ -9511,8 +9514,10 @@ fn single_timestep_head_separate(
         *dot = dot_product(row, key_deformed);
     }
     update_recurrence_head(k, v, w, a, key_deformed, state, &state_dot_k, next_state);
-    for (row, value) in next_state.chunks_exact(HEAD_SIZE).zip(out) {
-        *value = dot_product(row, r);
+    if READOUT {
+        for (row, value) in next_state.chunks_exact(HEAD_SIZE).zip(out) {
+            *value = dot_product(row, r);
+        }
     }
 }
 
@@ -9526,7 +9531,7 @@ use self::single_timestep_head_separate as single_timestep_head;
 #[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn single_timestep_head(
+fn single_timestep_head<const READOUT: bool>(
     r: &[f32; HEAD_SIZE],
     k: &[f32; HEAD_SIZE],
     v: &[f32; HEAD_SIZE],
@@ -9566,10 +9571,14 @@ fn single_timestep_head(
                     let injected = vmulq_f32(value, vld1q_f32(k.as_ptr().add(col)));
                     let updated = vaddq_f32(vsubq_f32(weighted, penalty), injected);
                     vst1q_f32(next.as_mut_ptr().add(col), updated);
-                    *sum = vfmaq_f32(*sum, updated, vld1q_f32(r.as_ptr().add(col)));
+                    if READOUT {
+                        *sum = vfmaq_f32(*sum, updated, vld1q_f32(r.as_ptr().add(col)));
+                    }
                 }
             }
-            *result = vaddvq_f32(combine_dot_accumulators_neon(sums));
+            if READOUT {
+                *result = vaddvq_f32(combine_dot_accumulators_neon(sums));
+            }
         }
     }
 }
@@ -10624,7 +10633,7 @@ mod tests {
         state[HEAD_SIZE] = f32::from_bits(1);
         let mut expected_state = [0.0; HEAD_SIZE * HEAD_SIZE];
         let mut expected_out = [0.0; HEAD_SIZE];
-        single_timestep_head_separate(
+        single_timestep_head_separate::<true>(
             &r,
             &k,
             &v,
@@ -10637,7 +10646,7 @@ mod tests {
         );
         let mut actual_state = [0.0; HEAD_SIZE * HEAD_SIZE];
         let mut actual_out = [0.0; HEAD_SIZE];
-        single_timestep_head(
+        single_timestep_head::<true>(
             &r,
             &k,
             &v,

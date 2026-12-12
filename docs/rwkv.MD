@@ -861,7 +861,9 @@ scale to the complete rebuild history.
 During a full state-only rebuild the runtime checks available memory between
 outer chunks. It estimates temporary memory from the active layers, matrix
 dimensions and activation buffers of every loaded model, assuming each row
-could introduce a new card and note. It targets one eighth of available memory
+could introduce a new card and note. The estimate still budgets for dense
+matrices even when a worker can reuse a buffer for many low-rank states.
+It targets one eighth of available memory
 for this work, with batches between 128 and 16,384 reviews. The estimate uses
 free and inactive pages on macOS, available physical memory on Windows and
 `MemAvailable` on Linux, subject to the readable cgroup v2 limit. When no
@@ -2758,23 +2760,27 @@ order. The blocked kernels preserve the per-review accumulation order for
 answers, so persisted states and recall curves remain bit-identical.
 
 A full rebuild computes a card's recall curve only on its last review before
-each checkpoint, including the end of the history. The final layer can skip
-unused output projections. It still computes the preceding time-mixer output
-for each required channel shift and preserves the shift at chunk boundaries.
+each checkpoint, including the end of the history. Every review advances the
+recurrent matrix. The final layer skips the receptance and gate projections,
+output dot products and output projections for rows that need no readout.
+When the layer has a channel mixer, each selected row also needs the preceding
+time-mixer output in its stream. The last row of each stream supplies the
+channel shift for the next chunk.
 Compatible model pairs share the feature inputs and stream indices. Each
 model applies its own weights and advances its own recurrent state. Only
 checkpoint boundaries have complete curves and feature state for both models.
 Progress and cancellation still run between batches, and interrupted builds
 are discarded.
 
-Replay checks stored states before advancing any stream. For low-rank states
-it validates the packed factors directly, then reconstructs matrices when
-loading the layers. Independent streams can decode and compact in parallel.
-Consecutive writes to a low-rank stream in one chunk keep the rounded left
-factors and the answer count in memory. Each write still uses exactly the
-stored precision. The last write in the chunk packs the factors for storage.
-Replay still reconstructs the rounded matrix if a later review, including one
-in the next internal chunk, or a post-answer query will read it.
+Replay checks stored states before advancing any stream. It validates packed
+low-rank factors once and leaves the matrices packed until a worker starts
+that stream's layer. The worker reuses dense buffers across groups of streams
+within the layer. Consecutive writes keep the rounded left factors and answer
+count in memory. Each write uses exactly the stored precision. The final
+write of a sweep packs the factors and releases the dense buffer after any
+post-answer query. A later chunk restores the matrix from those factors when
+needed. Packing a stream for the resident cache reserves space for the shifts
+and packed matrices together. The checkpoint format is unchanged.
 
 Optional pre-answer queries run as a second read-only lane over the same
 pre-review states. On macOS, large query-only projections use Accelerate/BLAS

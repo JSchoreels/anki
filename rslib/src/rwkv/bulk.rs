@@ -820,7 +820,7 @@ impl ModulePlan {
             .collect();
         initial
             .into_par_iter()
-            .map(|state| layer_states(state, self.layer_count))
+            .map(|state| layer_states(state, self.layer_count, self.precision))
             .collect()
     }
 
@@ -886,9 +886,13 @@ fn validate_stream(states: &ReviewStateMaps, module_id: usize, key: i64) -> io::
     Ok(())
 }
 
-fn layer_states(initial: Option<ModuleState>, layer_count: usize) -> io::Result<Vec<LayerState>> {
+fn layer_states(
+    initial: Option<ModuleState>,
+    layer_count: usize,
+    precision: StatePrecision,
+) -> io::Result<Vec<LayerState>> {
     let mut layers = match initial {
-        Some(state) => state.try_into_decoded()?.layers,
+        Some(state) => state.into_replay_layers(precision)?,
         None => Vec::new(),
     };
     layers.truncate(layer_count);
@@ -975,6 +979,7 @@ fn run_layer_chunks(chunks: LayerChunks<'_>) {
     let mut current = Some(prepare_layer_time_stage(LayerTimeStageInput {
         layer,
         plan,
+        outputs,
         time_shifts: &time_shifts,
         chunk_start,
         chunk_rows: chunk_size.min(rows),
@@ -1019,6 +1024,7 @@ fn run_layer_chunks(chunks: LayerChunks<'_>) {
                     prepare_layer_time_stage(LayerTimeStageInput {
                         layer,
                         plan,
+                        outputs,
                         time_shifts: &time_shifts,
                         chunk_start: next_chunk_start,
                         chunk_rows: next_chunk_rows,
@@ -1112,6 +1118,7 @@ struct LayerTimeStage {
 struct LayerTimeStageInput<'a> {
     layer: &'a RwkvLayer,
     plan: &'a ModulePlan,
+    outputs: Option<&'a [bool]>,
     time_shifts: &'a [Option<Vec<f32>>],
     chunk_start: usize,
     chunk_rows: usize,
@@ -1128,6 +1135,7 @@ fn prepare_layer_time_stage(input: LayerTimeStageInput<'_>) -> LayerTimeStage {
         layer,
         plan,
         time_shifts,
+        outputs,
         chunk_start,
         chunk_rows,
         x_snapshot,
@@ -1152,6 +1160,25 @@ fn prepare_layer_time_stage(input: LayerTimeStageInput<'_>) -> LayerTimeStage {
         )
     };
 
+    // Only the final layer can skip readouts. With a channel mixer each
+    // selected row also consumes its predecessor, and the final row of
+    // every stream must carry its shift to the next chunk.
+    let readout = outputs.map(|outputs| {
+        let mask = &outputs[chunk_start..chunk_start + chunk_rows];
+        if layer.channel_mixer.is_none() {
+            return mask.to_vec();
+        }
+        let mut needed = vec![true; chunk_rows];
+        for (index, prev) in plan.prev_row[chunk_start..chunk_start + chunk_rows]
+            .iter()
+            .enumerate()
+        {
+            if let Some(prev) = prev.and_then(|row| (row as usize).checked_sub(chunk_start)) {
+                needed[prev] = mask[prev] || mask[index];
+            }
+        }
+        needed
+    });
     let answer_parts = || {
         time_parts(
             mixer,
@@ -1162,6 +1189,7 @@ fn prepare_layer_time_stage(input: LayerTimeStageInput<'_>) -> LayerTimeStage {
             &x_norm,
             &x_norm,
             v0_snapshot,
+            readout,
             false,
             false,
         )
@@ -1177,6 +1205,7 @@ fn prepare_layer_time_stage(input: LayerTimeStageInput<'_>) -> LayerTimeStage {
                 x_norm_query,
                 &x_norm,
                 v0_query_snapshot.expect("query v0 buffer"),
+                None,
                 approximate_query_projections,
                 query_after,
             )
@@ -1244,7 +1273,12 @@ fn sweep_heads(
             let (mut current, mut next) = (current, next);
             for (&row, dest) in rows.iter().zip(outputs) {
                 let i = (row as usize - chunk_start) * HEADS + head;
-                single_timestep_head(
+                let step = if parts.needs_readout(row as usize - chunk_start) {
+                    single_timestep_head::<true>
+                } else {
+                    single_timestep_head::<false>
+                };
+                step(
                     &r[i], &k[i], &v[i], &w[i], &a[i], &key[i], current, dest, next,
                 );
                 std::mem::swap(&mut current, &mut next);
@@ -1338,7 +1372,9 @@ fn finish_layer_time_stage(output: LayerTimeStageOutput<'_>) {
     drop(slots);
     let group_outs: Vec<_> = streams
         .par_chunks_mut(group_size)
-        .map(|group| {
+        // Each Rayon job can reuse the buffers of one group. They never
+        // outlive this stage or grow with the number of cards in the plan.
+        .map_init(Vec::<Vec<f32>>::new, |buffers, group| {
             struct Sweep<'s> {
                 stream_index: usize,
                 rows: &'s [u32],
@@ -1357,23 +1393,19 @@ fn finish_layer_time_stage(output: LayerTimeStageOutput<'_>) {
                     position: usize,
                     values: &'a [f32],
                     chunk_start: usize,
-                    plan: &ModulePlan,
                     query_after: bool,
                 ) -> precision::WrittenMatrix<'a> {
                     let current = self.rows[position];
-                    // The last write goes straight into ModuleState::compact,
-                    // which copies the packed bytes. A later chunk of this
-                    // layer or a post-answer query still needs the product.
-                    let reconstruct = query_after
-                        || plan.streams[self.stream_index].rows.last() != Some(&current);
+                    // A later sweep can restore the packed product on demand.
+                    let last = position + 1 == self.rows.len();
                     precision::WrittenMatrix {
                         v: row(values, current as usize - chunk_start),
                         values: &mut self.matrix,
                         packed: &mut self.packed_matrix,
                         previous: &self.next_matrix,
                         factors: Some(&mut self.factors),
-                        pack: position + 1 == self.rows.len(),
-                        reconstruct,
+                        pack: last,
+                        reconstruct: query_after || !last,
                     }
                 }
             }
@@ -1382,13 +1414,30 @@ fn finish_layer_time_stage(output: LayerTimeStageOutput<'_>) {
                 .map(|(stream_index, layers)| {
                     let stream_rows = chunk_layout.rows_by_stream[*stream_index];
                     let layer_state = &mut layers[layer_id];
+                    let mut buffer = || {
+                        buffers
+                            .pop()
+                            .unwrap_or_else(|| vec![0.0; HEADS * HEAD_SIZE * HEAD_SIZE])
+                    };
                     let (matrix, packed_matrix) = match layer_state.time.take() {
-                        // A low-rank write needs the previous write's factors.
-                        Some(time) => (
-                            time.matrix,
-                            time.packed_matrix.filter(|_| plan.precision.is_lowrank()),
-                        ),
-                        None => (vec![0.0; HEADS * HEAD_SIZE * HEAD_SIZE], None),
+                        Some(mut time) => {
+                            if time.matrix.is_empty() {
+                                time.matrix = buffer();
+                                time.packed_matrix
+                                    .as_ref()
+                                    .expect("deferred matrix")
+                                    .restore_for_replay(&mut time.matrix);
+                            }
+                            (
+                                time.matrix,
+                                time.packed_matrix.filter(|_| plan.precision.is_lowrank()),
+                            )
+                        }
+                        None => {
+                            let mut matrix = buffer();
+                            matrix.fill(0.0);
+                            (matrix, None)
+                        }
                     };
                     Sweep {
                         stream_index: *stream_index,
@@ -1400,11 +1449,11 @@ fn finish_layer_time_stage(output: LayerTimeStageOutput<'_>) {
                         // Separate source/destination matrices let the
                         // recurrence kernel vectorize, while swapping reuses
                         // both allocations per stream.
-                        next_matrix: vec![0.0; HEADS * HEAD_SIZE * HEAD_SIZE],
+                        next_matrix: buffer(),
                         query_next_matrix: if parts_query.is_some()
                             && matches!(query_recurrence, QueryRecurrence::Exact)
                         {
-                            vec![0.0; HEADS * HEAD_SIZE * HEAD_SIZE]
+                            buffer()
                         } else {
                             Vec::new()
                         },
@@ -1448,7 +1497,7 @@ fn finish_layer_time_stage(output: LayerTimeStageOutput<'_>) {
                         let out_query =
                             &mut sweep.outs_query[position * D_MODEL..(position + 1) * D_MODEL];
                         match query_recurrence {
-                            QueryRecurrence::Exact => single_timestep_into(
+                            QueryRecurrence::Exact => single_timestep_into::<true>(
                                 row(&parts_query.r, index),
                                 row(&parts_query.k, index),
                                 row(&parts_query.v, index),
@@ -1473,7 +1522,12 @@ fn finish_layer_time_stage(output: LayerTimeStageOutput<'_>) {
                             }
                         }
                     }
-                    single_timestep_into(
+                    let step = if parts.needs_readout(index) {
+                        single_timestep_into::<true>
+                    } else {
+                        single_timestep_into::<false>
+                    };
+                    step(
                         row(&parts.r, index),
                         row(&parts.k, index),
                         row(&parts.v, index),
@@ -1495,16 +1549,13 @@ fn finish_layer_time_stage(output: LayerTimeStageOutput<'_>) {
                         position,
                         &parts.v,
                         chunk_start,
-                        plan,
                         query_after,
                     )]);
                 } else {
                     let mut writes: Vec<_> = sweeps
                         .iter_mut()
                         .filter(|sweep| position < sweep.rows.len())
-                        .map(|sweep| {
-                            sweep.write(position, &parts.v, chunk_start, plan, query_after)
-                        })
+                        .map(|sweep| sweep.write(position, &parts.v, chunk_start, query_after))
                         .collect();
                     plan.precision.round_written_matrices(&mut writes);
                 }
@@ -1535,7 +1586,18 @@ fn finish_layer_time_stage(output: LayerTimeStageOutput<'_>) {
             }
             sweeps
                 .into_iter()
-                .map(|sweep| {
+                .map(|mut sweep| {
+                    buffers.push(sweep.next_matrix);
+                    if !sweep.query_next_matrix.is_empty() {
+                        buffers.push(sweep.query_next_matrix);
+                    }
+                    if plan.precision.is_lowrank() {
+                        debug_assert!(sweep.packed_matrix.is_some());
+                        buffers.push(std::mem::take(&mut sweep.matrix));
+                    }
+                    // An input already in dense form can contribute an extra
+                    // allocation. Keep at most current, next and query per lane.
+                    buffers.truncate(3 * group_size);
                     if plan.streams[sweep.stream_index].key.is_some() {
                         let last = *sweep.rows.last().unwrap() as usize - chunk_start;
                         sweep.layer_state.time = Some(TimeState {
@@ -1567,27 +1629,7 @@ fn finish_layer_time_stage(output: LayerTimeStageOutput<'_>) {
         }
     }
 
-    // On the last layer, only curve rows consume the channel projection.
-    // The time output also supplies each selected row's one-step channel
-    // shift and the shift carried across the chunk boundary. Always advance
-    // the recurrent matrix above for every row, even on a chunk with no curves.
     let outputs = outputs.map(|mask| &mask[chunk_start..chunk_start + chunk_rows]);
-    let time_mask = outputs
-        .filter(|_| layer.channel_mixer.is_some())
-        .map(|mask| {
-            let mut needed = mask.to_vec();
-            for &stream in &chunk_layout.streams {
-                let rows = chunk_layout.rows_by_stream[stream];
-                for pair in rows.windows(2) {
-                    if mask[pair[1] as usize - chunk_start] {
-                        needed[pair[0] as usize - chunk_start] = true;
-                    }
-                }
-                needed[*rows.last().unwrap() as usize - chunk_start] = true;
-            }
-            needed
-        });
-
     // Time mixer, pointwise post-recurrence stage.
     let time_out = time_outputs(
         mixer,
@@ -1597,7 +1639,7 @@ fn finish_layer_time_stage(output: LayerTimeStageOutput<'_>) {
         chunk_start,
         chunk_rows,
         false,
-        time_mask.as_deref().or(outputs),
+        parts.readout.as_deref(),
     );
     let time_out_query = parts_query.as_ref().map(|parts_query| {
         time_outputs(
@@ -1713,6 +1755,8 @@ fn normed_rows_from(norm: &Norm, buffer: &[f32], chunk_rows: usize) -> Vec<f32> 
 /// parts. Each field holds `rows * D_MODEL` values, row-major, so the blocked
 /// projection kernels can write rows contiguously.
 struct BulkTimeMixParts {
+    // All rows update the matrix. Only these rows need r, g and the output dot product.
+    readout: Option<Vec<bool>>,
     r: Vec<f32>,
     k: Vec<f32>,
     v: Vec<f32>,
@@ -1724,8 +1768,13 @@ struct BulkTimeMixParts {
 }
 
 impl BulkTimeMixParts {
+    fn needs_readout(&self, index: usize) -> bool {
+        self.readout.as_ref().is_none_or(|mask| mask[index])
+    }
+
     fn zeroed(rows: usize) -> Self {
         Self {
+            readout: None,
             r: vec![0.0; rows * D_MODEL],
             k: vec![0.0; rows * D_MODEL],
             v: vec![0.0; rows * D_MODEL],
@@ -1805,6 +1854,7 @@ fn time_parts(
     x_norm: &[f32],
     x_norm_answer: &[f32],
     v0: &[f32],
+    readout: Option<Vec<bool>>,
     approximate_projections: bool,
     query_after: bool,
 ) -> BulkTimeMixParts {
@@ -1832,6 +1882,7 @@ fn time_parts(
                     x_norm,
                     x_norm_answer,
                     v0,
+                    readout.as_deref(),
                     approximate_projections,
                     query_after,
                     PartsBlockMut {
@@ -1847,6 +1898,7 @@ fn time_parts(
                 );
             },
         );
+    parts.readout = readout;
     parts
 }
 
@@ -1864,6 +1916,7 @@ fn time_parts_block(
     x_norm: &[f32],
     x_norm_answer: &[f32],
     v0: &[f32],
+    readout: Option<&[bool]>,
     approximate_projections: bool,
     query_after: bool,
     block: PartsBlockMut<'_>,
@@ -1909,26 +1962,62 @@ fn time_parts_block(
             *shift = compact_shift(plan, chunk_start + block_start + index, shift, rounded);
         }
     }
-    let fill_mixed = |mix_id: usize, mixed: &mut [f32]| {
-        for index in 0..rows {
-            let own = row(x_norm, block_start + index);
-            fill_time_mixed(
-                &mixer.rkvdag_lerp,
-                mix_id,
-                own,
-                shifts[index],
-                &mut mixed[index * D_MODEL..(index + 1) * D_MODEL],
-            );
-        }
+    let mix = |mix_id: usize, index: usize, out: &mut [f32]| {
+        fill_time_mixed(
+            &mixer.rkvdag_lerp,
+            mix_id,
+            row(x_norm, block_start + index),
+            shifts[index],
+            out,
+        );
     };
-
     let mut mixed = [0.0f32; LINEAR_BLOCK_ROWS * D_MODEL];
     let mixed = &mut mixed[..rows * D_MODEL];
 
-    fill_mixed(0, mixed);
-    mixer
-        .w_r
-        .apply_block_approx_into(mixed, block.r, rows, approximate_projections);
+    // Gather only readout rows into the front of the block. Scatter in
+    // reverse so that a destination cannot overwrite a later source.
+    let mut ids = [0; LINEAR_BLOCK_ROWS];
+    let mut count = rows;
+    if let Some(mask) = readout {
+        count = 0;
+        for index in 0..rows {
+            if mask[block_start + index] {
+                ids[count] = index;
+                count += 1;
+            }
+        }
+    }
+    let fill_mixed = |mix_id, mixed: &mut [f32]| {
+        let compact = mixed.len() != rows * D_MODEL;
+        for (index, dest) in mixed.chunks_exact_mut(D_MODEL).enumerate() {
+            mix(mix_id, if compact { ids[index] } else { index }, dest);
+        }
+    };
+    if count > 0 {
+        let mixed = &mut mixed[..count * D_MODEL];
+        fill_mixed(0, mixed);
+        mixer.w_r.apply_block_approx_into(
+            mixed,
+            &mut block.r[..count * D_MODEL],
+            count,
+            approximate_projections,
+        );
+        fill_mixed(5, mixed);
+        let mut g_hidden = [0.0f32; LINEAR_BLOCK_ROWS * 16];
+        let g_hidden = &mut g_hidden[..count * mixer.lora_a_g.output];
+        mixer.lora_a_g.apply_block_into(mixed, g_hidden, count);
+        sigmoid_in_place(g_hidden);
+        mixer
+            .lora_b_g
+            .apply_block_into(g_hidden, &mut block.g[..count * D_MODEL], count);
+        if count != rows {
+            for (source, &dest) in ids[..count].iter().enumerate().rev() {
+                let range = source * D_MODEL..(source + 1) * D_MODEL;
+                block.r.copy_within(range.clone(), dest * D_MODEL);
+                block.g.copy_within(range, dest * D_MODEL);
+            }
+        }
+    }
 
     fill_mixed(1, mixed);
     mixer
@@ -1975,13 +2064,6 @@ fn time_parts_block(
 
     fill_mixed(4, mixed);
     mixer.a_lora.apply_sigmoid_block_into(mixed, block.a, rows);
-
-    fill_mixed(5, mixed);
-    let mut g_hidden = [0.0f32; LINEAR_BLOCK_ROWS * 16];
-    let g_hidden = &mut g_hidden[..rows * mixer.lora_a_g.output];
-    mixer.lora_a_g.apply_block_into(mixed, g_hidden, rows);
-    sigmoid_in_place(g_hidden);
-    mixer.lora_b_g.apply_block_into(g_hidden, block.g, rows);
 
     fill_mixed(3, mixed);
     mixer.d_lora.apply_tanh_block_into(mixed, block.w, rows);
@@ -2215,7 +2297,14 @@ mod tests {
         // A nonzero chunk offset, interleaved streams, and both possible
         // destinations of the final matrix after swapping scratch buffers.
         let rows = [10, 12, 13, 16, 18];
-        for rows in [&rows[..4], &rows[..]] {
+        let sparse = (0..9).map(|i| i % 3 != 0).collect::<Vec<_>>();
+        for (rows, mask) in [
+            (&rows[..4], None),
+            (&rows[..], None),
+            (&rows[..4], Some(sparse.clone())),
+            (&rows[..], Some(sparse)),
+        ] {
+            parts.readout = mask;
             let mut matrix = vec![0.25; HEADS * HEAD_SIZE * HEAD_SIZE];
             let mut expected = matrix.clone();
             let mut scratch = vec![0.0; matrix.len()];
@@ -2226,7 +2315,7 @@ mod tests {
                 gather_heads(&out, position, &mut actual);
                 let i = index as usize - 10;
                 let mut reference = [0.0; D_MODEL];
-                single_timestep_into(
+                single_timestep_into::<true>(
                     row(&parts.r, i),
                     row(&parts.k, i),
                     row(&parts.v, i),
@@ -2237,7 +2326,11 @@ mod tests {
                     &mut reference,
                     &mut scratch,
                 );
-                assert_eq!(actual, reference);
+                if parts.needs_readout(i) {
+                    assert_eq!(actual, reference);
+                } else {
+                    assert_eq!(actual, [0.0; D_MODEL]);
+                }
                 std::mem::swap(&mut expected, &mut scratch);
             }
             assert_eq!(matrix, expected);
