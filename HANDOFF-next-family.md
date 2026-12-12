@@ -96,6 +96,21 @@ decisive, both Big models; fix proposed, NOT applied), Tiny ensemble weight 0.72
 - Pending: the Mac Python suites (`just test-py-target qt/tests/test_rwkv_model.py
   qt/tests/test_rwkv_inference_process.py`); release build / tags / HF upload need the user's OK.
 
+## Update 2026-12-12: SM217 recall-weighted Tiny pair (branch `sm217-export`)
+
+- `sm217tth` (`sm209tth` + a two-head extra pass with the recall-weighted instant loss `BCE(recall) + K x CE(grade |
+  pass)` at K 0.2, curve weight 2; SM217 arm thk2, seed 2026) replaces `sm209tth`, and `sm217tio` (`sm204tio` + an
+  Instant-Only extra pass with the binary recall loss only, K 0; SM217 arm tk0, seed 2026) replaces `sm204tio`, in
+  the next-family Tiny mapping (SM217 GO seed-checked: pair vs the shipped ensemble -0.0356% [-0.0424, -0.0290] at
+  0.66, 732 set T24); `sm209tth` and `sm204tio` stay bundled. Small unchanged.
+- Answer-time heads re-fitted for both (anki-rwkv run SM219, branches `sm219` / `sm219-run`): gate pass, time LogLoss
+  1.9094 (`sm209tth`'s head 1.9096) and 1.9025 (`sm204tio`'s head 1.9039), recalibration go for both.
+- Tiny ensemble (`sm217tth`, `sm217tio`): weight 0.68, 732-set go (-0.079% [-0.087, -0.071] vs `sm217tio` alone, 723
+  users; -0.036% [-0.043, -0.029] vs the shipped pair at 0.66): `NEXT_TINY_SM217_INSTANT_ENSEMBLE_WEIGHT`. Report
+  section: `docs/rwkv-next-family-2026-12-03.MD`.
+- Pending: the Mac Python suites (`just test-py-target qt/tests/test_rwkv_model.py
+  qt/tests/test_rwkv_inference_process.py`); release build / tags / HF upload need the user's OK.
+
 ## Remaining steps
 
 1. **Ensemble read-out** (after `ENS DONE`; Sonnet medium is enough): read `work/ens/ens-result.json`. `valid` needs

@@ -29,4 +29,6 @@ qt/aqt/rwkv_inference/sm189tio/* -text whitespace=cr-at-eol linguist-vendored
 qt/aqt/rwkv_inference/sm204tio/* -text whitespace=cr-at-eol linguist-vendored
 qt/aqt/rwkv_inference/sm205sio/* -text whitespace=cr-at-eol linguist-vendored
 qt/aqt/rwkv_inference/sm209tth/* -text whitespace=cr-at-eol linguist-vendored
+qt/aqt/rwkv_inference/sm217tth/* -text whitespace=cr-at-eol linguist-vendored
+qt/aqt/rwkv_inference/sm217tio/* -text whitespace=cr-at-eol linguist-vendored
 qt/aqt/rwkv_inference/RWKV_trained_on_5000_10000.time_head.* -text whitespace=cr-at-eol linguist-vendored

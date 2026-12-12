@@ -1,6 +1,7 @@
 // Copyright: Anki Software, LLC and contributors
 // License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
+use crate::decks::tree::get_deck_in_tree;
 use crate::prelude::*;
 use crate::storage::card::learnable::learnable_suspended_filter;
 
@@ -36,6 +37,9 @@ impl Collection {
                 }
             }
         }
+        if let Some(held_back) = self.rwkv_instant_reviews_held_back(&deck, timing.now)? {
+            info.review_remaining = held_back;
+        }
         let is_filtered_deck = deck.is_filtered();
         let deck_description = deck.rendered_description();
         let secs_until_next_learn = if info.next_learn_due == 0 {
@@ -56,6 +60,29 @@ impl Collection {
             bridge_commands_supported: true,
             deck_description,
         })
+    }
+
+    /// For a deck studied with RWKV-Instant, whether the review limit is
+    /// holding back reviews: RWKV-Instant, not the FSRS due date, decides which
+    /// reviews are due there (anki-rwkv issue #7). Uses the deck list's counts,
+    /// as Custom study's available review count does. None for other decks.
+    fn rwkv_instant_reviews_held_back(
+        &mut self,
+        deck: &Deck,
+        now: TimestampSecs,
+    ) -> Result<Option<bool>> {
+        let Some(config_id) = deck.config_id() else {
+            return Ok(None);
+        };
+        let instant = self
+            .storage
+            .get_deck_config(config_id)?
+            .is_some_and(|config| config.inner.rwkv_review_instant_order_enabled);
+        if !instant {
+            return Ok(None);
+        }
+        Ok(get_deck_in_tree(self.deck_tree(Some(now))?, deck.id)
+            .map(|node| node.review_uncapped_including_children > node.review_count))
     }
 }
 

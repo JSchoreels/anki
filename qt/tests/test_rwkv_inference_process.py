@@ -1254,6 +1254,8 @@ def test_rsbridge_rwkv_answer_time_head_is_optional() -> None:
         ("sm205sio/weights.f32.bin", "sm205sio"),
         ("sm204tio/weights.f32.bin", "sm204tio"),
         ("sm209tth/weights.f32.bin", "sm209tth"),
+        ("sm217tth/weights.f32.bin", "sm217tth"),
+        ("sm217tio/weights.f32.bin", "sm217tio"),
     ):
         assert load(filename, model).has_answer_time_head(), model
     assert not without_head.has_answer_time_head()

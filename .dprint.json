@@ -42,6 +42,8 @@
         "qt/aqt/rwkv_inference/sm204tio/**",
         "qt/aqt/rwkv_inference/sm205sio/**",
         "qt/aqt/rwkv_inference/sm209tth/**",
+        "qt/aqt/rwkv_inference/sm217tth/**",
+        "qt/aqt/rwkv_inference/sm217tio/**",
         "qt/aqt/rwkv_inference/RWKV_trained_on_5000_10000.time_head.json",
         "ftl/qt-repo",
         "ftl/core-repo",
