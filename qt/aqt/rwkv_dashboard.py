@@ -14,7 +14,7 @@ from anki.collection import Collection, OpChanges
 from aqt import gui_hooks
 from aqt import rwkv_scheduler as scheduler
 from aqt.operations import QueryOp
-from aqt.qt import QDialog, QTimer, QVBoxLayout, qconnect
+from aqt.qt import QDialog, Qt, QTimer, QVBoxLayout, qconnect
 from aqt.rwkv_metrics import ReviewMetrics, read_metrics
 from aqt.rwkv_model import (
     RWKV_MODEL_BIG,
@@ -23,7 +23,7 @@ from aqt.rwkv_model import (
     RWKV_SIZE_MODELS,
 )
 from aqt.rwkv_precision import state_precision_for_profile
-from aqt.utils import disable_help_button, tr
+from aqt.utils import disable_help_button, restoreGeom, saveGeom, tr
 from aqt.webview import AnkiWebView, AnkiWebViewKind
 
 logger = logging.getLogger(__name__)
@@ -100,7 +100,6 @@ class RwkvDashboard:
     def __init__(self, mw: aqt.AnkiQt) -> None:
         self.mw = mw
         self.folder: Path | None = None
-        self.dialog: _DashboardDialog | None = None
         self.enabled = False
         self.status: tuple[str, str] | None = None
         self.timer = QTimer(mw)
@@ -111,6 +110,10 @@ class RwkvDashboard:
         gui_hooks.sync_did_finish.append(self._refresh_config)
         mw.rwkv_state_progress.connect(self._progress)
 
+    @property
+    def dialog(self) -> RwkvDashboardDialog | None:
+        return aqt.dialogs.getInstance(RwkvDashboardDialog.DIALOG_KEY)
+
     def _profile_opened(self) -> None:
         self.folder = scheduler._rwkv_state_cache_dir(self.mw.reviewer)
         self._refresh_config()
@@ -119,8 +122,6 @@ class RwkvDashboard:
 
     def _profile_closed(self) -> None:
         self.timer.stop()
-        if self.dialog:
-            self.dialog.reject()
         self.folder = None
         self.status = None
 
@@ -136,8 +137,8 @@ class RwkvDashboard:
             self.refresh()
 
     def _progress(self, label: str, value: int, maximum: int) -> None:
-        if self.dialog:
-            self.dialog.send(
+        if dialog := self.dialog:
+            dialog.send(
                 "progress", {"label": label, "value": value, "maximum": maximum}
             )
 
@@ -158,26 +159,25 @@ class RwkvDashboard:
                 item.setAttribute("aria-label", "RWKV · " + item.title);
             }})();
         """)
-        if self.dialog:
-            self.dialog.refresh()
+        if dialog := self.dialog:
+            dialog.refresh()
 
     def open(self) -> None:
         if not self.folder or not self.mw.col:
             return
-        if self.dialog:
-            self.dialog.raise_()
-            self.dialog.activateWindow()
-            return
         self._refresh_config()
-        self.dialog = _DashboardDialog(self, self.folder)
-        self.dialog.open()
+        aqt.dialogs.open(RwkvDashboardDialog.DIALOG_KEY, self, self.folder)
 
 
-class _DashboardDialog(QDialog):
+class RwkvDashboardDialog(QDialog):
+    DIALOG_KEY = "RwkvDashboard"
+    silentlyClose = True
+
     def __init__(self, owner: RwkvDashboard, folder: Path) -> None:
-        super().__init__(owner.mw)
+        super().__init__(owner.mw, Qt.WindowType.Window)
         self.owner = owner
         self.mw = owner.mw
+        self.mw.garbage_collect_on_dialog_finish(self)
         self.col = self.mw.col
         self.folder = folder
         self.metrics: ReviewMetrics | None = None
@@ -189,21 +189,24 @@ class _DashboardDialog(QDialog):
         self.report = ""
         self.setWindowTitle("RWKV")
         disable_help_button(self)
-        self.resize(740, 670)
+        restoreGeom(self, self.DIALOG_KEY, default_size=(740, 670))
         self.web = AnkiWebView(self, kind=AnkiWebViewKind.RWKV_DASHBOARD)
         self.web.set_bridge_command(self._command, self)
+        self.web.hide_while_preserving_layout()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.web)
         qconnect(self.finished, self._finished)
         self.web.load_sveltekit_page("rwkv-dashboard")
+        self.show()
+        self.activateWindow()
 
     def _finished(self, _result: int) -> None:
         self.ready = False
-        self.owner.dialog = None
+        saveGeom(self, self.DIALOG_KEY)
+        aqt.dialogs.markClosed(self.DIALOG_KEY)
         self.web.cleanup()
         self.metrics = None
-        self.deleteLater()
 
     def send(self, key: str, value: Any) -> None:
         if self.ready and self.mw.col is self.col:

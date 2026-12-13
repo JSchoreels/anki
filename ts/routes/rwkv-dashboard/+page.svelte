@@ -109,23 +109,15 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     });
 </script>
 
-<main>
-    <header>
-        <h1>RWKV</h1>
-        {#if status}
+<main aria-label="RWKV">
+    {#if status}
+        <header>
             <strong class={status.state} role="status">{status.message}</strong>
             <span class="model" title={status.model}>
                 {status.modelLabel} · {status.precision.replaceAll("_", " ")}
             </span>
-        {/if}
-        <button
-            type="button"
-            class="btn-close"
-            aria-label={tr.actionsClose()}
-            title={tr.actionsClose()}
-            on:click={() => bridgeCommand("close")}
-        ></button>
-    </header>
+        </header>
+    {/if}
     {#if report}
         <section class="report">
             <h2>{tr.statisticsRwkvReport()}</h2>
@@ -240,13 +232,10 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         --rwkv-positive: #07805b;
         --rwkv-negative: #bf3744;
         --pad: clamp(12px, 3.5vw, 26px);
-        --fg-subtle: color-mix(in srgb, var(--fg) 73%, transparent);
-        --border-subtle: color-mix(in srgb, var(--fg) 14%, transparent);
         display: flex;
         flex-direction: column;
         min-height: 100vh;
         color: var(--fg);
-        font-family: system-ui, sans-serif;
         font-variant-numeric: tabular-nums;
     }
 
@@ -269,23 +258,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     }
 
     header {
-        position: relative;
-        padding-inline-end: calc(var(--pad) + 2.75rem);
         padding-bottom: 0.4rem;
-    }
-    .btn-close {
-        position: absolute;
-        inset-inline-end: var(--pad);
-        padding: 0.5rem;
-        --bs-btn-close-opacity: 0.75;
-    }
-    :global(.night-mode) .btn-close {
-        --bs-btn-close-filter: invert(1);
-    }
-    h1 {
-        margin: 0;
-        font-size: 1.4rem;
-        font-weight: 650;
     }
     h2 {
         font-size: 1.1rem;

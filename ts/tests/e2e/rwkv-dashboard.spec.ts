@@ -31,17 +31,13 @@ test.beforeEach(async ({ page }) => {
     await send(page, { status });
 });
 
-test("Close dismisses the dashboard and Back only exits diagnostics", async ({ page }) => {
-    const close = page.getByRole("button", { name: "Close", exact: true });
-    await expect(close).toBeInViewport();
+test("Back returns from diagnostics without closing the dashboard", async ({ page }) => {
     await send(page, { report: "{}" });
     await page.getByRole("button", { name: "Back to dashboard" }).click();
     await expect(page.getByRole("button", { name: "Daily recall" })).toBeVisible();
     expect(await calls(page)).not.toContain("close");
 
-    await send(page, { report: "{}" });
-    await close.click();
-    await expect.poll(() => calls(page)).toContain("close");
+    await expect(page.getByRole("button", { name: "Close", exact: true })).toHaveCount(0);
 });
 
 test("daily recall switches between days and review windows, and isolates the gap", async ({ page }) => {

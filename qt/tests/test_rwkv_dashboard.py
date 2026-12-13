@@ -5,15 +5,60 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
 import anki.lang
+import aqt
 from anki.collection import Collection
 from anki.decks import DeckId
 from aqt import rwkv_dashboard as dashboard
 from aqt import rwkv_scheduler as scheduler
+from aqt.qt import QApplication, Qt, QWidget
 from aqt.rwkv_metrics import ReviewMetrics, read_metrics
+
+
+def test_dashboard_opens_one_nonmodal_window_with_native_controls(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mw: Any = QWidget()
+    mw.col = object()
+    mw.pm = SimpleNamespace(profile={})
+    mw.rwkv_state_progress = Mock()
+    mw.garbage_collect_on_dialog_finish = Mock()
+    monkeypatch.setattr(aqt, "mw", mw)
+    monkeypatch.setattr(dashboard, "gui_hooks", Mock())
+    web: Any = QWidget()
+    web.set_bridge_command = Mock()
+    web.hide_while_preserving_layout = web.hide
+    web.load_sveltekit_page = Mock()
+    web.cleanup = Mock()
+    monkeypatch.setattr(dashboard, "AnkiWebView", Mock(return_value=web))
+    controller = dashboard.RwkvDashboard(mw)
+    controller.folder = tmp_path
+    monkeypatch.setattr(controller, "_refresh_config", Mock())
+
+    try:
+        controller.open()
+        window = controller.dialog
+        assert window is not None and window.isVisible()
+        assert window.windowType() == Qt.WindowType.Window
+        assert window.windowModality() == Qt.WindowModality.NonModal
+        assert window.windowFlags() & Qt.WindowType.WindowCloseButtonHint
+
+        window.showMinimized()
+        controller.open()
+        assert controller.dialog is window
+        assert not window.isMinimized()
+
+        assert window.close()
+        assert controller.dialog is None
+        web.cleanup.assert_called_once()
+    finally:
+        if dialog := controller.dialog:
+            dialog.close()
+        mw.deleteLater()
 
 
 def test_daily_windows_include_partial_days_and_history_before_plot() -> None:

@@ -2489,8 +2489,11 @@ work beyond a standalone native state-reconstruction benchmark.
 Replay logs report the active model and storage precision.
 
 The **RWKV** button next to **Sync** opens the dashboard for the current profile.
-Click **×** in the header or press **Esc** to close the window. In the diagnostic
-report, **Back to dashboard** returns to the previous tab.
+Like **Statistics**, it opens in a separate window that you can keep open while
+reviewing. Clicking **RWKV** again brings the same window forward. Use the
+standard window controls or press **Esc** to close it. Anki remembers its size
+and position. In the diagnostic report, **Back to dashboard** returns to the
+previous tab.
 The indicator is green when the context is resident and the required state files
 are present, yellow while state is being prepared, red when attention is needed,
 and grey when no preset uses RWKV. **State files** lists sizes and modification
