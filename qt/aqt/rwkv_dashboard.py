@@ -108,6 +108,7 @@ class RwkvDashboard:
         gui_hooks.profile_will_close.append(self._profile_closed)
         gui_hooks.operation_did_execute.append(self._changed)
         gui_hooks.sync_did_finish.append(self._refresh_config)
+        gui_hooks.rwkv_state_did_prepare.append(self._state_prepared)
         mw.rwkv_state_progress.connect(self._progress)
 
     @property
@@ -136,7 +137,13 @@ class RwkvDashboard:
             ).review_enabled
             self.refresh()
 
+    def _state_prepared(self, mw: aqt.AnkiQt) -> None:
+        if mw is self.mw:
+            self.refresh()
+
     def _progress(self, label: str, value: int, maximum: int) -> None:
+        if self.enabled and (not self.status or self.status[0] != "loading"):
+            self.refresh()
         if dialog := self.dialog:
             dialog.send(
                 "progress", {"label": label, "value": value, "maximum": maximum}
@@ -149,7 +156,14 @@ class RwkvDashboard:
         if self.status == current:
             return
         self.status = current
-        state, message = current
+        self.update_toolbar()
+        if dialog := self.dialog:
+            dialog.refresh()
+
+    def update_toolbar(self) -> None:
+        if self.status is None:
+            return
+        state, message = self.status
         self.mw.toolbarWeb.eval(f"""
             (() => {{
                 const item = document.getElementById("rwkv");
@@ -159,8 +173,6 @@ class RwkvDashboard:
                 item.setAttribute("aria-label", "RWKV · " + item.title);
             }})();
         """)
-        if dialog := self.dialog:
-            dialog.refresh()
 
     def open(self) -> None:
         if not self.folder or not self.mw.col:

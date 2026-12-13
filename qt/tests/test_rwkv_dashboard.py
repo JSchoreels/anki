@@ -1,6 +1,7 @@
 # Copyright: Anki Software, LLC and contributors
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
+from collections.abc import Iterator
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,31 +12,114 @@ import pytest
 
 import anki.lang
 import aqt
-from anki.collection import Collection
+from anki.collection import Collection, OpChanges
 from anki.decks import DeckId
+from aqt import gui_hooks
 from aqt import rwkv_dashboard as dashboard
 from aqt import rwkv_scheduler as scheduler
-from aqt.qt import QApplication, Qt, QWidget
+from aqt.qt import QApplication, Qt, QWidget, pyqtSignal
 from aqt.rwkv_metrics import ReviewMetrics, read_metrics
+from aqt.toolbar import Toolbar
+
+
+class DashboardWindow(QWidget):
+    rwkv_state_progress = pyqtSignal(str, int, int)
+
+
+@pytest.fixture
+def dashboard_window(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Any]:
+    anki.lang.set_lang("en")
+    for hook in (
+        gui_hooks.profile_did_open,
+        gui_hooks.profile_will_close,
+        gui_hooks.operation_did_execute,
+        gui_hooks.sync_did_finish,
+        gui_hooks.rwkv_state_did_prepare,
+    ):
+        monkeypatch.setattr(hook, "_hooks", [])
+    mw: Any = DashboardWindow()
+    mw.col = object()
+    mw.toolbarWeb = Mock()
+    mw.rwkv_dashboard = dashboard.RwkvDashboard(mw)
+    mw.toolbar = Toolbar(mw, mw.toolbarWeb)
+    yield mw
+    mw.deleteLater()
+
+
+def test_toolbar_draw_restores_unchanged_rwkv_status(dashboard_window: Any) -> None:
+    mw = dashboard_window
+    mw.rwkv_dashboard.status = ("ready", "Context loaded")
+
+    # AnkiMorphs Recalc replaces the toolbar page without changing RWKV state.
+    mw.toolbar.draw()
+
+    update = mw.toolbarWeb.eval.call_args.args[0]
+    assert '"ready"' in update
+    assert "Context loaded" in update
+
+
+def test_toolbar_tracks_rwkv_progress_and_completion_without_polling(
+    dashboard_window: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mw = dashboard_window
+    controller = mw.rwkv_dashboard
+    controller.folder = tmp_path
+    controller.enabled = True
+    monkeypatch.setattr(scheduler, "_rwkv_resident_state_ready", lambda mw: True)
+    for row in dashboard.state_files(tmp_path):
+        (tmp_path / row["name"]).write_bytes(b"test")
+
+    mw._rwkv_state_cache_loading = True
+    mw.rwkv_state_progress.emit("Building", 1, 2)
+    assert '"loading"' in mw.toolbarWeb.eval.call_args.args[0]
+
+    mw._rwkv_state_cache_loading = False
+    mw.toolbarWeb.reset_mock()
+    gui_hooks.rwkv_state_did_prepare(Mock())
+    mw.toolbarWeb.eval.assert_not_called()
+    gui_hooks.rwkv_state_did_prepare(mw)
+    assert '"ready"' in mw.toolbarWeb.eval.call_args.args[0]
+
+
+def test_toolbar_tracks_rwkv_presets_on_profile_open_edit_and_sync(
+    dashboard_window: Any, tmp_path: Path
+) -> None:
+    mw = dashboard_window
+    mw.pm = SimpleNamespace(profileFolder=lambda: tmp_path)
+    mw.reviewer = SimpleNamespace(mw=mw)
+    mw.col = Mock()
+    mw.col.decks.all_config.return_value = [{}]
+    gui_hooks.profile_did_open()
+    assert '"disabled"' in mw.toolbarWeb.eval.call_args.args[0]
+
+    mw.col.decks.all_config.return_value = [{"rwkvReviewInstantOrderEnabled": True}]
+    gui_hooks.operation_did_execute(OpChanges(deck_config=True), None)
+    assert '"error"' in mw.toolbarWeb.eval.call_args.args[0]
+
+    mw.col.decks.all_config.return_value = [{}]
+    gui_hooks.sync_did_finish()
+    assert '"disabled"' in mw.toolbarWeb.eval.call_args.args[0]
+    gui_hooks.profile_will_close()
+    assert mw.rwkv_dashboard.status is None
+    assert not mw.rwkv_dashboard.timer.isActive()
 
 
 def test_dashboard_opens_one_nonmodal_window_with_native_controls(
-    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    dashboard_window: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mw: Any = QWidget()
-    mw.col = object()
+    mw = dashboard_window
     mw.pm = SimpleNamespace(profile={})
-    mw.rwkv_state_progress = Mock()
     mw.garbage_collect_on_dialog_finish = Mock()
     monkeypatch.setattr(aqt, "mw", mw)
-    monkeypatch.setattr(dashboard, "gui_hooks", Mock())
     web: Any = QWidget()
     web.set_bridge_command = Mock()
     web.hide_while_preserving_layout = web.hide
     web.load_sveltekit_page = Mock()
     web.cleanup = Mock()
     monkeypatch.setattr(dashboard, "AnkiWebView", Mock(return_value=web))
-    controller = dashboard.RwkvDashboard(mw)
+    controller = mw.rwkv_dashboard
     controller.folder = tmp_path
     monkeypatch.setattr(controller, "_refresh_config", Mock())
 
@@ -58,7 +142,6 @@ def test_dashboard_opens_one_nonmodal_window_with_native_controls(
     finally:
         if dialog := controller.dialog:
             dialog.close()
-        mw.deleteLater()
 
 
 def test_daily_windows_include_partial_days_and_history_before_plot() -> None:
