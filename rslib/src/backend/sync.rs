@@ -251,8 +251,8 @@ impl Backend {
 
         // start the sync
         let (mgr, progress) = {
-            let mut col = self.col.lock().unwrap();
-            let col = col.as_mut().ok_or(AnkiError::CollectionNotOpen)?;
+            let mut col = self.lock_open_collection()?;
+            let col = col.as_mut().unwrap();
             (col.media()?, col.new_progress_handler())
         };
         let rt = self.runtime_handle();
@@ -409,18 +409,10 @@ impl Backend {
     ) -> Result<()> {
         let auth: SyncAuth = input.try_into()?;
         let auth2 = auth.clone();
-        self.abort_media_sync_and_wait();
-
         let rt = self.runtime_handle();
-
-        let mut col = self.col.lock().unwrap();
-        if col.is_none() {
-            return Err(AnkiError::CollectionNotOpen);
-        }
-
-        let col_inner = col.take().unwrap();
-
+        let mut col = self.lock_for_collection_close()?;
         let (_guard, abort_reg) = self.sync_abort_handle()?;
+        let col_inner = col.take().unwrap();
 
         let mut builder = col_inner.as_builder();
 
@@ -444,6 +436,8 @@ impl Backend {
                 );
             }
         }
+        reopened.state.previous_session = self.session.clone();
+        let media_backend = self.for_session(reopened.session_id.clone());
         col.replace(reopened);
 
         let result = match result {
@@ -462,7 +456,7 @@ impl Backend {
         };
 
         if result.is_ok() && server_usn.is_some() {
-            self.sync_media_in_background(auth2, server_usn)?;
+            media_backend.sync_media_in_background(auth2, server_usn)?;
         }
 
         result

@@ -234,9 +234,14 @@ class ProfileManager:
 
     def save(self) -> None:
         sql = "update profiles set data = ? where name = ? collate nocase"
-        self.db.execute(sql, self._pickle(self.profile), self.name)
-        self.db.execute(sql, self._pickle(self.meta), "_global")
-        self.db.commit()
+        try:
+            self.db.execute(sql, self._pickle(self.profile), self.name)
+            self.db.execute(sql, self._pickle(self.meta), "_global")
+            self.db.commit()
+        except Exception:
+            # A later profile save must not commit a partially written update.
+            self.db.rollback()
+            raise
 
     def close(self) -> None:
         if self.db:
@@ -335,19 +340,20 @@ class ProfileManager:
     ######################################################################
 
     def downgrade(self, profiles: list[str]) -> list[str]:
-        "Downgrade all profiles. Return a list of profiles that couldn't be opened."
+        """Return profiles whose downgrade to schema 11 could not be verified."""
         problem_profiles = []
         for name in profiles:
             path = os.path.join(self.base, name, "collection.anki2")
             if not os.path.exists(path):
                 continue
-            with DB(path) as db:
-                if db.scalar("select ver from col") == 11:
-                    # nothing to do
-                    continue
             try:
-                c = Collection(path)
-                c.close(downgrade=True)
+                with DB(path) as db:
+                    if db.scalar("select ver from col") == 11:
+                        continue
+                Collection(path).close(downgrade=True)
+                with DB(path) as db:
+                    if db.scalar("select ver from col") != 11:
+                        problem_profiles.append(name)
             except Exception as e:
                 print(e)
                 problem_profiles.append(name)

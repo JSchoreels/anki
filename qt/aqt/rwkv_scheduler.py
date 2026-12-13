@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import base64
 import bisect
 import enum
 import gzip
@@ -13,11 +12,9 @@ import inspect
 import json
 import logging
 import math
-import mmap
 import os
 import re
 import sqlite3
-import struct
 import sys
 import tempfile
 import threading
@@ -35,7 +32,7 @@ from dataclasses import dataclass, field, replace
 from functools import lru_cache, partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, NamedTuple, NoReturn, Protocol, TypedDict, TypeVar, cast
+from typing import Any, NamedTuple, NoReturn, TypedDict, TypeVar, cast
 
 from typing_extensions import NotRequired
 
@@ -62,24 +59,224 @@ from aqt.rwkv_answer_time import (
     answer_time_card_info_rows,
     answer_time_recall_curve,
 )
+
+# Keep the original scheduler imports available to add-ons and benchmark scripts.
+from aqt.rwkv_backend import (  # noqa: F401
+    _RWKV_REVIEW_PREDICTION_CACHE_LIMIT,
+    _RWKV_REVIEW_UNDO_LIMIT,
+    RwkvBackendState,
+    _append_bounded,
+    _cacheable_state_bytes,
+    _cacheable_state_map,
+    _callable_accepts_keyword,
+    _callable_parameters,
+    _entity_state,
+    _prediction_request_state_digest,
+    _report_rwkv_warmup_progress,
+    _restore_runtime_state,
+    _restore_runtime_warm_up_snapshot,
+    _restore_runtime_warm_up_state,
+    _rollback_entry_frames,
+    _rollback_frame_index,
+    _runtime_state,
+    _rwkv_warmup_progress_interval,
+    _set_entity_state,
+    _trace_resident_state_invalidated,
+)
+from aqt.rwkv_cache_codec import (  # noqa: F401
+    _RWKV_STATE_CACHE_DELTAS_MAGIC,
+    _RWKV_STATE_CACHE_SNAPSHOT_MAGIC,
+    _decode_int_map,
+    _decode_int_map_binary,
+    _decode_optional_bytes,
+    _decode_rwkv_cache_snapshot,
+    _decode_rwkv_delta_record,
+    _decode_rwkv_state_cache_snapshot_file,
+    _decode_state_map,
+    _encode_bytes,
+    _encode_int_map_binary,
+    _encode_rwkv_cache_snapshot,
+    _encode_rwkv_delta_record,
+    _encode_rwkv_state_cache_history_maps,
+    _encode_rwkv_state_cache_snapshot_file,
+    _encode_state_map,
+    _float_value,
+    _int_value,
+    _mmap_rwkv_state_cache_file,
+    _read_bytes,
+    _read_cache_snapshot_binary,
+    _read_int_map_binary,
+    _read_json,
+    _read_optional_bytes,
+    _read_optional_i64,
+    _read_optional_string,
+    _read_review_input,
+    _read_rwkv_state_cache_snapshot_file,
+    _read_state_map,
+    _rwkv_empty_deltas_log,
+    _rwkv_history_hash_after_review,
+    _rwkv_history_hash_is_valid,
+    _RwkvBinaryOutput,
+    _RwkvBinaryReader,
+    _RwkvBinaryStream,
+    _skip_cache_snapshot_binary,
+    _skip_int_map_binary,
+    _skip_optional_bytes,
+    _skip_state_map,
+    _validate_rwkv_state_cache_snapshot_file,
+    _write_bytes,
+    _write_cache_snapshot_binary,
+    _write_i64,
+    _write_int_map,
+    _write_json,
+    _write_optional_bytes,
+    _write_optional_i64,
+    _write_optional_string,
+    _write_raw,
+    _write_review_input,
+    _write_rwkv_delta_record_frame,
+    _write_rwkv_state_cache_snapshot_file,
+    _write_state_map,
+    _write_u8,
+    _write_u32,
+)
+from aqt.rwkv_forecast import (  # noqa: F401
+    _RWKV_FORECAST_BAND_KEYS,
+    _RWKV_FORECAST_DURATION_PRIOR,
+    _RWKV_FORECAST_METRICS,
+    _RWKV_FORECAST_POOL_MIN_ANSWERS,
+    _RWKV_FORECAST_POOL_MIN_DAYS,
+    _RWKV_FORECAST_SCHEDULER_NAMES,
+    _RWKV_FORECAST_SHARE_PRIOR,
+    _RWKV_FORECAST_STRATIFIED_PATHS,
+    _RWKV_FORECAST_TIMING_DAYS,
+    RWKV_FORECAST_SCHEDULER_FSRS,
+    RWKV_FORECAST_SCHEDULER_RWKV,
+    RWKV_FORECAST_SCHEDULER_SM2,
+    _rwkv_forecast_bias_sd,
+    _rwkv_forecast_col_config,
+    _rwkv_forecast_due_day,
+    _rwkv_forecast_group,
+    _rwkv_forecast_history_calibration,
+    _rwkv_forecast_result,
+    _rwkv_forecast_retention_valid,
+    _rwkv_forecast_review_time_model,
+    _rwkv_instant_forecast_rebase_cards,
+    _rwkv_instant_forecast_scope,
+    _rwkv_partial_forecast_result,
+    _RwkvForecastCalibration,
+    _RwkvForecastPartial,
+    _RwkvForecastReplayPredictions,
+    _RwkvForecastReplaySource,
+    _RwkvForecastReviewTimeModel,
+    _RwkvInstantForecastHistory,
+    _RwkvInstantForecastScope,
+    forecast_history_from_reviews,
+)
+from aqt.rwkv_history_rows import (
+    _RWKV_STATE_CACHE_CHECKPOINT_MAX_AGE_MILLIS,
+    RwkvHistoricalPresetRule,
+    _benchmark_retained_historical_review_rows,
+    _benchmark_retained_historical_review_starts,
+    _benchmark_retained_historical_review_state,
+    _historical_preset_id_for_review,
+    _historical_review_day_offset,
+    _historical_review_queue,
+    _historical_review_state,
+    _historical_review_state_kinds,
+    _historical_rwkv_recovery_cutoff,
+    _historical_rwkv_review_card_ids,
+    review_input_from_row,
+)
 from aqt.rwkv_model import RwkvRuntimeModels
+from aqt.rwkv_recall import (  # noqa: F401
+    _clamped_interval,
+    _has_interval_overrides,
+    _interpolated_elapsed_days,
+    _recall_curve_is_monotonic,
+    _valid_probability,
+    _validate_recall_points,
+    _validated_interval,
+    _validated_unrounded_interval,
+    _whole_days,
+    interval_from_recall_curve,
+    unrounded_interval_from_recall_curve,
+)
+from aqt.rwkv_simulation import (  # noqa: F401
+    _RWKV_SIMULATOR_BUCKET_COUNT,
+    _RWKV_SIMULATOR_DEFAULT_GRADE_SECONDS,
+    _RWKV_SIMULATOR_MAX_TAKEN_MILLIS,
+    _RWKV_SIMULATOR_PRIOR_WEIGHT,
+    _apply_rwkv_review_time_model,
+    _apply_rwkv_workload_output,
+    _fallback_rwkv_grade_probabilities,
+    _replace_repeated,
+    _rwkv_input_elapsed_days,
+    _rwkv_memorized_from_predictions,
+    _rwkv_relative_overdueness,
+    _rwkv_s90_weight,
+    _rwkv_simulation_answer_input,
+    _rwkv_simulation_card,
+    _rwkv_simulation_grade,
+    _rwkv_simulation_input,
+    _rwkv_simulation_query_input,
+    _rwkv_simulation_query_input_for_card,
+    _rwkv_simulation_review_sort_key,
+    _rwkv_simulation_unit_hash,
+    _rwkv_simulator_bucket,
+    _rwkv_simulator_grade_weights,
+    _rwkv_simulator_review_time_coeffs,
+    _rwkv_simulator_review_time_fields,
+    _rwkv_simulator_review_time_for_bucket,
+    _rwkv_simulator_success_grade_probabilities,
+    _rwkv_simulator_ui_bucket,
+    _RwkvSimulationCard,
+    _RwkvSimulationPoint,
+    _RwkvSimulatorReviewModel,
+    _RwkvSimulatorReviewTimeFields,
+    _RwkvWorkloadScheduling,
+    _scale_rwkv_workload_response,
+    _valid_retrievability_or_default,
+    review_model_from_rows,
+)
+from aqt.rwkv_types import (  # noqa: F401
+    _RWKV_STATE_CACHE_EMPTY_HISTORY_HASH,
+    _RWKV_STATE_CACHE_HISTORY_HASH_DOMAIN,
+    RwkvBackendCacheSnapshot,
+    RwkvButtonProbabilities,
+    RwkvCachedReviewPredictions,
+    RwkvForecastCardInput,
+    RwkvHistoricalReviewInputs,
+    RwkvIntervalOverride,
+    RwkvRecallPoint,
+    RwkvResidentStateIdentity,
+    RwkvReviewCandidate,
+    RwkvReviewerBackend,
+    RwkvReviewerDiagnostics,
+    RwkvReviewerPrediction,
+    RwkvReviewerStateSnapshot,
+    RwkvReviewIdentity,
+    RwkvReviewInput,
+    RwkvReviewPrediction,
+    RwkvReviewPredictionRequest,
+    RwkvReviewPredictionRequestByIndex,
+    RwkvReviewRollbackBatch,
+    RwkvReviewRollbackEntry,
+    RwkvReviewRollbackFrame,
+    RwkvReviewRuntime,
+    RwkvReviewState,
+    RwkvReviewTransition,
+    RwkvStashedCacheSnapshot,
+    RwkvStateCacheProgressCallback,
+    RwkvStateCacheSnapshotCallback,
+    RwkvWarmUpProgress,
+    RwkvWarmUpProgressCallback,
+    RwkvWorkloadOutput,
+    RwkvWorkloadProgressCallback,
+    _rwkv_state_update_input,
+)
 
 logger = logging.getLogger(__name__)
-
-
-def _trace_resident_state_invalidated(reason: str, **fields: object) -> None:
-    """Trace a resident-state reset. `caller` is "function<-its caller"."""
-    try:
-        frame = sys._getframe(1)
-        parent = frame.f_back
-        caller = frame.f_code.co_name
-        if parent is not None:
-            caller = f"{caller}<-{parent.f_code.co_name}"
-        rwkv_trace.event(
-            "resident_state_invalidated", reason=reason, caller=caller, **fields
-        )
-    except Exception:
-        pass
 
 
 def debug_caller_chain(frames: Sequence[traceback.FrameSummary]) -> str:
@@ -137,18 +334,6 @@ class RwkvFirstReviewElapsedSource(enum.Enum):
     DECK_CONFIG = "deck_config"
     MISSING = "missing"
     CARD_CREATION = "card_creation"
-
-
-class RwkvReviewState(enum.IntEnum):
-    """State values stored in the training dataset before `scaled_state`."""
-
-    LEARN_START = 0
-    LEARNING = 1
-    REVIEW = 2
-    RELEARNING = 3
-    FILTERED = 4
-    MANUAL = 5
-    RESCHEDULED = 6
 
 
 class _RwkvCollectionConfigState(NamedTuple):
@@ -216,7 +401,7 @@ _RWKV_CARD_INFO_PREDICTION_WAIT_SECONDS = 0.1
 _RWKV_REVIEW_QUEUE_INSTALL_WAIT_SECONDS = 0.25
 _MIN_RWKV_REVIEW_REFRESH_INTERVAL = 1
 _MAX_RWKV_REVIEW_REFRESH_INTERVAL = 10_000
-_RWKV_REVIEW_PREDICTION_CACHE_LIMIT = 32768
+
 _RWKV_REVIEW_INPUT_BATCH_CACHE_ATTR = "_rwkv_review_input_batch_cache"
 # The deck browser count refresh scans every top-level deck in the same order;
 # an LRU smaller than that scan evicts each entry just before it is needed, so
@@ -224,9 +409,10 @@ _RWKV_REVIEW_INPUT_BATCH_CACHE_ATTR = "_rwkv_review_input_batch_cache"
 # memory follows the review cards in those decks, not this limit.
 _RWKV_REVIEW_INPUT_BATCH_CACHE_LIMIT = 16
 _RWKV_EXACT_QUEUE_INPUT_CACHE_LIMIT = 32_768
+# Retained for existing imports. Calibration queries now live in Rust.
 _FSRS_REVIEW_RETRIEVABILITY_CACHE_TABLE = "search_stats_fsrs_review_retrievability"
 _RWKV_REVIEW_RETRIEVABILITY_CACHE_TABLE = "search_stats_rwkv_review_retrievability"
-_RWKV_REVIEW_UNDO_LIMIT = 30
+
 _RWKV_STATS_WARMUP_WAIT_TIMEOUT_SECS = 120.0
 # Stats scoring and publication wait this long for a busy backend before
 # answering PENDING, so a short queue/answer claim does not cost a 2 s retry.
@@ -268,10 +454,8 @@ _FILTERED_DECK_RETRIEVABILITY_ORDERS = frozenset(
 )
 _RWKV_WORKLOAD_MIN_DR = 30
 _RWKV_WORKLOAD_MAX_DR = 99
-_RWKV_SIMULATOR_BUCKET_COUNT = 20
-_RWKV_SIMULATOR_PRIOR_WEIGHT = 4.0
-_RWKV_SIMULATOR_DEFAULT_GRADE_SECONDS = (8.0, 8.0, 8.0, 8.0)
-_RWKV_SIMULATOR_MAX_TAKEN_MILLIS = 600_000
+
+
 _RWKV_RETRIEVABILITY_SAMPLE_ROLE_FINAL_FIT = "final_fit"
 _RWKV_RETRIEVABILITY_SAMPLE_ROLE_TEST_FOLD = "test_fold"
 _RWKV_RETRIEVABILITY_SAMPLE_ROLE_POST_OPTIMIZATION = "post_optimization"
@@ -317,18 +501,16 @@ _RWKV_STATE_CACHE_DELTAS_FILE = "deltas-v1.log"
 _RWKV_STATE_CACHE_META_FILE = "state-v1.meta.json"
 _RWKV_STATE_CACHE_CHECKPOINT_PREFIX = "checkpoint-v1-"
 _RWKV_STATE_CACHE_CHECKPOINT_SUFFIX = ".bin"
-_RWKV_STATE_CACHE_SNAPSHOT_MAGIC = b"ARWKVSNAPSHOT12\0"
-_RWKV_STATE_CACHE_DELTAS_MAGIC = b"ARWKVDELTAS12\0"
+
+
 _RWKV_STATE_CACHE_DELTA_WRITE_BUFFER_SIZE = 1024 * 1024
 # Replay costs ~70 µs/review at every startup; recovery rewrites segments and empties the log.
 _RWKV_STATE_CACHE_DELTA_FOLD_REVIEW_COUNT = 10_000
-_RWKV_STATE_CACHE_CHECKPOINT_MAX_AGE_MILLIS = 8 * 86_400_000
+
 _RWKV_STATE_CACHE_IGNORED_REVIEW_IDS_KEY = "ignoredReviewIds"
 _RWKV_STATE_CACHE_COLLECTION_MOD_KEY = "collectionMod"
-_RWKV_STATE_CACHE_HISTORY_HASH_DOMAIN = b"anki-rwkv-state-cache-history-v1\0"
-_RWKV_STATE_CACHE_EMPTY_HISTORY_HASH = hashlib.sha256(
-    _RWKV_STATE_CACHE_HISTORY_HASH_DOMAIN
-).hexdigest()
+
+
 _FSRS_PRESET_OVERLAY_CONFIG_KEY = "fsrsPresetOverlay"
 _RWKV_DEFAULT_TARGET_RETENTION = 0.9
 _RWKV_RATING_FIELDS = ("again", "hard", "good", "easy")
@@ -436,134 +618,6 @@ _rwkv_startup_prompt_shown = False
 _rwkv_model_cache_lock = threading.Lock()
 _rwkv_model_cache_signature: tuple[str, str, int, int, int, int, int] | None = None
 _rwkv_model_cache_value: dict[str, object] | None = None
-
-
-@dataclass(frozen=True)
-class RwkvRecallPoint:
-    elapsed_days: float
-    retrievability: float
-
-
-@dataclass(frozen=True)
-class RwkvIntervalOverride:
-    again: float | None = None
-    hard: float | None = None
-    good: float | None = None
-    easy: float | None = None
-
-
-RwkvButtonProbabilities = tuple[float, float, float, float]
-
-
-@dataclass(frozen=True)
-class RwkvReviewPrediction:
-    retrievability: float | None = None
-    curve_retrievability: float | None = None
-    current_interval: int | None = None
-    current_s90: float | None = None
-    interval_overrides: RwkvIntervalOverride = RwkvIntervalOverride()
-    s90_overrides: RwkvIntervalOverride = RwkvIntervalOverride()
-    button_probabilities: RwkvButtonProbabilities | None = None
-
-
-@dataclass(frozen=True)
-class RwkvReviewerPrediction:
-    card_id: int
-    retrievability: float | None
-    review_enabled: bool = False
-    interval_override_used: bool = False
-    s90_overrides: RwkvIntervalOverride = RwkvIntervalOverride()
-    button_probabilities: RwkvButtonProbabilities | None = None
-    review_card_generation: int | None = None
-
-
-@dataclass(frozen=True)
-class RwkvReviewerDiagnostics:
-    retrievability: float | None
-    retrievability_source: str
-    button_probabilities: RwkvButtonProbabilities | None = None
-    s90_overrides: RwkvIntervalOverride = RwkvIntervalOverride()
-
-
-@dataclass(frozen=True)
-class RwkvReviewIdentity:
-    card_id: int
-    note_id: int | None = None
-    deck_id: int | None = None
-    preset_id: int | None = None
-
-
-@dataclass(frozen=True)
-class RwkvReviewInput:
-    identity: RwkvReviewIdentity
-    is_query: bool
-    ease: int | None
-    duration_millis: int | None
-    # Legacy field name: answered inputs carry RwkvReviewState, not Anki CardType.
-    card_type: int | None
-    card_queue: int | None
-    card_due: int | None
-    interval_days: int | None
-    ease_factor: int | None
-    reps: int | None
-    lapses: int | None
-    day_offset: int | None
-    current_state_kind: str | None
-    current_normal_state_kind: str | None
-    current_elapsed_days: int | None
-    current_elapsed_seconds: int | None
-    target_retentions: tuple[
-        float | None,
-        float | None,
-        float | None,
-        float | None,
-    ] = (None, None, None, None)
-    enforce_grade_order: bool = True
-    fsrs_memory_state: tuple[float, float, float] | None = None
-    fsrs_parameters: tuple[float, ...] = ()
-    fsrs_historical_retention: float | None = None
-    remaining_steps: int | None = None
-    in_filtered_deck: bool = False
-    review_step_due_secs: int | None = None
-    # Show time in Unix milliseconds for models with session inputs (SM179):
-    # the review id minus the revlog duration for replayed answers. Live
-    # queries and answers leave it unset; the native runtime then uses the
-    # current time (minus the duration for an answer).
-    show_millis: int | None = None
-
-
-@dataclass(frozen=True)
-class RwkvForecastCardInput:
-    """One card of a workload forecast (see `forecast_rwkv_workload`)."""
-
-    review_input: RwkvReviewInput
-    due_day: int | None
-    group: int
-    desired_retention: float
-    scheduler: int
-
-
-def _rwkv_state_update_input(review_input: RwkvReviewInput) -> RwkvReviewInput:
-    """Keep new-card creation age on the query, not in recurrent state."""
-
-    if (
-        review_input.is_query
-        or review_input.ease is None
-        or review_input.card_type != int(RwkvReviewState.LEARN_START)
-    ):
-        return review_input
-
-    return replace(
-        review_input,
-        current_elapsed_days=-1,
-        current_elapsed_seconds=-1,
-    )
-
-
-@dataclass(frozen=True)
-class RwkvReviewCandidate:
-    reviewer: object
-    card: object
 
 
 @dataclass(frozen=True)
@@ -742,110 +796,6 @@ class RwkvReviewRescheduleResult:
     changes: object | None
     predicted: int = 0
     updated: int = 0
-
-
-@dataclass(frozen=True)
-class RwkvReviewTransition:
-    prediction: RwkvReviewPrediction | None = None
-    card_state: object | None = None
-    note_state: object | None = None
-    deck_state: object | None = None
-    preset_state: object | None = None
-    global_state: object | None = None
-
-
-@dataclass(frozen=True)
-class RwkvReviewerStateSnapshot:
-    card_state: object | None = None
-    note_state: object | None = None
-    deck_state: object | None = None
-    preset_state: object | None = None
-    global_state: object | None = None
-    runtime_state: object | None = None
-
-
-@dataclass(frozen=True)
-class RwkvReviewRollbackFrame:
-    counter: int
-    identity: RwkvReviewIdentity
-    before: RwkvReviewerStateSnapshot
-    after: RwkvReviewerStateSnapshot
-    before_curve_prediction: (
-        tuple[RwkvReviewInput, RwkvReviewPrediction | None] | None
-    ) = None
-
-
-@dataclass(frozen=True)
-class RwkvReviewRollbackBatch:
-    counter: int
-    frames: tuple[RwkvReviewRollbackFrame, ...]
-
-
-RwkvReviewRollbackEntry = RwkvReviewRollbackFrame | RwkvReviewRollbackBatch
-
-
-@dataclass(frozen=True)
-class RwkvReviewPredictionRequest:
-    review_input: RwkvReviewInput
-    card_state: object | None = None
-    note_state: object | None = None
-    deck_state: object | None = None
-    preset_state: object | None = None
-    global_state: object | None = None
-    state_generation: int | None = field(default=None, compare=False)
-    resident_state_digest: bytes | None = field(
-        default=None,
-        compare=False,
-        repr=False,
-    )
-
-
-@dataclass(frozen=True)
-class RwkvBackendCacheSnapshot:
-    card_states: dict[int, bytes]
-    note_states: dict[int, bytes]
-    deck_states: dict[int, bytes]
-    preset_states: dict[int, bytes]
-    global_state: bytes | None
-    runtime_state: bytes | None
-
-
-@dataclass(frozen=True)
-class RwkvStashedCacheSnapshot:
-    """Marks resident state moved aside in the runtime, optionally spilled."""
-
-    resident_state_populated: bool
-    # The stash restores the state bit for bit, so its undo history stays valid.
-    undo_frames: tuple[RwkvReviewRollbackEntry, ...] = ()
-    redo_frames: tuple[RwkvReviewRollbackEntry, ...] = ()
-
-
-@dataclass(frozen=True)
-class RwkvHistoricalReviewInputs:
-    reviews: Sequence[RwkvReviewInput]
-    review_ids: list[int]
-    previous_review_id_by_card: dict[int, int]
-    previous_interval_days_by_card: dict[int, int]
-    review_count_by_card: dict[int, int]
-    last_review_id: int
-    review_count: int
-    deck_id: int | None = None
-    history_hash: str = _RWKV_STATE_CACHE_EMPTY_HISTORY_HASH
-    replay_key: str = ""
-    ignored_review_ids: tuple[int, ...] = ()
-    prepared_checkpoint_histories: dict[int, RwkvHistoricalReviewInputs] = field(
-        default_factory=dict,
-        compare=False,
-        repr=False,
-    )
-
-
-@dataclass(frozen=True)
-class RwkvResidentStateIdentity:
-    last_review_id: int
-    review_count: int
-    history_hash: str
-    replay_key: str
 
 
 @dataclass(frozen=True)
@@ -1033,23 +983,6 @@ class _RwkvStateCacheBuildResult:
 
 
 @dataclass(frozen=True)
-class RwkvHistoricalPresetRule:
-    preset_id: str
-    search: str | None
-    card_ids: frozenset[int] | None
-    min_reps: int | None
-    max_reps: int | None
-    min_interval_days: float | None
-    max_interval_days: float | None
-
-
-@dataclass(frozen=True)
-class RwkvWarmUpProgress:
-    processed_reviews: int
-    total_reviews: int
-
-
-@dataclass(frozen=True)
 class RwkvWorkloadProgress:
     current: int
     total: int
@@ -1183,101 +1116,6 @@ class _RwkvMemorisedPreempted(Exception):
     pass
 
 
-@dataclass
-class _RwkvSimulationCard:
-    review_input: RwkvReviewInput
-    due_day: int
-    last_review_day: int
-    interval_days: int
-    reps: int
-    lapses: int
-    is_new: bool
-    suspended: bool = False
-
-
-@dataclass(frozen=True)
-class _RwkvSimulationPoint:
-    memorized: float
-    weighted_memorized: float
-    cost: float
-    review_count: int
-
-
-@dataclass(frozen=True)
-class _RwkvSimulatorReviewModel:
-    grade_seconds: tuple[float, float, float, float]
-    bucket_probabilities: dict[int, tuple[float, float, float, float]]
-    review_time_r_bucket_count: int = 0
-    review_time_s_bucket_count: int = 0
-    review_time_again_seconds: tuple[float, ...] = ()
-    review_time_hard_seconds: tuple[float, ...] = ()
-    review_time_good_seconds: tuple[float, ...] = ()
-    review_time_easy_seconds: tuple[float, ...] = ()
-    review_time_sample_counts: tuple[int, ...] = ()
-    review_time_again_coeffs: tuple[float, ...] = ()
-    review_time_hard_coeffs: tuple[float, ...] = ()
-    review_time_good_coeffs: tuple[float, ...] = ()
-    review_time_easy_coeffs: tuple[float, ...] = ()
-    review_time_grade_weights: tuple[float, ...] = ()
-    review_time_transition_probs: tuple[float, ...] = ()
-    review_time_transition_counts: tuple[int, ...] = ()
-    review_time_success_grade_probs: tuple[float, ...] = ()
-    review_time_success_grade_counts: tuple[int, ...] = ()
-
-    def probabilities_for(
-        self, retrievability: float
-    ) -> tuple[float, float, float, float]:
-        bucket = _rwkv_simulator_bucket(retrievability)
-        return self.bucket_probabilities.get(
-            bucket,
-            _fallback_rwkv_grade_probabilities(retrievability),
-        )
-
-
-@dataclass(frozen=True)
-class _RwkvWorkloadScheduling:
-    review_limit: int
-    new_limit: int
-    new_cards_ignore_review_limit: bool
-    max_interval: int
-    review_order: int
-    suspend_after_lapses: int | None
-
-
-class _RwkvSimulatorReviewTimeFields(NamedTuple):
-    r_bucket_count: int
-    s_bucket_count: int
-    again_seconds: tuple[float, ...]
-    hard_seconds: tuple[float, ...]
-    good_seconds: tuple[float, ...]
-    easy_seconds: tuple[float, ...]
-    sample_counts: tuple[int, ...]
-    again_coeffs: tuple[float, ...]
-    hard_coeffs: tuple[float, ...]
-    good_coeffs: tuple[float, ...]
-    easy_coeffs: tuple[float, ...]
-    grade_weights: tuple[float, ...]
-    transition_probs: tuple[float, ...]
-    transition_counts: tuple[int, ...]
-    success_grade_probs: tuple[float, ...]
-    success_grade_counts: tuple[int, ...]
-
-
-RwkvWarmUpProgressCallback = Callable[[RwkvWarmUpProgress], None]
-RwkvStateCacheProgressCallback = Callable[[str, int | None, int | None], None]
-RwkvStateCacheSnapshotCallback = Callable[[int, RwkvBackendCacheSnapshot], None]
-RwkvWorkloadProgressCallback = Callable[[int, int], None]
-RwkvReviewPredictionRequestByIndex = tuple[int, RwkvReviewPredictionRequest]
-RwkvCachedReviewPredictions = tuple[
-    list[RwkvReviewPrediction | None],
-    list[RwkvReviewPredictionRequestByIndex],
-    int,
-]
-RwkvWorkloadOutput = tuple[
-    float,
-    float,
-    Sequence[tuple[int, float, float, float, int]],
-]
 RwkvStatsPrepareKey = tuple[
     int,
     int,
@@ -1325,486 +1163,8 @@ RwkvReviewInputBatchCacheKey = tuple[
 ]
 
 
-class RwkvReviewerBackend(Protocol):
-    def predict_review(
-        self,
-        *,
-        reviewer: object,
-        card: object,
-    ) -> RwkvReviewPrediction | None: ...
-
-    def predict_reviews(
-        self,
-        candidates: Sequence[RwkvReviewCandidate],
-    ) -> Sequence[RwkvReviewPrediction | None]: ...
-
-    def review_answered(
-        self,
-        *,
-        reviewer: object,
-        card: object,
-        ease: int,
-    ) -> None: ...
-
-
-class RwkvReviewRuntime(Protocol):
-    def review(
-        self,
-        *,
-        review_input: RwkvReviewInput,
-        card_state: object | None,
-        note_state: object | None,
-        deck_state: object | None,
-        preset_state: object | None,
-        global_state: object | None,
-    ) -> RwkvReviewTransition: ...
-
-
-class RwkvStatefulReviewerBackend:
-    # Prediction cache lookups since the last clear, for the RWKV trace.
-    _cache_hits = 0
-    _cache_misses = 0
-
-    def __init__(self, runtime: RwkvReviewRuntime) -> None:
-        self._runtime = runtime
-        self._card_states: dict[int, object | None] = {}
-        self._note_states: dict[int, object | None] = {}
-        self._deck_states: dict[int, object | None] = {}
-        self._preset_states: dict[int, object | None] = {}
-        self._global_state: object | None = None
-        self._resident_state_populated = False
-        self._stashed_cache_snapshot: RwkvStashedCacheSnapshot | None = None
-        self._state_generation = 0
-        self._undo_frames: list[RwkvReviewRollbackEntry] = []
-        self._redo_frames: list[RwkvReviewRollbackEntry] = []
-        self._prediction_cache: OrderedDict[
-            RwkvReviewInput,
-            RwkvReviewPrediction | None,
-        ] = OrderedDict()
-        self._curve_prediction_cache: OrderedDict[
-            RwkvReviewInput,
-            RwkvReviewPrediction | None,
-        ] = OrderedDict()
-        self._restored_curve_predictions: dict[
-            int,
-            RwkvReviewPrediction | None,
-        ] = {}
-        initial_runtime_cache_state = getattr(self._runtime, "cache_state", None)
-        self._initial_runtime_state = (
-            _cacheable_state_bytes(initial_runtime_cache_state())
-            if callable(initial_runtime_cache_state)
-            else None
-        )
-
-    def cache_snapshot(self) -> RwkvBackendCacheSnapshot:
-        if self._runtime_owns_warm_up_state():
-            runtime_snapshot = getattr(self._runtime, "warm_up_snapshot", None)
-            if not callable(runtime_snapshot):
-                raise TypeError("RWKV resident runtime snapshot is unavailable")
-            return cast(RwkvBackendCacheSnapshot, runtime_snapshot())
-
-        runtime_cache_state = getattr(self._runtime, "cache_state", None)
-        runtime_state = runtime_cache_state() if callable(runtime_cache_state) else None
-        return RwkvBackendCacheSnapshot(
-            card_states=_cacheable_state_map(self._card_states),
-            note_states=_cacheable_state_map(self._note_states),
-            deck_states=_cacheable_state_map(self._deck_states),
-            preset_states=_cacheable_state_map(self._preset_states),
-            global_state=_cacheable_state_bytes(self._global_state),
-            runtime_state=_cacheable_state_bytes(runtime_state),
-        )
-
-    def append_cache_snapshot_binary(self, path: Path) -> None:
-        append_snapshot = getattr(
-            self._runtime,
-            "append_warm_up_snapshot_binary",
-            None,
-        )
-        if not self._runtime_owns_warm_up_state() or not callable(append_snapshot):
-            raise TypeError("RWKV resident runtime snapshot writer is unavailable")
-        append_snapshot(path)
-
-    def supports_streaming_cache_snapshot(self) -> bool:
-        return self._runtime_owns_warm_up_state() and callable(
-            getattr(self._runtime, "append_warm_up_snapshot_binary", None)
-        )
-
-    def has_resident_state(self) -> bool:
-        return self._resident_state_populated
-
-    def supports_delta_state_store(self) -> bool:
-        return self._runtime_owns_warm_up_state() and all(
-            callable(getattr(self._runtime, method, None))
-            for method in (
-                "write_warm_up_state_checkpoint",
-                "restore_warm_up_state_checkpoint",
-            )
-        )
-
-    def write_state_cache_checkpoint(
-        self,
-        path: Path,
-        store_generation: str,
-        parent_segment_id: int | None,
-        history: RwkvHistoricalReviewInputs,
-        *,
-        full: bool,
-        durable: bool,
-    ) -> int:
-        writer = getattr(self._runtime, "write_warm_up_state_checkpoint", None)
-        if not self.supports_delta_state_store() or not callable(writer):
-            raise TypeError("RWKV resident runtime state-store writer is unavailable")
-        previous_ids, previous_intervals, review_counts = (
-            _encode_rwkv_state_cache_history_maps(history)
-        )
-        return cast(
-            int,
-            writer(
-                path,
-                store_generation,
-                parent_segment_id,
-                history.last_review_id,
-                history.review_count,
-                history.history_hash,
-                history.replay_key,
-                previous_ids,
-                previous_intervals,
-                review_counts,
-                full,
-                durable,
-            ),
-        )
-
-    def finish_state_cache_checkpoints(self) -> None:
-        finish = getattr(self._runtime, "finish_warm_up_state_checkpoints", None)
-        if callable(finish):
-            finish()
-
-    def restore_state_cache_checkpoint(
-        self,
-        path: Path,
-        store_generation: str,
-        segment_id: int,
-    ) -> None:
-        restore = getattr(self._runtime, "restore_warm_up_state_checkpoint", None)
-        if not self.supports_delta_state_store() or not callable(restore):
-            raise TypeError("RWKV resident runtime state-store reader is unavailable")
-        restore(path, store_generation, segment_id)
-        self._clear_python_state_cache()
-        self._resident_state_populated = True
-        self._advance_state_generation()
-        self._undo_frames.clear()
-        self._redo_frames.clear()
-        _trace_resident_state_invalidated("state cache restored")
-        self._clear_prediction_cache("state cache restored")
-
-    def restore_cache_snapshot(self, snapshot: RwkvBackendCacheSnapshot) -> None:
-        _restore_runtime_warm_up_snapshot(self._runtime, snapshot)
-        if self._runtime_owns_warm_up_state():
-            self._clear_python_state_cache()
-            self._resident_state_populated = bool(
-                snapshot.card_states
-                or snapshot.note_states
-                or snapshot.deck_states
-                or snapshot.preset_states
-                or snapshot.global_state is not None
-            )
-        else:
-            self._card_states = dict(snapshot.card_states)
-            self._note_states = dict(snapshot.note_states)
-            self._deck_states = dict(snapshot.deck_states)
-            self._preset_states = dict(snapshot.preset_states)
-            self._global_state = snapshot.global_state
-        self._advance_state_generation()
-        self._undo_frames.clear()
-        self._redo_frames.clear()
-        _trace_resident_state_invalidated("state cache restored")
-        self._clear_prediction_cache("state cache restored")
-
-        if snapshot.runtime_state is not None:
-            restore_cache_state = getattr(self._runtime, "restore_cache_state", None)
-            if callable(restore_cache_state):
-                restore_cache_state(snapshot.runtime_state)
-
-    def reset_cache_snapshot(self) -> None:
-        self._clear_python_state_cache()
-        self._resident_state_populated = False
-        self._advance_state_generation()
-        self._undo_frames.clear()
-        self._redo_frames.clear()
-        _trace_resident_state_invalidated("state cache reset")
-        self._clear_prediction_cache("state cache reset")
-
-        if self._initial_runtime_state is not None:
-            restore_cache_state = getattr(self._runtime, "restore_cache_state", None)
-            if callable(restore_cache_state):
-                restore_cache_state(self._initial_runtime_state)
-        reset_warm_up_state = getattr(self._runtime, "reset_warm_up_state", None)
-        if callable(reset_warm_up_state):
-            reset_warm_up_state()
-
-    def supports_cache_snapshot_stash(self) -> bool:
-        supports = getattr(self._runtime, "supports_warm_up_state_stash", None)
-        return (
-            self._runtime_owns_warm_up_state()
-            and callable(supports)
-            and supports() is True
-        )
-
-    def stash_cache_snapshot(
-        self, *, cache_dir: Path | None = None
-    ) -> RwkvStashedCacheSnapshot:
-        """Move the resident state aside and reset, spilling when available.
-
-        This replaces `cache_snapshot()` + `reset_cache_snapshot()` for
-        temporary replays; `restore_stashed_cache_snapshot()` undoes it.
-        """
-        if not self.supports_cache_snapshot_stash():
-            raise TypeError("RWKV resident runtime stash is unavailable")
-        if self._stashed_cache_snapshot is not None:
-            raise RuntimeError("RWKV resident state is already stashed")
-        stashed = RwkvStashedCacheSnapshot(
-            resident_state_populated=self._resident_state_populated,
-            undo_frames=tuple(self._undo_frames),
-            redo_frames=tuple(self._redo_frames),
-        )
-        if not self._stash_cache_snapshot_to_file(cache_dir):
-            cast(Any, self._runtime).stash_warm_up_state()
-        self._stashed_cache_snapshot = stashed
-        try:
-            self.reset_cache_snapshot()
-        except BaseException:
-            # The caller never receives the stash, so nothing else would put
-            # the state back, and the runtime would refuse every later stash.
-            self.restore_stashed_cache_snapshot(stashed)
-            raise
-        return stashed
-
-    def _stash_cache_snapshot_to_file(self, cache_dir: Path | None) -> bool:
-        if cache_dir is None:
-            return False
-        try:
-            runtime = self._runtime
-            locked_process = getattr(runtime, "_locked_process", None)
-            with ExitStack() as stack:
-                # The embedded runtime wraps rsbridge behind this process lock.
-                # Older wrappers do not forward the optional spill methods.
-                if callable(locked_process):
-                    stack.enter_context(locked_process())
-                    runtime = getattr(runtime, "_process", runtime)
-                supports = getattr(runtime, "supports_warm_up_state_spill", None)
-                spill = getattr(runtime, "stash_warm_up_state_to_file", None)
-                if not (callable(supports) and supports() is True and callable(spill)):
-                    return False
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                path = cache_dir / "stash-spill.bin"
-                path.unlink(missing_ok=True)
-                spill(str(path))
-            return True
-        except Exception:
-            logger.warning(
-                "failed to spill RWKV resident state; using in-memory stash",
-                exc_info=True,
-            )
-            return False
-
-    def restore_stashed_cache_snapshot(
-        self,
-        stashed: RwkvStashedCacheSnapshot,
-    ) -> None:
-        try:
-            cast(Any, self._runtime).restore_stashed_warm_up_state()
-        except BaseException:
-            try:
-                runtime = self._runtime
-                locked_process = getattr(runtime, "_locked_process", None)
-                with ExitStack() as stack:
-                    if callable(locked_process):
-                        stack.enter_context(locked_process())
-                        runtime = getattr(runtime, "_process", runtime)
-                    discard = getattr(runtime, "discard_stashed_warm_up_state", None)
-                    if callable(discard):
-                        discard()
-            except Exception:
-                logger.warning(
-                    "failed to discard RWKV resident state stash", exc_info=True
-                )
-            self._stashed_cache_snapshot = None
-            try:
-                self.reset_cache_snapshot()
-            except Exception:
-                logger.warning(
-                    "failed to reset RWKV state after stash restore failure",
-                    exc_info=True,
-                )
-            raise
-        self._clear_python_state_cache()
-        self._resident_state_populated = stashed.resident_state_populated
-        self._advance_state_generation()
-        self._undo_frames[:] = stashed.undo_frames
-        self._redo_frames[:] = stashed.redo_frames
-        _trace_resident_state_invalidated("state cache restored")
-        self._clear_prediction_cache("state cache restored")
-        self._stashed_cache_snapshot = None
-
-    def warm_up(
-        self,
-        reviews: Sequence[RwkvReviewInput],
-        *,
-        review_ids: Sequence[int] | None = None,
-        prediction_recorder: Callable[[int, float], None] | None = None,
-        progress: RwkvWarmUpProgressCallback | None = None,
-        snapshot_after_reviews: Sequence[int] = (),
-        snapshot_recorder: RwkvStateCacheSnapshotCallback | None = None,
-    ) -> None:
-        total = len(reviews)
-        snapshot_endpoints = {
-            endpoint for endpoint in snapshot_after_reviews if 0 < endpoint <= total
-        }
-        report_every = _rwkv_warmup_progress_interval(total)
-        _report_rwkv_warmup_progress(progress, processed=0, total=total)
-        bulk_warm_up = getattr(self._runtime, "warm_up_reviews", None)
-        bulk_parameters = (
-            _callable_parameters(bulk_warm_up) if callable(bulk_warm_up) else {}
-        )
-        bulk_supports_snapshots = (
-            snapshot_recorder is not None
-            and _callable_accepts_keyword(
-                bulk_parameters,
-                "snapshot_after_reviews",
-            )
-            and _callable_accepts_keyword(bulk_parameters, "snapshot_recorder")
-        )
-        if (
-            callable(bulk_warm_up)
-            and self._can_use_runtime_bulk_warm_up()
-            and (not snapshot_endpoints or bulk_supports_snapshots)
-        ):
-            continuing_resident_state = (
-                self._runtime_owns_warm_up_state() and self._resident_state_populated
-            )
-            if not continuing_resident_state:
-                self.reset_cache_snapshot()
-            kwargs: dict[str, object] = {
-                "review_ids": review_ids,
-                "prediction_recorder": prediction_recorder,
-                "progress": progress,
-            }
-            if bulk_supports_snapshots:
-                kwargs["snapshot_after_reviews"] = sorted(snapshot_endpoints)
-                kwargs["snapshot_recorder"] = snapshot_recorder
-            if self._runtime_owns_warm_up_state() and _callable_accepts_keyword(
-                bulk_parameters,
-                "return_snapshot",
-            ):
-                kwargs["return_snapshot"] = False
-            snapshot = bulk_warm_up(reviews, **kwargs)
-            self._install_cache_snapshot(
-                snapshot,
-                resident_state_populated=continuing_resident_state or bool(reviews),
-            )
-            return
-
-        for processed, review_input in enumerate(reviews, start=1):
-            identity = review_input.identity
-            if review_input.ease is not None:
-                state = self._review_state_snapshot(
-                    identity,
-                    review_input,
-                )
-                if prediction_recorder is not None and review_ids is not None:
-                    review_id = (
-                        review_ids[processed - 1]
-                        if processed - 1 < len(review_ids)
-                        else None
-                    )
-                    if isinstance(review_id, int):
-                        query_transition = self._runtime.review(
-                            review_input=replace(
-                                review_input,
-                                is_query=True,
-                                ease=None,
-                                duration_millis=None,
-                            ),
-                            card_state=state.card_state,
-                            note_state=state.note_state,
-                            deck_state=state.deck_state,
-                            preset_state=state.preset_state,
-                            global_state=state.global_state,
-                        )
-                        prediction = getattr(query_transition, "prediction", None)
-                        retrievability = getattr(
-                            prediction,
-                            "retrievability",
-                            None,
-                        )
-                        if isinstance(retrievability, (int, float)) and math.isfinite(
-                            retrievability
-                        ):
-                            prediction_recorder(review_id, retrievability)
-
-                transition = self._runtime.review(
-                    review_input=_rwkv_state_update_input(review_input),
-                    card_state=state.card_state,
-                    note_state=state.note_state,
-                    deck_state=state.deck_state,
-                    preset_state=state.preset_state,
-                    global_state=state.global_state,
-                )
-                self._store_transition(identity, transition)
-
-            if processed in snapshot_endpoints and snapshot_recorder is not None:
-                try:
-                    snapshot = self.cache_snapshot()
-                except TypeError:
-                    logger.debug(
-                        "RWKV historical checkpoints skipped: "
-                        "runtime state is not cacheable",
-                    )
-                    snapshot_endpoints.clear()
-                else:
-                    snapshot_recorder(processed, snapshot)
-
-            if processed == total or processed % report_every == 0:
-                _report_rwkv_warmup_progress(
-                    progress,
-                    processed=processed,
-                    total=total,
-                )
-
-    def _can_use_runtime_bulk_warm_up(self) -> bool:
-        if self._runtime_owns_warm_up_state():
-            return True
-        return (
-            not self._card_states
-            and not self._note_states
-            and not self._deck_states
-            and not self._preset_states
-            and self._global_state is None
-        )
-
-    def _install_cache_snapshot(
-        self,
-        snapshot: RwkvBackendCacheSnapshot | None,
-        *,
-        resident_state_populated: bool,
-    ) -> None:
-        if self._runtime_owns_warm_up_state():
-            self._clear_python_state_cache()
-            self._resident_state_populated = resident_state_populated
-        elif snapshot is None:
-            raise ValueError("RWKV bulk warm-up did not return a state snapshot")
-        else:
-            self._card_states = dict(snapshot.card_states)
-            self._note_states = dict(snapshot.note_states)
-            self._deck_states = dict(snapshot.deck_states)
-            self._preset_states = dict(snapshot.preset_states)
-            self._global_state = snapshot.global_state
-        self._advance_state_generation()
-        self._undo_frames.clear()
-        self._redo_frames.clear()
-        _trace_resident_state_invalidated("state cache built")
-        self._clear_prediction_cache("state cache built")
+class RwkvStatefulReviewerBackend(RwkvBackendState):
+    """Adapt live reviewer and card objects to the runtime's review inputs."""
 
     def predict_review(
         self,
@@ -2077,620 +1437,6 @@ class RwkvStatefulReviewerBackend:
 
         return predictions, requests_by_index, cache_hits
 
-    def cached_review_input_predictions(
-        self,
-        inputs_by_index: Sequence[tuple[int, RwkvReviewInput]],
-    ) -> RwkvCachedReviewPredictions:
-        start = time.monotonic()
-        predictions: list[RwkvReviewPrediction | None] = [None] * len(inputs_by_index)
-        requests_by_index: list[RwkvReviewPredictionRequestByIndex] = []
-        cache_hits = 0
-
-        for position, (index, review_input) in enumerate(inputs_by_index):
-            cached, prediction = self._cached_prediction(review_input)
-            if cached:
-                cache_hits += 1
-                predictions[position] = prediction
-            else:
-                requests_by_index.append(
-                    (
-                        index,
-                        self._prediction_request(
-                            review_input.identity,
-                            review_input,
-                        ),
-                    )
-                )
-
-        if cache_hits:
-            logger.debug(
-                "RWKV stateful input prediction cache split: inputs=%s cache_hits=%s "
-                "misses=%s runtime=%s elapsed_ms=%.1f",
-                len(inputs_by_index),
-                cache_hits,
-                len(requests_by_index),
-                type(self._runtime).__name__,
-                (time.monotonic() - start) * 1000,
-            )
-
-        return predictions, requests_by_index, cache_hits
-
-    def cache_review_input_predictions(
-        self,
-        entries: Sequence[tuple[RwkvReviewInput, RwkvReviewPrediction | None]],
-    ) -> None:
-        for review_input, prediction in entries:
-            self._cache_prediction(review_input, prediction)
-
-    def predict_review_requests(
-        self,
-        requests: Sequence[RwkvReviewPredictionRequest],
-    ) -> Sequence[RwkvReviewPrediction | None]:
-        if not requests:
-            return []
-
-        start = time.monotonic()
-        predict_many = getattr(self._runtime, "predict_many", None)
-        if callable(predict_many):
-            logger.debug(
-                "RWKV stateful request batch predict_many started: requests=%s "
-                "runtime=%s",
-                len(requests),
-                type(self._runtime).__name__,
-            )
-            predictions = predict_many(requests)
-            if len(predictions) != len(requests):
-                raise ValueError("RWKV batch prediction count mismatch")
-
-            for request, prediction in zip(requests, predictions, strict=True):
-                self._cache_prediction(request.review_input, prediction)
-                self._cache_curve_prediction(request.review_input, prediction)
-            logger.debug(
-                "RWKV stateful request batch predicted: requests=%s runtime=%s "
-                "elapsed_ms=%.1f",
-                len(requests),
-                type(self._runtime).__name__,
-                (time.monotonic() - start) * 1000,
-            )
-            return predictions
-
-        predictions = [
-            self._runtime.review(
-                review_input=request.review_input,
-                card_state=request.card_state,
-                note_state=request.note_state,
-                deck_state=request.deck_state,
-                preset_state=request.preset_state,
-                global_state=request.global_state,
-            ).prediction
-            for request in requests
-        ]
-        for request, prediction in zip(requests, predictions, strict=True):
-            self._cache_prediction(request.review_input, prediction)
-            self._cache_curve_prediction(request.review_input, prediction)
-        logger.debug(
-            "RWKV stateful request batch predicted via per-card fallback: "
-            "requests=%s runtime=%s elapsed_ms=%.1f",
-            len(requests),
-            type(self._runtime).__name__,
-            (time.monotonic() - start) * 1000,
-        )
-        return predictions
-
-    def predict_retrievability_requests(
-        self,
-        requests: Sequence[RwkvReviewPredictionRequest],
-    ) -> Sequence[RwkvReviewPrediction | None]:
-        if not requests:
-            return []
-
-        start = time.monotonic()
-        resident_predictions = self._resident_retrievability_predictions_for_requests(
-            requests,
-            cache_predictions=True,
-        )
-        if resident_predictions is not None:
-            logger.debug(
-                "RWKV stateful request batch predicted from resident state: "
-                "requests=%s runtime=%s elapsed_ms=%.1f",
-                len(requests),
-                type(self._runtime).__name__,
-                (time.monotonic() - start) * 1000,
-            )
-            return resident_predictions
-
-        predict_retrievability_many = getattr(
-            self._runtime,
-            "predict_retrievability_many",
-            None,
-        )
-        if not callable(predict_retrievability_many):
-            return self.predict_review_requests(requests)
-
-        retrievabilities = predict_retrievability_many(requests)
-        if len(retrievabilities) != len(requests):
-            raise ValueError("RWKV retrievability batch prediction count mismatch")
-
-        logger.debug(
-            "RWKV stateful request batch predict_retrievability_many predicted: "
-            "requests=%s runtime=%s elapsed_ms=%.1f",
-            len(requests),
-            type(self._runtime).__name__,
-            (time.monotonic() - start) * 1000,
-        )
-        predictions = [
-            RwkvReviewPrediction(retrievability=float(retrievability))
-            for retrievability in retrievabilities
-        ]
-        return predictions
-
-    def predict_retrievability_inputs_from_warm_up(
-        self,
-        inputs_by_index: Sequence[tuple[int, RwkvReviewInput]],
-    ) -> Sequence[RwkvReviewPrediction | None] | None:
-        cached = self.cached_retrievability_inputs_from_warm_up(inputs_by_index)
-        if cached is None:
-            return None
-
-        start = time.monotonic()
-        predictions, misses, cache_hits = cached
-        if misses:
-            batch_predictions = (
-                self.predict_retrievability_inputs_from_warm_up_uncached(
-                    [review_input for _, review_input in misses]
-                )
-            )
-            if len(batch_predictions) != len(misses):
-                raise ValueError(
-                    "RWKV resident retrievability prediction count mismatch"
-                )
-            for (index, review_input), prediction in zip(
-                misses,
-                batch_predictions,
-                strict=True,
-            ):
-                predictions[index] = prediction
-                self._cache_prediction(review_input, prediction)
-
-        logger.debug(
-            "RWKV stateful resident retrievability inputs predicted: inputs=%s "
-            "cache_hits=%s runtime_requests=%s runtime=%s elapsed_ms=%.1f",
-            len(inputs_by_index),
-            cache_hits,
-            len(misses),
-            type(self._runtime).__name__,
-            (time.monotonic() - start) * 1000,
-        )
-        return predictions
-
-    def cached_retrievability_inputs_from_warm_up(
-        self,
-        inputs_by_index: Sequence[tuple[int, RwkvReviewInput]],
-    ) -> (
-        tuple[
-            list[RwkvReviewPrediction | None],
-            list[tuple[int, RwkvReviewInput]],
-            int,
-        ]
-        | None
-    ):
-        predict_many = getattr(
-            self._runtime,
-            "predict_retrievability_many_from_warm_up",
-            None,
-        )
-        if not callable(predict_many):
-            return None
-
-        predictions: list[RwkvReviewPrediction | None] = [None] * len(inputs_by_index)
-        misses: list[tuple[int, RwkvReviewInput]] = []
-        cache_hits = 0
-        for position, (index, review_input) in enumerate(inputs_by_index):
-            cached, prediction = self._cached_prediction(review_input)
-            if cached:
-                cache_hits += 1
-                predictions[position] = prediction
-            else:
-                misses.append((index, review_input))
-
-        return predictions, misses, cache_hits
-
-    def predict_retrievability_inputs_from_warm_up_uncached(
-        self,
-        review_inputs: Sequence[RwkvReviewInput],
-    ) -> Sequence[RwkvReviewPrediction | None]:
-        if not review_inputs:
-            return []
-
-        predict_many = getattr(
-            self._runtime,
-            "predict_retrievability_many_from_warm_up",
-            None,
-        )
-        if not callable(predict_many):
-            raise ValueError("RWKV resident retrievability prediction is unavailable")
-        retrievabilities = predict_many(review_inputs)
-        return [
-            RwkvReviewPrediction(retrievability=float(retrievability))
-            for retrievability in retrievabilities
-        ]
-
-    def predict_review_requests_uncached(
-        self,
-        requests: Sequence[RwkvReviewPredictionRequest],
-    ) -> Sequence[RwkvReviewPrediction | None]:
-        if not requests:
-            return []
-        rwkv_trace.annotate_add("uncached_requests", len(requests))
-
-        start = time.monotonic()
-        predict_many = getattr(self._runtime, "predict_many", None)
-        if callable(predict_many):
-            logger.debug(
-                "RWKV stateful uncached request batch predict_many started: "
-                "requests=%s runtime=%s",
-                len(requests),
-                type(self._runtime).__name__,
-            )
-            predictions = predict_many(requests)
-            if len(predictions) != len(requests):
-                raise ValueError("RWKV batch prediction count mismatch")
-
-            logger.debug(
-                "RWKV stateful uncached request batch predicted: requests=%s "
-                "runtime=%s elapsed_ms=%.1f",
-                len(requests),
-                type(self._runtime).__name__,
-                (time.monotonic() - start) * 1000,
-            )
-            return predictions
-
-        predictions = [
-            self._runtime.review(
-                review_input=request.review_input,
-                card_state=request.card_state,
-                note_state=request.note_state,
-                deck_state=request.deck_state,
-                preset_state=request.preset_state,
-                global_state=request.global_state,
-            ).prediction
-            for request in requests
-        ]
-        logger.debug(
-            "RWKV stateful uncached request batch predicted via per-card fallback: "
-            "requests=%s runtime=%s elapsed_ms=%.1f",
-            len(requests),
-            type(self._runtime).__name__,
-            (time.monotonic() - start) * 1000,
-        )
-        return predictions
-
-    def predict_retrievability_requests_uncached(
-        self,
-        requests: Sequence[RwkvReviewPredictionRequest],
-    ) -> Sequence[RwkvReviewPrediction | None]:
-        if not requests:
-            return []
-        rwkv_trace.annotate_add("uncached_requests", len(requests))
-
-        start = time.monotonic()
-        resident_predictions = self._resident_retrievability_predictions_for_requests(
-            requests,
-            cache_predictions=False,
-        )
-        if resident_predictions is not None:
-            logger.debug(
-                "RWKV stateful uncached request batch predicted from resident state: "
-                "requests=%s runtime=%s elapsed_ms=%.1f",
-                len(requests),
-                type(self._runtime).__name__,
-                (time.monotonic() - start) * 1000,
-            )
-            return resident_predictions
-
-        predict_retrievability_many = getattr(
-            self._runtime,
-            "predict_retrievability_many",
-            None,
-        )
-        if not callable(predict_retrievability_many):
-            return self.predict_review_requests_uncached(requests)
-
-        retrievabilities = predict_retrievability_many(requests)
-        if len(retrievabilities) != len(requests):
-            raise ValueError("RWKV retrievability batch prediction count mismatch")
-
-        logger.debug(
-            "RWKV stateful uncached request batch predict_retrievability_many "
-            "predicted: requests=%s runtime=%s elapsed_ms=%.1f",
-            len(requests),
-            type(self._runtime).__name__,
-            (time.monotonic() - start) * 1000,
-        )
-        return [
-            RwkvReviewPrediction(retrievability=float(retrievability))
-            for retrievability in retrievabilities
-        ]
-
-    def _resident_retrievability_predictions_for_requests(
-        self,
-        requests: Sequence[RwkvReviewPredictionRequest],
-        *,
-        cache_predictions: bool,
-    ) -> Sequence[RwkvReviewPrediction | None] | None:
-        if not callable(
-            getattr(self._runtime, "predict_retrievability_many_from_warm_up", None)
-        ):
-            return None
-        if any(not request.review_input.is_query for request in requests):
-            return None
-
-        state_generation = self._state_generation
-        for request in requests:
-            if request.state_generation is not None:
-                if (
-                    request.state_generation != state_generation
-                    or request.resident_state_digest
-                    != _prediction_request_state_digest(request)
-                ):
-                    return None
-                continue
-            current_request = self._prediction_request(
-                request.review_input.identity,
-                request.review_input,
-            )
-            if request != current_request:
-                return None
-
-        predictions = self.predict_retrievability_inputs_from_warm_up_uncached(
-            [request.review_input for request in requests]
-        )
-        if self._state_generation != state_generation:
-            return None
-        if cache_predictions:
-            for request, prediction in zip(requests, predictions, strict=True):
-                self._cache_prediction(request.review_input, prediction)
-        return predictions
-
-    def predict_retrievability_after_review(
-        self,
-        *,
-        answer: RwkvReviewInput,
-        inputs_by_card_id: Sequence[tuple[int, RwkvReviewInput]],
-        snapshot: RwkvBackendCacheSnapshot,
-    ) -> list[tuple[int, float]] | None:
-        predict_future = getattr(
-            self._runtime,
-            "predict_retrievability_many_after_review",
-            None,
-        )
-        if not callable(predict_future):
-            return None
-        if not inputs_by_card_id:
-            return []
-
-        start = time.monotonic()
-        retrievabilities = predict_future(
-            answer=_rwkv_state_update_input(answer),
-            query_inputs=[review_input for _, review_input in inputs_by_card_id],
-            snapshot=snapshot,
-        )
-        if len(retrievabilities) != len(inputs_by_card_id):
-            raise ValueError("RWKV future retrievability prediction count mismatch")
-
-        scores: list[tuple[int, float]] = []
-        for (card_id, _), retrievability in zip(
-            inputs_by_card_id,
-            retrievabilities,
-            strict=True,
-        ):
-            value = float(retrievability)
-            if not math.isfinite(value) or not 0 <= value <= 1:
-                continue
-            scores.append((card_id, value))
-
-        logger.debug(
-            "RWKV stateful future retrievability predicted: inputs=%s scored=%s "
-            "runtime=%s elapsed_ms=%.1f",
-            len(inputs_by_card_id),
-            len(scores),
-            type(self._runtime).__name__,
-            (time.monotonic() - start) * 1000,
-        )
-        return scores
-
-    def predict_retrievability_after_reviews(
-        self,
-        *,
-        answers: Sequence[RwkvReviewInput],
-        inputs_by_card_id: Sequence[tuple[int, RwkvReviewInput]],
-        snapshot: RwkvBackendCacheSnapshot,
-    ) -> list[list[tuple[int, float]]] | None:
-        predict_future = getattr(
-            self._runtime,
-            "predict_retrievability_many_after_reviews",
-            None,
-        )
-        if not callable(predict_future):
-            return None
-        if not answers:
-            return []
-        if not inputs_by_card_id:
-            return [[] for _ in answers]
-
-        start = time.monotonic()
-        retrievability_batches = predict_future(
-            answers=[_rwkv_state_update_input(answer) for answer in answers],
-            query_inputs=[review_input for _, review_input in inputs_by_card_id],
-            snapshot=snapshot,
-        )
-        score_batches = self._future_retrievability_score_batches(
-            retrievability_batches,
-            answer_count=len(answers),
-            inputs_by_card_id=inputs_by_card_id,
-        )
-
-        logger.debug(
-            "RWKV stateful future retrievability multi-answer predicted: "
-            "answers=%s inputs=%s scored=%s runtime=%s elapsed_ms=%.1f",
-            len(answers),
-            len(inputs_by_card_id),
-            sum(len(scores) for scores in score_batches),
-            type(self._runtime).__name__,
-            (time.monotonic() - start) * 1000,
-        )
-        return score_batches
-
-    def predict_retrievability_after_reviews_from_warm_up(
-        self,
-        *,
-        answers: Sequence[RwkvReviewInput],
-        inputs_by_card_id: Sequence[tuple[int, RwkvReviewInput]],
-    ) -> list[list[tuple[int, float]]] | None:
-        predict_future = getattr(
-            self._runtime,
-            "predict_retrievability_many_after_reviews_from_warm_up",
-            None,
-        )
-        if not callable(predict_future):
-            return None
-        if not answers:
-            return []
-        if not inputs_by_card_id:
-            return [[] for _ in answers]
-
-        start = time.monotonic()
-        retrievability_batches = predict_future(
-            answers=[_rwkv_state_update_input(answer) for answer in answers],
-            query_inputs=[review_input for _, review_input in inputs_by_card_id],
-        )
-        score_batches = self._future_retrievability_score_batches(
-            retrievability_batches,
-            answer_count=len(answers),
-            inputs_by_card_id=inputs_by_card_id,
-        )
-        logger.debug(
-            "RWKV stateful resident future retrievability multi-answer predicted: "
-            "answers=%s inputs=%s scored=%s runtime=%s elapsed_ms=%.1f",
-            len(answers),
-            len(inputs_by_card_id),
-            sum(len(scores) for scores in score_batches),
-            type(self._runtime).__name__,
-            (time.monotonic() - start) * 1000,
-        )
-        return score_batches
-
-    @staticmethod
-    def _future_retrievability_score_batches(
-        retrievability_batches: Sequence[Sequence[float]],
-        *,
-        answer_count: int,
-        inputs_by_card_id: Sequence[tuple[int, RwkvReviewInput]],
-    ) -> list[list[tuple[int, float]]]:
-        if len(retrievability_batches) != answer_count:
-            raise ValueError("RWKV future retrievability answer count mismatch")
-        if any(
-            len(retrievabilities) != len(inputs_by_card_id)
-            for retrievabilities in retrievability_batches
-        ):
-            raise ValueError("RWKV future retrievability prediction count mismatch")
-
-        score_batches: list[list[tuple[int, float]]] = []
-        for retrievabilities in retrievability_batches:
-            scores: list[tuple[int, float]] = []
-            for (card_id, _), retrievability in zip(
-                inputs_by_card_id,
-                retrievabilities,
-                strict=True,
-            ):
-                value = float(retrievability)
-                if math.isfinite(value) and 0 <= value <= 1:
-                    scores.append((card_id, value))
-            score_batches.append(scores)
-        return score_batches
-
-    def supports_resident_workload_simulation(self) -> bool:
-        supports = getattr(self._runtime, "supports_resident_workload_simulation", None)
-        return (
-            self._runtime_owns_warm_up_state()
-            and callable(supports)
-            and bool(supports())
-        )
-
-    def simulate_workload(
-        self,
-        *,
-        inputs: Sequence[tuple[int, RwkvReviewInput, int]],
-        snapshot: RwkvBackendCacheSnapshot | None,
-        min_dr: int,
-        max_dr: int,
-        target_dr_step: int,
-        days_to_simulate: int,
-        scheduling: _RwkvWorkloadScheduling,
-        state_update_interval: int,
-        review_model: _RwkvSimulatorReviewModel,
-        progress: RwkvWorkloadProgressCallback | None = None,
-    ) -> object | None:
-        """Simulate from `snapshot`, or from the resident state when it is None."""
-        simulate_workload = getattr(self._runtime, "simulate_workload", None)
-        if not callable(simulate_workload):
-            return None
-        return simulate_workload(
-            inputs=inputs,
-            snapshot=snapshot,
-            min_dr=min_dr,
-            max_dr=max_dr,
-            target_dr_step=target_dr_step,
-            days_to_simulate=days_to_simulate,
-            scheduling=scheduling,
-            state_update_interval=state_update_interval,
-            review_model=review_model,
-            progress=progress,
-        )
-
-    def forecast_workload(self, **kwargs: Any) -> object:
-        """Forecast daily workload bands from the resident warmed state."""
-        forecast = getattr(self._runtime, "forecast_workload", None)
-        if not self._runtime_owns_warm_up_state() or not callable(forecast):
-            raise ValueError("RWKV backend does not support workload forecasts")
-        return forecast(**kwargs)
-
-    def forecast_instant_workload(self, **kwargs: Any) -> object:
-        """Forecast with the Instant model and recorded review timing."""
-        forecast = getattr(self._runtime, "forecast_instant_workload", None)
-        if not self._runtime_owns_warm_up_state() or not callable(forecast):
-            raise ValueError("RWKV backend does not support Instant forecasts")
-        return forecast(**kwargs)
-
-    def forecast_history_predictions(self, **kwargs: Any) -> list[tuple[int, float]]:
-        """Replay calibration history without changing the resident state."""
-        replay = getattr(self._runtime, "forecast_history_predictions", None)
-        if not self._runtime_owns_warm_up_state() or not callable(replay):
-            raise ValueError("RWKV backend does not support forecast calibration")
-        return cast(list[tuple[int, float]], replay(**kwargs))
-
-    def compare_workloads(
-        self,
-        *,
-        inputs: Sequence[tuple[int, RwkvReviewInput, int]],
-        background: Sequence[tuple[RwkvReviewInput, int, int, int, int]],
-        request: scheduler_pb2.SimulateFsrsReviewRequest,
-        input_scale: float,
-        review_model: _RwkvSimulatorReviewModel,
-        progress: RwkvWorkloadProgressCallback | None = None,
-    ) -> object:
-        compare = getattr(self._runtime, "compare_workloads", None)
-        if not self._runtime_owns_warm_up_state() or not callable(compare):
-            raise ValueError("RWKV backend does not support shared-learner comparisons")
-        return compare(
-            inputs=inputs,
-            background=background,
-            request=request,
-            input_scale=input_scale,
-            review_model=review_model,
-            progress=progress,
-        )
-
     def review_answered(
         self,
         *,
@@ -2768,12 +1514,6 @@ class RwkvStatefulReviewerBackend:
         )
         return float(retrievability) if _valid_probability(retrievability) else None
 
-    def review_input_answered(self, review_input: RwkvReviewInput) -> None:
-        if review_input.ease is None:
-            return
-
-        self._apply_answered_review_input(review_input)
-
     def review_inputs_answered(
         self,
         reviewer: object,
@@ -2790,152 +1530,6 @@ class RwkvStatefulReviewerBackend:
                 RwkvReviewRollbackBatch(counter=0, frames=frames),
             )
 
-    def _apply_answered_review_input(
-        self,
-        review_input: RwkvReviewInput,
-    ) -> RwkvReviewRollbackFrame:
-        if review_input.ease is None:
-            raise ValueError("answered RWKV input is missing an ease")
-
-        review_input = _rwkv_state_update_input(review_input)
-        identity = review_input.identity
-        snapshot_start = time.perf_counter()
-        before = self._snapshot(identity, review_input)
-        snapshot_ms = rwkv_trace.ms_since(snapshot_start)
-        before_curve_prediction = self._curve_prediction_for_card(identity.card_id)
-        review_start = time.perf_counter()
-        transition = self._runtime.review(
-            review_input=review_input,
-            card_state=before.card_state,
-            note_state=before.note_state,
-            deck_state=before.deck_state,
-            preset_state=before.preset_state,
-            global_state=before.global_state,
-        )
-        review_ms = rwkv_trace.ms_since(review_start)
-        self._store_transition(identity, transition)
-        snapshot_start = time.perf_counter()
-        after = self._snapshot(identity, review_input)
-        rwkv_trace.annotate(
-            review_ms=review_ms,
-            snapshot_ms=round(snapshot_ms + rwkv_trace.ms_since(snapshot_start), 2),
-        )
-        return RwkvReviewRollbackFrame(
-            counter=0,
-            identity=identity,
-            before=before,
-            after=after,
-            before_curve_prediction=before_curve_prediction,
-        )
-
-    def answer_undone(
-        self,
-        counter: int,
-        next_counter: int | None,
-    ) -> int | list[int] | None:
-        return self._traced_rewind(
-            "state_rewind", self._answer_undone, counter, next_counter
-        )
-
-    def answer_redone(
-        self,
-        counter: int,
-        next_counter: int | None,
-    ) -> int | list[int] | None:
-        return self._traced_rewind(
-            "state_replay", self._answer_redone, counter, next_counter
-        )
-
-    def _traced_rewind(
-        self,
-        name: str,
-        handler: Callable[[int, int | None], int | list[int] | None],
-        counter: int,
-        next_counter: int | None,
-    ) -> int | list[int] | None:
-        with rwkv_trace.span(
-            name, counter=counter, gen_before=self._state_generation
-        ) as trace:
-            result = handler(counter, next_counter)
-            trace["frame_found"] = result is not None
-            trace["gen_after"] = self._state_generation
-            trace["card_ids"] = (
-                []
-                if result is None
-                else (result[:20] if isinstance(result, list) else [result])
-            )
-            return result
-
-    def _answer_undone(
-        self,
-        counter: int,
-        next_counter: int | None,
-    ) -> int | list[int] | None:
-        index = _rollback_frame_index(self._undo_frames, counter)
-        if index is None:
-            return None
-
-        entry = self._undo_frames.pop(index)
-        frames = _rollback_entry_frames(entry)
-        for frame in reversed(frames):
-            self._restore_snapshot(frame.identity, frame.before)
-        for frame in frames:
-            self._restore_curve_prediction(frame.before_curve_prediction)
-        _append_bounded(
-            self._redo_frames,
-            replace(
-                entry, counter=next_counter if next_counter is not None else counter
-            ),
-        )
-        card_ids = [frame.identity.card_id for frame in frames]
-        return card_ids if isinstance(entry, RwkvReviewRollbackBatch) else card_ids[0]
-
-    def _answer_redone(
-        self,
-        counter: int,
-        next_counter: int | None,
-    ) -> int | list[int] | None:
-        index = _rollback_frame_index(self._redo_frames, counter)
-        if index is None:
-            return None
-
-        entry = self._redo_frames.pop(index)
-        frames = _rollback_entry_frames(entry)
-        for frame in frames:
-            self._restore_snapshot(frame.identity, frame.after)
-        _append_bounded(
-            self._undo_frames,
-            replace(
-                entry, counter=next_counter if next_counter is not None else counter
-            ),
-        )
-        card_ids = [frame.identity.card_id for frame in frames]
-        return card_ids if isinstance(entry, RwkvReviewRollbackBatch) else card_ids[0]
-
-    def _store_transition(
-        self,
-        identity: RwkvReviewIdentity,
-        transition: RwkvReviewTransition,
-    ) -> None:
-        if self._runtime_owns_warm_up_state():
-            self._resident_state_populated = True
-        else:
-            self._card_states[identity.card_id] = transition.card_state
-            _set_entity_state(
-                self._note_states, identity.note_id, transition.note_state
-            )
-            _set_entity_state(
-                self._deck_states, identity.deck_id, transition.deck_state
-            )
-            _set_entity_state(
-                self._preset_states,
-                identity.preset_id,
-                transition.preset_state,
-            )
-            self._global_state = transition.global_state
-        self._advance_state_generation()
-        self._clear_prediction_cache("review state advanced")
-
     def _save_rollback_frame(
         self,
         reviewer: object,
@@ -2947,48 +1541,6 @@ class RwkvStatefulReviewerBackend:
             return
 
         _append_bounded(self._undo_frames, replace(frame, counter=counter))
-
-    def _snapshot(
-        self,
-        identity: RwkvReviewIdentity,
-        review_input: RwkvReviewInput,
-    ) -> RwkvReviewerStateSnapshot:
-        return replace(
-            self._review_state_snapshot(identity, review_input),
-            runtime_state=_runtime_state(self._runtime, review_input),
-        )
-
-    def _restore_snapshot(
-        self,
-        identity: RwkvReviewIdentity,
-        snapshot: RwkvReviewerStateSnapshot,
-    ) -> None:
-        if self._runtime_owns_warm_up_state():
-            self._resident_state_populated = True
-        else:
-            self._card_states[identity.card_id] = snapshot.card_state
-            _set_entity_state(self._note_states, identity.note_id, snapshot.note_state)
-            _set_entity_state(self._deck_states, identity.deck_id, snapshot.deck_state)
-            _set_entity_state(
-                self._preset_states,
-                identity.preset_id,
-                snapshot.preset_state,
-            )
-            self._global_state = snapshot.global_state
-        _restore_runtime_state(self._runtime, snapshot.runtime_state)
-        _restore_runtime_warm_up_state(self._runtime, identity, snapshot)
-        self._advance_state_generation()
-        self._clear_prediction_cache("review state restored")
-
-    def state_generation(self) -> int:
-        return self._state_generation
-
-    def _advance_state_generation(self) -> None:
-        self._state_generation += 1
-
-    def has_answer_time_head(self) -> bool:
-        has_head = getattr(self._runtime, "has_answer_time_head", None)
-        return bool(has_head()) if callable(has_head) else False
 
     def predict_answer_time(
         self,
@@ -3014,170 +1566,6 @@ class RwkvStatefulReviewerBackend:
             [history_features],
         )
         return predictions[0] if predictions else None
-
-    def fit_answer_time_recalibration(
-        self,
-        reviews: Sequence[RwkvReviewInput],
-        today: int,
-    ) -> tuple[float, ...] | None:
-        """Fit the rolling recalibration of the timed answer-time
-        probabilities (SM175) on a private replay of `reviews` (the whole
-        canonical history) for today's 7-day block; later answer-time
-        predictions use it. Never changes the reviewer's state."""
-        fit = getattr(self._runtime, "fit_answer_time_recalibration", None)
-        if not callable(fit) or not self.has_answer_time_head():
-            return None
-        encoded = fit(reviews, today)
-        return None if encoded is None else tuple(float(value) for value in encoded)
-
-    def _prediction_request(
-        self,
-        identity: RwkvReviewIdentity,
-        review_input: RwkvReviewInput,
-    ) -> RwkvReviewPredictionRequest:
-        state = self._review_state_snapshot(identity, review_input)
-        resident_state = self._runtime_owns_warm_up_state()
-        request = RwkvReviewPredictionRequest(
-            review_input=review_input,
-            card_state=state.card_state,
-            note_state=state.note_state,
-            deck_state=state.deck_state,
-            preset_state=state.preset_state,
-            global_state=state.global_state,
-            state_generation=self._state_generation if resident_state else None,
-        )
-        if not resident_state:
-            return request
-        return replace(
-            request,
-            resident_state_digest=_prediction_request_state_digest(request),
-        )
-
-    def _review_state_snapshot(
-        self,
-        identity: RwkvReviewIdentity,
-        review_input: RwkvReviewInput,
-    ) -> RwkvReviewerStateSnapshot:
-        if self._runtime_owns_warm_up_state():
-            runtime_state = getattr(self._runtime, "warm_up_state", None)
-            if not callable(runtime_state):
-                raise TypeError("RWKV resident runtime state is unavailable")
-            return cast(RwkvReviewerStateSnapshot, runtime_state(review_input))
-
-        return RwkvReviewerStateSnapshot(
-            card_state=self._card_states.get(identity.card_id),
-            note_state=_entity_state(self._note_states, identity.note_id),
-            deck_state=_entity_state(self._deck_states, identity.deck_id),
-            preset_state=_entity_state(self._preset_states, identity.preset_id),
-            global_state=self._global_state,
-        )
-
-    def _runtime_owns_warm_up_state(self) -> bool:
-        return getattr(self._runtime, "resident_warm_up_state", False) is True
-
-    def _clear_python_state_cache(self) -> None:
-        self._card_states.clear()
-        self._note_states.clear()
-        self._deck_states.clear()
-        self._preset_states.clear()
-        self._global_state = None
-
-    def _cached_prediction(
-        self,
-        review_input: RwkvReviewInput,
-    ) -> tuple[bool, RwkvReviewPrediction | None]:
-        try:
-            prediction = self._prediction_cache[review_input]
-        except KeyError:
-            self._cache_misses += 1
-            return False, None
-
-        self._cache_hits += 1
-
-        self._prediction_cache.move_to_end(review_input)
-        return True, prediction
-
-    def _cached_curve_prediction(
-        self,
-        review_input: RwkvReviewInput,
-    ) -> tuple[bool, RwkvReviewPrediction | None]:
-        try:
-            prediction = self._curve_prediction_cache[review_input]
-        except KeyError:
-            self._cache_misses += 1
-            return False, None
-
-        self._cache_hits += 1
-
-        self._curve_prediction_cache.move_to_end(review_input)
-        return True, prediction
-
-    def _cache_prediction(
-        self,
-        review_input: RwkvReviewInput,
-        prediction: RwkvReviewPrediction | None,
-    ) -> None:
-        self._prediction_cache[review_input] = prediction
-        self._prediction_cache.move_to_end(review_input)
-        while len(self._prediction_cache) > _RWKV_REVIEW_PREDICTION_CACHE_LIMIT:
-            self._prediction_cache.popitem(last=False)
-
-    def _cache_curve_prediction(
-        self,
-        review_input: RwkvReviewInput,
-        prediction: RwkvReviewPrediction | None,
-    ) -> None:
-        self._curve_prediction_cache[review_input] = prediction
-        self._curve_prediction_cache.move_to_end(review_input)
-        while len(self._curve_prediction_cache) > _RWKV_REVIEW_PREDICTION_CACHE_LIMIT:
-            self._curve_prediction_cache.popitem(last=False)
-
-    def _curve_prediction_for_card(
-        self,
-        card_id: int,
-    ) -> tuple[RwkvReviewInput, RwkvReviewPrediction | None] | None:
-        for review_input, prediction in reversed(self._curve_prediction_cache.items()):
-            if review_input.identity.card_id == card_id:
-                return review_input, prediction
-        return None
-
-    def _restore_curve_prediction(
-        self,
-        entry: tuple[RwkvReviewInput, RwkvReviewPrediction | None] | None,
-    ) -> None:
-        if entry is None:
-            return
-        review_input, prediction = entry
-        self._cache_prediction(review_input, prediction)
-        self._cache_curve_prediction(review_input, prediction)
-        self._restored_curve_predictions[review_input.identity.card_id] = prediction
-
-    def _clear_prediction_cache(self, reason: str) -> None:
-        cached_entries = (
-            len(self._prediction_cache)
-            + len(self._curve_prediction_cache)
-            + len(self._restored_curve_predictions)
-        )
-        if cached_entries:
-            logger.debug(
-                "RWKV stateful prediction cache cleared: reason=%s entries=%s "
-                "runtime=%s",
-                reason,
-                cached_entries,
-                type(self._runtime).__name__,
-            )
-        rwkv_trace.event(
-            "prediction_cache_cleared",
-            reason=reason,
-            entries=cached_entries,
-            hits=self._cache_hits,
-            misses=self._cache_misses,
-        )
-        self._cache_hits = 0
-        self._cache_misses = 0
-        self._prediction_cache.clear()
-        self._curve_prediction_cache.clear()
-        self._restored_curve_predictions.clear()
 
 
 def record_collection_undo(changes: object) -> list[int]:
@@ -3647,124 +2035,6 @@ def _valid_card_id(value: object) -> int | None:
         if isinstance(value, int) and not isinstance(value, bool) and value > 0
         else None
     )
-
-
-def _rollback_frame_index(
-    frames: Sequence[RwkvReviewRollbackEntry],
-    counter: int,
-) -> int | None:
-    for index in range(len(frames) - 1, -1, -1):
-        if frames[index].counter == counter:
-            return index
-    return None
-
-
-def _rollback_entry_frames(
-    entry: RwkvReviewRollbackEntry,
-) -> tuple[RwkvReviewRollbackFrame, ...]:
-    return entry.frames if isinstance(entry, RwkvReviewRollbackBatch) else (entry,)
-
-
-def _append_bounded(
-    frames: list[RwkvReviewRollbackEntry],
-    frame: RwkvReviewRollbackEntry,
-) -> None:
-    frames.append(frame)
-    del frames[:-_RWKV_REVIEW_UNDO_LIMIT]
-
-
-def _runtime_state(
-    runtime: RwkvReviewRuntime,
-    review_input: RwkvReviewInput,
-) -> object | None:
-    snapshot = getattr(runtime, "snapshot", None)
-    if not callable(snapshot):
-        return None
-    return snapshot(review_input)
-
-
-def _restore_runtime_state(runtime: RwkvReviewRuntime, state: object | None) -> None:
-    restore = getattr(runtime, "restore", None)
-    if callable(restore):
-        restore(state)
-
-
-def _restore_runtime_warm_up_snapshot(
-    runtime: RwkvReviewRuntime,
-    snapshot: RwkvBackendCacheSnapshot,
-) -> None:
-    restore = getattr(runtime, "restore_warm_up_snapshot", None)
-    if callable(restore):
-        restore(snapshot)
-
-
-def _restore_runtime_warm_up_state(
-    runtime: RwkvReviewRuntime,
-    identity: RwkvReviewIdentity,
-    snapshot: RwkvReviewerStateSnapshot,
-) -> None:
-    restore = getattr(runtime, "restore_warm_up_state", None)
-    if callable(restore):
-        restore(identity, snapshot)
-
-
-def _cacheable_state_map(states: dict[int, object | None]) -> dict[int, bytes]:
-    return {
-        key: state_bytes
-        for key, state in states.items()
-        if (state_bytes := _cacheable_state_bytes(state)) is not None
-    }
-
-
-def _cacheable_state_bytes(state: object | None) -> bytes | None:
-    if state is None:
-        return None
-    if isinstance(state, bytes):
-        return state
-    raise TypeError(f"RWKV state cache only supports bytes, got {type(state).__name__}")
-
-
-def _prediction_request_state_digest(
-    request: RwkvReviewPredictionRequest,
-) -> bytes | None:
-    digest = hashlib.blake2b(digest_size=16)
-    for state in (
-        request.card_state,
-        request.note_state,
-        request.deck_state,
-        request.preset_state,
-        request.global_state,
-    ):
-        if state is None:
-            digest.update(b"\0")
-        elif isinstance(state, bytes):
-            digest.update(b"\1")
-            digest.update(len(state).to_bytes(8, "little"))
-            digest.update(state)
-        else:
-            return None
-    return digest.digest()
-
-
-def _rwkv_warmup_progress_interval(total: int) -> int:
-    if total <= 0:
-        return 1
-    return max(1, min(1000, total // 100 or 1))
-
-
-def _report_rwkv_warmup_progress(
-    progress: RwkvWarmUpProgressCallback | None,
-    *,
-    processed: int,
-    total: int,
-) -> None:
-    if progress is not None:
-        progress(
-            RwkvWarmUpProgress(
-                processed_reviews=processed,
-                total_reviews=total,
-            )
-        )
 
 
 class _RwkvReviewRetrievabilityCacheWriter:
@@ -5687,6 +3957,15 @@ def _latest_answer_excluded_from_rwkv_replay(reviewer: object, card_id: int) -> 
             "failed to check latest RWKV answer for card %s", card_id, exc_info=True
         )
         return False
+
+
+def invalidate_reviewer_answer_state(reviewer: object) -> None:
+    """Discard derived data after an interrupted post-commit answer update."""
+
+    _invalidate_reviewer_backend_state(reviewer, reason="answer update failed")
+    # Reject in-flight scores based on the old state and require a rebuild
+    # before the next selection, even with precomputation enabled.
+    _invalidate_rwkv_review_input_caches(getattr(reviewer, "mw"))
 
 
 def record_reviewer_answer(
@@ -9455,7 +7734,7 @@ def _refresh_rwkv_answer_time_recalibration(reviewer: object, backend: object) -
     answer-time probabilities (SM175) when the backend has none for today's
     7-day block. It replays the canonical history on a private copy of the
     model; until it is set, Card Info shows the raw values."""
-    from aqt.rwkv_history import history_fingerprint_request, review_input_from_row
+    from aqt.rwkv_history import history_fingerprint_request
 
     fit = getattr(backend, "fit_answer_time_recalibration", None)
     collection = _collection(reviewer)
@@ -10373,68 +8652,6 @@ def _desired_retention_for_card(reviewer: object, card: object) -> float | None:
             return cast(float, value)
 
     return None
-
-
-def interval_from_recall_curve(
-    points: Sequence[RwkvRecallPoint],
-    target_retention: float,
-    *,
-    max_interval_days: int,
-    nonmonotonic_tolerance: float = 1e-4,
-) -> int | None:
-    """Return the first whole-day interval where recall reaches the target."""
-
-    interval = unrounded_interval_from_recall_curve(
-        points,
-        target_retention,
-        max_interval_days=max_interval_days,
-        nonmonotonic_tolerance=nonmonotonic_tolerance,
-    )
-    if interval is None:
-        return None
-    return _clamped_interval(interval, max_interval_days)
-
-
-def unrounded_interval_from_recall_curve(
-    points: Sequence[RwkvRecallPoint],
-    target_retention: float,
-    *,
-    max_interval_days: int,
-    nonmonotonic_tolerance: float = 1e-4,
-) -> float | None:
-    """Return the unrounded day where projected recall reaches the target."""
-
-    if not _valid_probability(target_retention):
-        raise ValueError("target_retention must be between 0 and 1")
-    if max_interval_days < 1:
-        raise ValueError("max_interval_days must be at least 1")
-    if not math.isfinite(nonmonotonic_tolerance) or nonmonotonic_tolerance < 0:
-        raise ValueError("nonmonotonic_tolerance must be finite and non-negative")
-
-    ordered_points = sorted(points, key=lambda point: point.elapsed_days)
-    _validate_recall_points(ordered_points)
-    if not ordered_points:
-        return None
-    if not _recall_curve_is_monotonic(
-        ordered_points,
-        tolerance=nonmonotonic_tolerance,
-    ):
-        return None
-
-    previous = ordered_points[0]
-    if previous.retrievability <= target_retention:
-        return min(previous.elapsed_days, float(max_interval_days))
-
-    for point in ordered_points[1:]:
-        if point.retrievability <= target_retention:
-            return min(
-                _interpolated_elapsed_days(previous, point, target_retention),
-                float(max_interval_days),
-            )
-
-        previous = point
-
-    return float(max_interval_days)
 
 
 def rwkv_curve_scheduling_states(
@@ -12434,15 +10651,6 @@ def _warm_up_rwkv_reviews(
         warm_up_callable(reviews, **kwargs)
 
 
-def _callable_parameters(
-    callable_object: Callable[..., Any],
-) -> dict[str, inspect.Parameter]:
-    try:
-        return dict(inspect.signature(callable_object).parameters)
-    except (TypeError, ValueError):
-        return {}
-
-
 def _supports_rwkv_warm_up_prediction_recorder(
     parameters: dict[str, inspect.Parameter],
 ) -> bool:
@@ -12450,16 +10658,6 @@ def _supports_rwkv_warm_up_prediction_recorder(
         parameters,
         "review_ids",
     ) and _callable_accepts_keyword(parameters, "prediction_recorder")
-
-
-def _callable_accepts_keyword(
-    parameters: dict[str, inspect.Parameter],
-    keyword: str,
-) -> bool:
-    return keyword in parameters or any(
-        parameter.kind is inspect.Parameter.VAR_KEYWORD
-        for parameter in parameters.values()
-    )
 
 
 def _report_rwkv_review_replay_progress(
@@ -13172,7 +11370,13 @@ def prepare_rwkv_calibration_data_with_progress(mw: object) -> None:
         prepare_rwkv_calibration_data(mw)
         return
 
+    from aqt.operations import CollectionSession
+
+    operation = CollectionSession(cast(Any, mw))
+
     def start_preparation() -> None:
+        if not operation.is_current():
+            return
         parent = cast(QWidget | None, mw)
         start = time.monotonic()
 
@@ -13182,6 +11386,8 @@ def prepare_rwkv_calibration_data_with_progress(mw: object) -> None:
             maximum: int | None,
         ) -> None:
             def update() -> None:
+                if not operation.is_current():
+                    return
                 progress_manager = getattr(mw, "progress", None)
                 update_progress = getattr(progress_manager, "update", None)
                 if callable(update_progress):
@@ -13213,7 +11419,7 @@ def prepare_rwkv_calibration_data_with_progress(mw: object) -> None:
                     parent=parent,
                 )
 
-        with_progress(
+        operation.with_progress(
             prepare,
             done,
             parent=parent,
@@ -13449,54 +11655,17 @@ def _active_fsrs_validation_fold_indices(
 ) -> dict[int, int] | None:
     """Return the FSRS validation rows currently visible to calibration graphs."""
 
-    col = _collection(reviewer)
-    db = getattr(col, "db", None)
-    all_rows = getattr(db, "all", None)
-    if not callable(all_rows):
+    backend = getattr(_collection(reviewer), "_backend", None)
+    if backend is None:
         return None
-
     try:
-        rows = all_rows(
-            f"""
-with latest as (
-  select revlog_id, max(updated_at) as updated_at
-  from {_FSRS_REVIEW_RETRIEVABILITY_CACHE_TABLE}
-  where revlog_id <= ?
-    and sample_role in ('final_fit', 'validation_fold', 'post_optimization')
-  group by revlog_id
-)
-select cache.revlog_id, cache.fold_index
-from {_FSRS_REVIEW_RETRIEVABILITY_CACHE_TABLE} cache
-join latest
-  on latest.revlog_id = cache.revlog_id
- and latest.updated_at = cache.updated_at
-where cache.sample_role = 'validation_fold'
-order by cache.revlog_id
-""",
-            last_review_id,
-        )
+        return dict(backend.active_fsrs_validation_folds(last_review_id))
     except Exception:
         logger.debug(
             "FSRS validation folds unavailable for RWKV calibration alignment",
             exc_info=True,
         )
         return None
-
-    validation_folds: dict[int, int] = {}
-    for row in rows:
-        if len(row) < 2:
-            continue
-        review_id, fold_index = row[:2]
-        if (
-            isinstance(review_id, int)
-            and not isinstance(review_id, bool)
-            and review_id > 0
-            and isinstance(fold_index, int)
-            and not isinstance(fold_index, bool)
-            and fold_index >= 0
-        ):
-            validation_folds[review_id] = fold_index
-    return validation_folds
 
 
 def _rwkv_calibration_test_folds_match_fsrs(
@@ -13511,59 +11680,17 @@ def _rwkv_calibration_test_folds_match_fsrs(
     if not fsrs_validation_folds:
         return True
 
-    col = _collection(reviewer)
-    db = getattr(col, "db", None)
-    all_rows = getattr(db, "all", None)
-    if not callable(all_rows):
+    backend = getattr(_collection(reviewer), "_backend", None)
+    if backend is None:
         return False
     try:
-        rows = all_rows(
-            f"""
-with latest as (
-  select revlog_id, max(updated_at) as updated_at
-  from {_RWKV_REVIEW_RETRIEVABILITY_CACHE_TABLE}
-  where revlog_id <= ?
-    and (
-      sample_role in ('test_fold', 'post_optimization')
-      or (
-        sample_role = 'final_fit'
-        and source in ('rwkv_calibration_train', 'rwkv_calibration_recompute')
-      )
-    )
-  group by revlog_id
-)
-select cache.revlog_id, cache.fold_index
-from {_RWKV_REVIEW_RETRIEVABILITY_CACHE_TABLE} cache
-join latest
-  on latest.revlog_id = cache.revlog_id
- and latest.updated_at = cache.updated_at
-where cache.sample_role = 'test_fold'
-order by cache.revlog_id
-""",
-            last_review_id,
-        )
+        active_test_folds = backend.active_rwkv_test_folds(last_review_id)
     except Exception:
         logger.debug(
             "failed to verify RWKV calibration alignment with FSRS folds",
             exc_info=True,
         )
         return False
-
-    active_test_folds: dict[int, int] = {}
-    for row in rows:
-        if len(row) < 2:
-            return False
-        review_id, fold_index = row[:2]
-        if not (
-            isinstance(review_id, int)
-            and not isinstance(review_id, bool)
-            and review_id > 0
-            and isinstance(fold_index, int)
-            and not isinstance(fold_index, bool)
-            and fold_index >= 0
-        ):
-            return False
-        active_test_folds[review_id] = fold_index
 
     return bool(active_test_folds) and all(
         fsrs_validation_folds.get(review_id) == fold_index
@@ -14864,7 +12991,13 @@ def build_rwkv_state_cache_with_progress(
         )
         return
 
+    from aqt.operations import CollectionSession
+
+    operation = CollectionSession(cast(Any, mw))
+
     def start_build() -> None:
+        if not operation.is_current():
+            return
         parent = cast(QWidget | None, mw)
         start = time.monotonic()
 
@@ -14874,6 +13007,8 @@ def build_rwkv_state_cache_with_progress(
             maximum: int | None,
         ) -> None:
             def update() -> None:
+                if not operation.is_current():
+                    return
                 if signal := getattr(mw, "rwkv_state_progress", None):
                     signal.emit(label, value or 0, maximum or 0)
                 progress_manager = getattr(mw, "progress", None)
@@ -14887,6 +13022,8 @@ def build_rwkv_state_cache_with_progress(
             label: str, value: int | None, maximum: int | None
         ) -> None:
             def update() -> None:
+                if not operation.is_current():
+                    return
                 if signal := getattr(mw, "rwkv_state_progress", None):
                     signal.emit(label, value or 0, maximum or 0)
 
@@ -14930,7 +13067,7 @@ def build_rwkv_state_cache_with_progress(
             ):
                 _run_background_rwkv_recovery(mw, run, done, background_progress)
                 return
-            with_progress(
+            operation.with_progress(
                 build_with_progress,
                 done,
                 parent=parent,
@@ -16484,60 +14621,6 @@ def simulate_rwkv_workload(
     return response
 
 
-RWKV_FORECAST_SCHEDULER_RWKV = 0
-RWKV_FORECAST_SCHEDULER_FSRS = 1
-RWKV_FORECAST_SCHEDULER_SM2 = 2
-_RWKV_FORECAST_SCHEDULER_NAMES = {
-    RWKV_FORECAST_SCHEDULER_RWKV: "rwkv",
-    RWKV_FORECAST_SCHEDULER_FSRS: "fsrs",
-    RWKV_FORECAST_SCHEDULER_SM2: "sm2",
-}
-_RWKV_FORECAST_BAND_KEYS = ("mean", "p1", "p5", "p50", "p95", "p99")
-_RWKV_FORECAST_METRICS = ("due", "done", "new", "lapses", "seconds")
-# Instant path counts that run stratified answer outcomes: z = (i - c) / c
-# for path i and c = (paths - 1) / 2, so the outer paths stay at -1 and +1.
-_RWKV_FORECAST_STRATIFIED_PATHS = frozenset((3, 5, 7))
-# Sampled historical days: minimum answers (with a fallback of two when fewer
-# than the minimum number of days qualify) and shrinkage strengths.
-_RWKV_FORECAST_POOL_MIN_ANSWERS = 10
-_RWKV_FORECAST_POOL_MIN_DAYS = 7
-# Session timing and answer durations drift with the user's habits, so the
-# sampled days and the review-time regression use the most recent days only,
-# unless too few qualifying days fall in that window.
-_RWKV_FORECAST_TIMING_DAYS = 90
-_RWKV_FORECAST_SHARE_PRIOR = 20
-_RWKV_FORECAST_DURATION_PRIOR = 30
-
-
-class _RwkvForecastReplaySource(NamedTuple):
-    """Canonical history rows to replay, and what identifies them in the cache.
-
-    Converting the rows to review inputs is deferred until the calibration cache
-    misses, because it is the second most expensive step after the replay.
-    """
-
-    # None when the history cannot be identified confidently: never cached.
-    history_key: tuple[object, ...] | None
-    profile: tuple[object, ...]
-    state_key: tuple[int, int]
-    state_generation: int
-    # Predictions for answers from this scheduler day on can be targets.
-    window_start: int
-    rows: Sequence[Any]
-
-
-class _RwkvInstantForecastHistory(NamedTuple):
-    patterns: list[tuple[int, list[tuple[int, int]]]]
-    review_model: _RwkvSimulatorReviewModel
-    success_shares_by_day: dict[int, tuple[float, float, float]]
-    recent_card_ids: list[int]
-    latest_answers_today: dict[int, tuple[int, int]]
-    calibration_targets: dict[int, tuple[int, int]]
-    calibration_replay: _RwkvForecastReplaySource | None
-    # First scheduler day of the sampled timing days (the review-time window).
-    timing_window_start: int | None = None
-
-
 def _rwkv_forecast_review_history(
     reviewer: object,
     *,
@@ -16547,7 +14630,6 @@ def _rwkv_forecast_review_history(
 ) -> _RwkvInstantForecastHistory:
     """Use Anki's canonical history API to capture real review timing."""
 
-    from aqt.rwkv_forecast_timing import review_timing_patterns
     from aqt.rwkv_history import history_fingerprint_request
 
     timing = _timing_today(reviewer)
@@ -16568,153 +14650,9 @@ def _rwkv_forecast_review_history(
     history = build(
         scheduler_pb2.RwkvHistoricalReviewInputsRequest(history=history_request)
     )
-    rows = [
-        row
-        for row in history.reviews
-        if 1 <= row.ease <= 4 and int(row.deck_id) in deck_ids
-    ]
-    patterns = review_timing_patterns(
-        (
-            (int(row.review_id), int(row.day_offset), int(row.duration_millis))
-            for row in rows
-        ),
-        today=today,
-        next_day_at=next_day_at,
-    )
-    # Prefer days with enough answers to describe a real session; very short
-    # days are only used when too few days qualify.
-    pool = [
-        (day, events)
-        for day, events in patterns
-        if len(events) >= _RWKV_FORECAST_POOL_MIN_ANSWERS
-    ]
-    if len(pool) < _RWKV_FORECAST_POOL_MIN_DAYS:
-        pool = [(day, events) for day, events in patterns if len(events) >= 2]
-    recent_pool = [
-        (day, events)
-        for day, events in pool
-        if day >= today - _RWKV_FORECAST_TIMING_DAYS
-    ]
-    if len(recent_pool) >= _RWKV_FORECAST_POOL_MIN_DAYS:
-        pool = recent_pool
-    patterns = pool
-    if not patterns:
-        raise ValueError("The Instant forecast needs past review timings")
-    # Short days would otherwise have their few durations cycled over hundreds
-    # of simulated answers, so pull them toward the pooled mean duration.
-    pool_answers = sum(len(events) for _, events in patterns)
-    pool_mean_duration = (
-        sum(duration for _, events in patterns for _, duration in events) / pool_answers
-    )
-    patterns = [
-        (
-            day,
-            events
-            if len(events) >= _RWKV_FORECAST_DURATION_PRIOR
-            else [
-                (
-                    second,
-                    max(
-                        1,
-                        round(
-                            (
-                                len(events) * duration
-                                + _RWKV_FORECAST_DURATION_PRIOR * pool_mean_duration
-                            )
-                            / (len(events) + _RWKV_FORECAST_DURATION_PRIOR)
-                        ),
-                    ),
-                )
-                for second, duration in events
-            ],
-        )
-        for day, events in patterns
-    ]
-    counts = [0, 0, 0, 0]
-    totals = [0, 0, 0, 0]
-    for row in rows:
-        if today - 365 <= row.day_offset < today:
-            index = int(row.ease) - 1
-            counts[index] += 1
-            totals[index] += max(0, int(row.duration_millis))
-    success_count = sum(counts[1:])
-    if not success_count:
-        raise ValueError("The Instant forecast needs past successful review answers")
-    shares = cast(
-        tuple[float, float, float, float],
-        (0.0, *(count / success_count for count in counts[1:])),
-    )
-    review_model = _RwkvSimulatorReviewModel(
-        grade_seconds=cast(
-            tuple[float, float, float, float],
-            tuple(
-                totals[index] / counts[index] / 1000
-                if counts[index]
-                else _RWKV_SIMULATOR_DEFAULT_GRADE_SECONDS[index]
-                for index in range(4)
-            ),
-        ),
-        bucket_probabilities={
-            bucket: shares for bucket in range(_RWKV_SIMULATOR_BUCKET_COUNT)
-        },
-    )
-    counts_by_day: dict[int, list[int]] = {}
-    for row in rows:
-        if 2 <= row.ease <= 4:
-            counts_by_day.setdefault(int(row.day_offset), [0, 0, 0])[
-                int(row.ease) - 2
-            ] += 1
-    # Shrink each sampled day's Hard/Good/Easy shares toward the pooled shares
-    # so a day with few successes does not dominate the simulated answers.
-    pooled_counts = [0, 0, 0]
-    for day, _events in patterns:
-        for index, count in enumerate(counts_by_day.get(day, [0, 0, 0])):
-            pooled_counts[index] += count
-    pooled_total = sum(pooled_counts)
-    success_shares_by_day = {}
-    for day, _events in patterns:
-        day_counts = counts_by_day.get(day, [0, 0, 0])
-        total = sum(day_counts)
-        success_shares_by_day[day] = cast(
-            tuple[float, float, float],
-            (
-                tuple(
-                    (count + _RWKV_FORECAST_SHARE_PRIOR * pooled / pooled_total)
-                    / (total + _RWKV_FORECAST_SHARE_PRIOR)
-                    for count, pooled in zip(day_counts, pooled_counts)
-                )
-                if total and pooled_total
-                else shares[1:]
-            ),
-        )
-    recent = (
-        [int(row.card_id) for row in reversed(rows[-recent_count:])]
-        if recent_count
-        else []
-    )
-    latest_today = {
-        int(row.card_id): (int(row.review_kind), int(row.ease))
-        for row in rows
-        if row.day_offset == today
-    }
-    calibration_targets = (
-        {
-            int(row.review_id): (int(row.day_offset), int(row.ease > 1))
-            for row in rows
-            if today - 365 <= row.day_offset < today and row.review_kind == 1
-        }
-        if include_calibration
-        else {}
-    )
-    calibration_counts_by_day: dict[int, int] = {}
-    for day, _ in calibration_targets.values():
-        calibration_counts_by_day[day] = calibration_counts_by_day.get(day, 0) + 1
-    calibratable = (
-        include_calibration
-        and sum(count >= 2 for count in calibration_counts_by_day.values()) >= 2
-    )
-    calibration_replay = (
-        _RwkvForecastReplaySource(
+
+    def replay_source() -> _RwkvForecastReplaySource:
+        return _RwkvForecastReplaySource(
             _rwkv_forecast_history_key(history_request, history),
             (id(col), str(getattr(col, "path", None))),
             state_key,
@@ -16722,105 +14660,14 @@ def _rwkv_forecast_review_history(
             today - 365,
             history.reviews,
         )
-        if calibratable
-        else None
-    )
-    return _RwkvInstantForecastHistory(
-        patterns,
-        review_model,
-        success_shares_by_day,
-        recent,
-        latest_today,
-        calibration_targets,
-        calibration_replay,
-        min(day for day, _ in patterns),
-    )
 
-
-class _RwkvForecastCalibration(NamedTuple):
-    scale: float
-    days: int
-    observed_sigma: float
-    modeled_sigma: float
-    # Root-mean-square systematic error of the daily residual rate (standard
-    # error of the mean residual plus the measured mean residual).
-    bias_sd: float = 0.0
-    # Modeled answer variance per answer, in units of answers.
-    review_variance: float = 0.0
-
-
-def _rwkv_forecast_bias_sd(days: Mapping[int, tuple[float, float]]) -> float:
-    """Root-mean-square systematic recall error from (residual, count) by day.
-
-    Days are clustered by week when at least four weeks have data, so that
-    correlated errors within a week are not mistaken for independent noise.
-    """
-    clusters: dict[int, list[float]] = {}
-    weeks = {day // 7 for day in days}
-    for day, (residual, count) in days.items():
-        key = day // 7 if len(weeks) >= 4 else day
-        values = clusters.setdefault(key, [0.0, 0.0])
-        values[0] += residual
-        values[1] += count
-    total_count = sum(count for _, count in clusters.values())
-    if len(clusters) < 2 or total_count <= 0:
-        return 0.0
-    mean = sum(residual for residual, _ in clusters.values()) / total_count
-    spread = sum(
-        (residual - mean * count) ** 2 for residual, count in clusters.values()
-    )
-    groups = len(clusters)
-    variance = groups / (groups - 1) * spread / total_count**2
-    return math.sqrt(variance + mean**2)
-
-
-def _rwkv_forecast_history_calibration(
-    targets: Mapping[int, tuple[int, int]],
-    review_ids: Sequence[int],
-    predictions: Iterable[tuple[int, float]],
-) -> _RwkvForecastCalibration | None:
-    """Compare daily residual variance with the answer randomness already modeled."""
-    by_day: dict[int, list[float]] = {}
-    for index, prediction in predictions:
-        if not 0 <= index < len(review_ids) or not 0.0 <= prediction <= 1.0:
-            continue
-        target = targets.get(review_ids[index])
-        if target is not None:
-            day, actual = target
-            values = by_day.setdefault(day, [0.0, 0.0, 0.0])
-            values[0] += actual - prediction
-            values[1] += 1
-            values[2] += prediction * (1.0 - prediction)
-    kept = {day: values for day, values in by_day.items() if values[1] >= 2}
-    daily = [
-        (total / count, variance / count**2) for total, count, variance in kept.values()
-    ]
-    if len(daily) < 2:
-        return None
-    mean = sum(residual for residual, _ in daily) / len(daily)
-    observed_variance = sum((residual - mean) ** 2 for residual, _ in daily) / (
-        len(daily) - 1
-    )
-    modeled_variance = sum(variance for _, variance in daily) / len(daily)
-    if modeled_variance <= 1e-12:
-        return None
-    # A small model-based prior avoids an extreme correction from a few days.
-    prior_days = 20
-    degrees = len(daily) - 1
-    scale = math.sqrt(
-        (degrees * observed_variance + prior_days * modeled_variance)
-        / ((degrees + prior_days) * modeled_variance)
-    )
-    answers = sum(values[1] for values in kept.values())
-    return _RwkvForecastCalibration(
-        scale,
-        len(daily),
-        math.sqrt(observed_variance),
-        math.sqrt(modeled_variance),
-        _rwkv_forecast_bias_sd(
-            {day: (values[0], values[1]) for day, values in kept.items()}
-        ),
-        sum(values[2] for values in kept.values()) / answers,
+    return forecast_history_from_reviews(
+        history.reviews,
+        deck_ids=deck_ids,
+        recent_count=recent_count,
+        today=today,
+        next_day_at=next_day_at,
+        replay_source=replay_source if include_calibration else None,
     )
 
 
@@ -16828,13 +14675,6 @@ def _rwkv_forecast_history_calibration(
 # history, the model and the profile (not the search or horizon), so a later
 # forecast skips the whole-history replay. Two entries cover a profile switch.
 _RWKV_FORECAST_REPLAY_CACHE_SIZE = 2
-
-
-class _RwkvForecastReplayPredictions(NamedTuple):
-    window_start: int
-    review_ids: array
-    predictions: array
-    elapsed_ms: float
 
 
 _rwkv_forecast_replay_cache: OrderedDict[
@@ -16927,7 +14767,6 @@ def _rwkv_forecast_replay_predictions(
     paths: int,
 ) -> _RwkvForecastReplayPredictions:
     """Replay the whole history, keeping only the predictions calibration reads."""
-    from aqt.rwkv_history import review_input_from_row
 
     started = time.monotonic()
     key = _rwkv_forecast_replay_cache_key(backend, source)
@@ -17019,73 +14858,6 @@ def _rwkv_forecast_calibration(
     )
 
 
-class _RwkvForecastReviewTimeModel(NamedTuple):
-    reference_seconds: float
-    grades: tuple[tuple[float, float, float, float, float] | None, ...]
-    samples: int
-
-
-def _rwkv_forecast_review_time_model(
-    history: _RwkvInstantForecastHistory,
-    replayed: _RwkvForecastReplayPredictions | None,
-) -> _RwkvForecastReviewTimeModel | None:
-    """Fit the simulator's per-grade R regressions without reading the live DB."""
-    source = history.calibration_replay
-    if source is None or replayed is None or not history.patterns:
-        return None
-    # The regression level comes from the same days as the sampled durations
-    # it rescales. A grade with too few samples there keeps its sampled
-    # duration, as when the replay is unavailable.
-    window_start = history.timing_window_start
-    targets = {
-        int(row.review_id): (int(row.ease), int(row.duration_millis))
-        for row in source.rows
-        if int(row.review_id) in history.calibration_targets
-        and (window_start is None or int(row.day_offset) >= window_start)
-        and 1 <= row.ease <= 4
-        and 0 < row.duration_millis < _RWKV_SIMULATOR_MAX_TAKEN_MILLIS
-    }
-    samples: list[list[tuple[float, float]]] = [[], [], [], []]
-    for review_id, recall in zip(
-        replayed.review_ids, replayed.predictions, strict=True
-    ):
-        target = targets.get(review_id)
-        if target is not None and 0.0 <= recall <= 1.0:
-            grade, millis = target
-            samples[grade - 1].append((recall, millis / 1000.0))
-    # Days are sampled equally, regardless of how many answers they contain.
-    reference = (
-        sum(
-            sum(duration for _, duration in events) / len(events)
-            for _, events in history.patterns
-        )
-        / len(history.patterns)
-        / 1000.0
-    )
-    if not math.isfinite(reference) or reference <= 0:
-        return None
-    grades: list[tuple[float, float, float, float, float] | None] = []
-    for grade_samples in samples:
-        if len(grade_samples) < 5:
-            grades.append(None)
-            continue
-        mean = sum(seconds for _, seconds in grade_samples) / len(grade_samples)
-        intercept, slope, *_ = _rwkv_simulator_review_time_coeffs(grade_samples, mean)
-        recalls = [recall for recall, _ in grade_samples]
-        grades.append((intercept, slope, min(recalls), max(recalls), mean))
-    if not any(grade is not None for grade in grades):
-        return None
-    return _RwkvForecastReviewTimeModel(
-        reference,
-        tuple(grades),
-        sum(
-            len(group)
-            for group, grade in zip(samples, grades, strict=True)
-            if grade is not None
-        ),
-    )
-
-
 def _rwkv_forecast_prepare_review_time(
     backend: object,
     history: _RwkvInstantForecastHistory,
@@ -17121,135 +14893,6 @@ def _rwkv_forecast_prepare_review_time(
             (time.monotonic() - calibration_started) * 1000,
         )
     return model, calibration
-
-
-class _RwkvInstantForecastScope(NamedTuple):
-    decks: list[bytes]
-    deck_configs: list[bytes]
-    study_deck_id: int
-    instant_decks: set[int]
-    curve_decks: set[int]
-    study_config: deck_config_pb2.DeckConfig.Config
-
-
-def _rwkv_instant_forecast_scope(
-    col: object, cards: Sequence[RwkvForecastCardInput]
-) -> _RwkvInstantForecastScope:
-    """Read deck and preset snapshots through Anki's collection APIs."""
-    manager = getattr(col, "decks")
-    backend = getattr(col, "_backend")
-    names = {
-        str(entry.name): int(entry.id)
-        for entry in manager.all_names_and_ids(include_filtered=False)
-    }
-    by_id = {deck_id: name for name, deck_id in names.items()}
-    card_decks = {card.group for card in cards}
-    if not card_decks <= by_id.keys():
-        raise ValueError("The Instant forecast cannot simulate filtered decks")
-    selected = int(manager.selected())
-    selected_name = by_id.get(selected)
-    selected_scope = bool(selected_name) and all(
-        by_id[deck_id] == selected_name
-        or by_id[deck_id].startswith(f"{selected_name}::")
-        for deck_id in card_decks
-    )
-    required_names: set[str] = set()
-    root_for_deck: dict[int, int] = {}
-    include_parents = bool(
-        _rwkv_forecast_col_config(col, "applyAllParentLimits", False)
-    )
-    for deck_id in card_decks:
-        name = by_id[deck_id]
-        pieces = name.split("::")
-        ancestors = ["::".join(pieces[:index]) for index in range(1, len(pieces) + 1)]
-        if selected_scope and not include_parents:
-            ancestors = ancestors[ancestors.index(selected_name) :]
-        required_names.update(ancestor for ancestor in ancestors if ancestor in names)
-        root_for_deck[deck_id] = selected if selected_scope else names[ancestors[0]]
-    required_ids = {names[name] for name in required_names}
-    study_deck_id = (
-        selected
-        if selected in required_ids
-        else root_for_deck[min(card_decks, key=lambda did: by_id[did])]
-    )
-    deck_protos = [backend.get_deck(names[name]) for name in sorted(required_names)]
-    config_ids = {int(deck.normal.config_id) for deck in deck_protos}
-    configs = {
-        config_id: backend.get_deck_config(config_id) for config_id in config_ids
-    }
-    deck_by_id = {int(deck.id): deck for deck in deck_protos}
-    study_config = configs[int(deck_by_id[study_deck_id].normal.config_id)].config
-    instant_decks = {
-        deck_id
-        for deck_id, root in root_for_deck.items()
-        if (
-            configs[
-                int(deck_by_id[root].normal.config_id)
-            ].config.rwkv_review_instant_order_enabled
-            and (
-                configs[
-                    int(deck_by_id[deck_id].normal.config_id)
-                ].config.rwkv_review_instant_order_enabled
-                or configs[
-                    int(deck_by_id[deck_id].normal.config_id)
-                ].config.rwkv_review_enabled
-            )
-        )
-        or (
-            not selected_scope
-            and configs[
-                int(deck_by_id[deck_id].normal.config_id)
-            ].config.rwkv_review_instant_order_enabled
-        )
-    }
-    curve_decks = {
-        deck_id
-        for deck_id in card_decks
-        if configs[int(deck_by_id[deck_id].normal.config_id)].config.rwkv_review_enabled
-    }
-    return _RwkvInstantForecastScope(
-        [deck.SerializeToString() for deck in deck_protos],
-        [config.SerializeToString() for config in configs.values()],
-        study_deck_id,
-        instant_decks,
-        curve_decks,
-        study_config,
-    )
-
-
-def _rwkv_instant_forecast_rebase_cards(
-    cards: Sequence[RwkvForecastCardInput],
-    elapsed_since: Mapping[int, int],
-    *,
-    now: int,
-    today: int,
-    next_day_at: int,
-) -> list[RwkvForecastCardInput]:
-    """Refresh elapsed times after potentially slow history preparation."""
-    rebased = []
-    for card in cards:
-        review = card.review_input
-        since = elapsed_since.get(review.identity.card_id)
-        if since is not None:
-            seconds = max(0, now - since)
-            if review.card_type == CARD_TYPE_NEW:
-                days = seconds // 86_400
-            elif review.card_type == CARD_TYPE_LRN:
-                days = None
-            else:
-                days = max(0, (next_day_at - since) // 86_400)
-            review = replace(
-                review, current_elapsed_seconds=seconds, current_elapsed_days=days
-            )
-        due_day = card.due_day
-        if review.card_queue in (2, 3) and review.card_due is not None:
-            due_day = int(review.card_due) - today
-        rebased.append(
-            replace(
-                card, review_input=replace(review, day_offset=today), due_day=due_day
-            )
-        )
-    return rebased
 
 
 def forecast_rwkv_workload(
@@ -17662,133 +15305,6 @@ def _rwkv_forecast_cards_and_groups(
     return cards, list(groups.values()), ignore_review_limit
 
 
-def _rwkv_forecast_retention_valid(value: object) -> bool:
-    return _valid_probability(value) and 0 < float(cast(float, value)) < 1
-
-
-def _rwkv_forecast_col_config(col: object | None, key: str, default: object) -> object:
-    getter = getattr(col, "get_config", None)
-    if not callable(getter):
-        return default
-    try:
-        return getter(key, default)
-    except Exception:
-        return default
-
-
-def _rwkv_forecast_group(
-    decks: object,
-    deck_id: int,
-    config: dict[str, object],
-    today: int | None,
-) -> tuple[int, int, int, int, int]:
-    def per_day(section: str, default: int) -> int:
-        value = config.get(section)
-        limit = value.get("perDay") if isinstance(value, dict) else None
-        return max(0, int(limit)) if isinstance(limit, (int, float)) else default
-
-    deck: object = None
-    getter = getattr(decks, "get", None)
-    if callable(getter):
-        try:
-            deck = getter(deck_id, default=False)
-        except Exception:
-            deck = None
-
-    def done_today(key: str) -> int:
-        value = deck.get(key) if isinstance(deck, dict) else None
-        if (
-            isinstance(value, (list, tuple))
-            and len(value) == 2
-            and today is not None
-            and value[0] == today
-        ):
-            return max(0, int(value[1]))
-        return 0
-
-    return (
-        deck_id,
-        per_day("rev", 9999),
-        per_day("new", 20),
-        done_today("revToday"),
-        done_today("newToday"),
-    )
-
-
-def _rwkv_forecast_due_day(review_input: RwkvReviewInput) -> int | None:
-    """Days until due from today; None lets the curve derive it."""
-
-    if review_input.card_type == CARD_TYPE_NEW:
-        return 0
-    queue = review_input.card_queue
-    if queue in (1, 4):
-        # Intraday (re)learning cards are due today.
-        return 0
-    if queue in (2, 3) and review_input.card_due is not None:
-        if review_input.day_offset is None:
-            return None
-        return max(0, int(review_input.card_due) - int(review_input.day_offset))
-    return None
-
-
-def _rwkv_forecast_result(
-    output: object,
-    cards: Sequence[RwkvForecastCardInput],
-    *,
-    days: int,
-    seed: int,
-) -> dict[str, object]:
-    rows = cast(tuple[Any, ...], output)
-    path_count, day_rows, group_rows, estimated = cast(
-        tuple[int, list[tuple[Any, ...]], list[tuple[Any, ...]], int], rows[:4]
-    )
-    schedulers: dict[str, int] = {}
-    for card in cards:
-        name = _RWKV_FORECAST_SCHEDULER_NAMES[card.scheduler]
-        schedulers[name] = schedulers.get(name, 0) + 1
-    result: dict[str, object] = {
-        "version": 1,
-        "days": int(days),
-        "paths": int(path_count),
-        "seed": int(seed),
-        "cards": len(cards),
-        "cards_by_scheduler": schedulers,
-        "estimated_fsrs_states": int(estimated),
-        "daily": [
-            {
-                "day": int(row[0]),
-                **{
-                    metric: dict(zip(_RWKV_FORECAST_BAND_KEYS, map(float, band)))
-                    for metric, band in zip(_RWKV_FORECAST_METRICS, row[1:])
-                },
-            }
-            for row in day_rows
-        ],
-        "groups": [
-            {
-                "deck_id": int(group),
-                "due_mean": [float(value) for value in due],
-                "done_mean": [float(value) for value in done],
-                "new_mean": [float(value) for value in new],
-            }
-            for group, due, done, new in group_rows
-        ],
-    }
-    if len(rows) == 5:
-        scenario_paths = cast(Sequence[Sequence[Sequence[float]]], rows[4])
-        result["scenario_daily"] = [
-            {
-                "day": day,
-                **{
-                    metric: [float(path[day][index]) for path in scenario_paths]
-                    for index, metric in enumerate(_RWKV_FORECAST_METRICS)
-                },
-            }
-            for day in range(days)
-        ]
-    return result
-
-
 def rwkv_workload_forecast_available(mw: object | None = None) -> bool:
     """Capability check for add-ons: True when this build and the current
     RWKV backend can run `forecast_rwkv_workload`."""
@@ -17807,75 +15323,6 @@ def rwkv_workload_forecast_available(mw: object | None = None) -> bool:
         and callable(getattr(_reviewer_backend, "forecast_workload", None))
         and callable(getattr(process, "forecast_workload_from_warm_up", None))
     )
-
-
-@dataclass
-class _RwkvForecastPartial:
-    metadata: dict[str, object]
-    # Day -> path -> due, done, new, lapses, seconds.
-    rows: dict[int, dict[int, tuple[float, ...]]] = field(default_factory=dict)
-    completed: int = 0
-
-
-def _rwkv_partial_forecast_result(partial: _RwkvForecastPartial) -> dict[str, object]:
-    """Summarize the days reported so far without inventing missing scenarios."""
-    is_scenario = (
-        "scenario_sigma" in partial.metadata
-        or partial.metadata.get("scenario_kind") == "stratified"
-    )
-    # Scenario paths run from low to high; the central one is reported first.
-    path_count = int(cast(int, partial.metadata.get("paths", 3)))
-    central = (path_count - 1) // 2
-    daily: list[dict[str, object]] = []
-    scenario_daily: list[dict[str, object]] = []
-
-    def band(values: list[float]) -> dict[str, float]:
-        values.sort()
-
-        def quantile(q: float) -> float:
-            position = (len(values) - 1) * q
-            lower = math.floor(position)
-            upper = math.ceil(position)
-            return values[lower] + (values[upper] - values[lower]) * (position - lower)
-
-        return {
-            "mean": sum(values) / len(values),
-            "p1": quantile(0.01),
-            "p5": quantile(0.05),
-            "p50": quantile(0.5),
-            "p95": quantile(0.95),
-            "p99": quantile(0.99),
-        }
-
-    for day, samples in sorted(partial.rows.items()):
-        if not samples or (is_scenario and central not in samples):
-            continue
-        daily.append(
-            {
-                "day": day,
-                **{
-                    metric: band([row[index] for row in samples.values()])
-                    for index, metric in enumerate(_RWKV_FORECAST_METRICS)
-                },
-            }
-        )
-        if is_scenario:
-            scenario_daily.append(
-                {
-                    "day": day,
-                    **{
-                        metric: [
-                            samples[path][index] if path in samples else None
-                            for path in range(path_count)
-                        ]
-                        for index, metric in enumerate(_RWKV_FORECAST_METRICS)
-                    },
-                }
-            )
-    result: dict[str, object] = {**partial.metadata, "partial": True, "daily": daily}
-    if is_scenario:
-        result["scenario_daily"] = scenario_daily
-    return result
 
 
 @dataclass
@@ -18426,93 +15873,6 @@ def _simulate_rwkv_workload_with_embedded_runtime(
     )
 
 
-def _apply_rwkv_workload_output(
-    response: scheduler_pb2.SimulateFsrsWorkloadResponse,
-    output: object,
-) -> None:
-    reviewless_memorized, reviewless_weighted, points = cast(
-        RwkvWorkloadOutput,
-        output,
-    )
-    response.reviewless_end_memorized = reviewless_memorized
-    response.reviewless_end_weighted_memorized = reviewless_weighted
-    for dr, memorized, weighted_memorized, cost, review_count in points:
-        response.memorized[dr] = memorized
-        response.weighted_memorized[dr] = weighted_memorized
-        response.cost[dr] = cost
-        response.review_count[dr] = review_count
-
-
-def _apply_rwkv_review_time_model(
-    response: scheduler_pb2.SimulateFsrsWorkloadResponse,
-    model: _RwkvSimulatorReviewModel,
-) -> None:
-    response.review_time_r_bucket_count = model.review_time_r_bucket_count
-    response.review_time_s_bucket_count = model.review_time_s_bucket_count
-    _replace_repeated(
-        response.review_time_again_seconds, model.review_time_again_seconds
-    )
-    _replace_repeated(response.review_time_hard_seconds, model.review_time_hard_seconds)
-    _replace_repeated(response.review_time_good_seconds, model.review_time_good_seconds)
-    _replace_repeated(response.review_time_easy_seconds, model.review_time_easy_seconds)
-    _replace_repeated(
-        response.review_time_sample_counts, model.review_time_sample_counts
-    )
-    _replace_repeated(response.review_time_again_coeffs, model.review_time_again_coeffs)
-    _replace_repeated(response.review_time_hard_coeffs, model.review_time_hard_coeffs)
-    _replace_repeated(response.review_time_good_coeffs, model.review_time_good_coeffs)
-    _replace_repeated(response.review_time_easy_coeffs, model.review_time_easy_coeffs)
-    _replace_repeated(
-        response.review_time_grade_weights, model.review_time_grade_weights
-    )
-    _replace_repeated(
-        response.review_time_transition_probs, model.review_time_transition_probs
-    )
-    _replace_repeated(
-        response.review_time_transition_counts, model.review_time_transition_counts
-    )
-    _replace_repeated(
-        response.review_time_success_grade_probs,
-        model.review_time_success_grade_probs,
-    )
-    _replace_repeated(
-        response.review_time_success_grade_counts,
-        model.review_time_success_grade_counts,
-    )
-
-
-def _replace_repeated(field: object, values: Sequence[object]) -> None:
-    repeated = cast(Any, field)
-    del repeated[:]
-    repeated.extend(values)
-
-
-def _scale_rwkv_workload_response(
-    response: scheduler_pb2.SimulateFsrsWorkloadResponse,
-    scale: float,
-    *,
-    review_count_cap: int | None = None,
-) -> None:
-    if scale != 1.0:
-        response.reviewless_end_memorized *= scale
-        response.reviewless_end_weighted_memorized *= scale
-        for mapping in (
-            response.memorized,
-            response.weighted_memorized,
-            response.cost,
-        ):
-            for key, value in list(mapping.items()):
-                mapping[key] = value * scale
-    for key, value in list(response.review_count.items()):
-        review_count = max(0, int(round(value * scale)))
-        if review_count_cap is not None:
-            review_count = min(review_count, review_count_cap)
-        response.review_count[key] = min(
-            2**32 - 1,
-            review_count,
-        )
-
-
 def _simulate_rwkv_workload_for_target(
     simulation_inputs: Sequence[tuple[int, RwkvReviewInput, int]],
     *,
@@ -18651,76 +16011,6 @@ def _simulate_rwkv_workload_for_target(
     )
 
 
-def _rwkv_simulation_card(
-    review_input: RwkvReviewInput,
-    prediction: RwkvReviewPrediction | None,
-    *,
-    target_retention: float,
-) -> _RwkvSimulationCard:
-    elapsed_days = _rwkv_input_elapsed_days(review_input)
-    interval_days = review_input.interval_days or 1
-    due_day = 0
-    if prediction is not None and prediction.retrievability is not None:
-        if prediction.retrievability > target_retention and prediction.current_interval:
-            due_day = max(1, prediction.current_interval - elapsed_days)
-    return _RwkvSimulationCard(
-        review_input=review_input,
-        due_day=due_day,
-        last_review_day=-elapsed_days,
-        interval_days=interval_days,
-        reps=review_input.reps or 0,
-        lapses=review_input.lapses or 0,
-        is_new=review_input.card_type == CARD_TYPE_NEW,
-    )
-
-
-def _rwkv_simulation_review_sort_key(
-    card: _RwkvSimulationCard,
-    prediction: RwkvReviewPrediction | None,
-    review_order: int,
-    target_retention: float,
-) -> tuple[float, int]:
-    card_id = card.review_input.identity.card_id
-    retrievability = _valid_retrievability_or_default(
-        prediction.retrievability if prediction is not None else None,
-        target_retention,
-    )
-    priority: float
-    if review_order == 3:
-        priority = float(card.interval_days)
-    elif review_order == 4:
-        priority = -card.interval_days
-    elif review_order == 5:
-        priority = card.review_input.ease_factor or 0
-    elif review_order == 6:
-        priority = -(card.review_input.ease_factor or 0)
-    elif review_order == 7:
-        priority = retrievability
-    elif review_order == 11:
-        priority = -retrievability
-    elif review_order == 12:
-        priority = _rwkv_relative_overdueness(retrievability, target_retention)
-    elif review_order == 8:
-        priority = _rwkv_simulation_unit_hash(card_id, 0, 0)
-    elif review_order == 9:
-        priority = card_id
-    elif review_order == 10:
-        priority = -card_id
-    else:
-        priority = card.due_day
-    return float(priority), card_id
-
-
-def _rwkv_relative_overdueness(
-    retrievability: float,
-    target_retention: float | None,
-) -> float:
-    effective_target = (
-        float(target_retention) if _valid_probability(target_retention) else 1.0
-    )
-    return retrievability / max(0.0001, effective_target)
-
-
 def _rwkv_simulation_memorized(
     simulation_inputs: Sequence[tuple[int, RwkvReviewInput, int]],
     day: int,
@@ -18753,22 +16043,6 @@ def _rwkv_simulation_memorized_from_cards(
         if not card.is_new
     ]
     return _rwkv_memorized_from_predictions(predictions)
-
-
-def _rwkv_memorized_from_predictions(
-    predictions: Sequence[RwkvReviewPrediction | None],
-) -> tuple[float, float]:
-    memorized = 0.0
-    weighted = 0.0
-    for prediction in predictions:
-        if prediction is None or prediction.retrievability is None:
-            continue
-        retrievability = prediction.retrievability
-        if not _valid_probability(retrievability):
-            continue
-        memorized += retrievability
-        weighted += retrievability * _rwkv_s90_weight(prediction.current_s90)
-    return memorized, weighted
 
 
 def _rwkv_simulation_prediction_for_card(
@@ -18815,108 +16089,6 @@ def _rwkv_simulation_predictions(
     return predictions
 
 
-def _rwkv_simulation_query_input_for_card(
-    card: _RwkvSimulationCard,
-    *,
-    target_retention: float,
-    day: int,
-) -> RwkvReviewInput:
-    elapsed_days = max(0, day - card.last_review_day)
-    return _rwkv_simulation_input(
-        card.review_input,
-        target_retention=target_retention,
-        day=day,
-        elapsed_days=elapsed_days,
-        interval_days=card.interval_days,
-        reps=card.reps,
-        lapses=card.lapses,
-        is_query=True,
-        ease=None,
-        duration_millis=None,
-    )
-
-
-def _rwkv_simulation_query_input(
-    review_input: RwkvReviewInput,
-    target_retention: float,
-    day: int,
-) -> RwkvReviewInput:
-    elapsed_days = _rwkv_input_elapsed_days(review_input) + day
-    return _rwkv_simulation_input(
-        review_input,
-        target_retention=target_retention,
-        day=day,
-        elapsed_days=elapsed_days,
-        interval_days=review_input.interval_days or 1,
-        reps=review_input.reps or 0,
-        lapses=review_input.lapses or 0,
-        is_query=True,
-        ease=None,
-        duration_millis=None,
-    )
-
-
-def _rwkv_simulation_answer_input(
-    card: _RwkvSimulationCard,
-    *,
-    target_retention: float,
-    day: int,
-    ease: int,
-    duration_millis: int,
-) -> RwkvReviewInput:
-    elapsed_days = max(0, day - card.last_review_day)
-    return _rwkv_simulation_input(
-        card.review_input,
-        target_retention=target_retention,
-        day=day,
-        elapsed_days=elapsed_days,
-        interval_days=card.interval_days,
-        reps=card.reps,
-        lapses=card.lapses,
-        is_query=False,
-        ease=ease,
-        duration_millis=duration_millis,
-    )
-
-
-def _rwkv_simulation_input(
-    review_input: RwkvReviewInput,
-    *,
-    target_retention: float,
-    day: int,
-    elapsed_days: int,
-    interval_days: int,
-    reps: int,
-    lapses: int,
-    is_query: bool,
-    ease: int | None,
-    duration_millis: int | None,
-) -> RwkvReviewInput:
-    day_offset = (
-        review_input.day_offset + day
-        if isinstance(review_input.day_offset, int)
-        else None
-    )
-    return replace(
-        review_input,
-        is_query=is_query,
-        ease=ease,
-        duration_millis=duration_millis,
-        day_offset=day_offset,
-        current_elapsed_days=elapsed_days,
-        current_elapsed_seconds=None,
-        interval_days=interval_days,
-        reps=reps,
-        lapses=lapses,
-        target_retentions=(
-            target_retention,
-            target_retention,
-            target_retention,
-            target_retention,
-        ),
-    )
-
-
 def _rwkv_simulation_store_answer(review_input: RwkvReviewInput) -> None:
     backend = getattr(
         _reviewer_backend_prediction_local,
@@ -18930,223 +16102,7 @@ def _rwkv_simulation_store_answer(review_input: RwkvReviewInput) -> None:
 
 
 def _rwkv_simulator_review_model(reviewer: object) -> _RwkvSimulatorReviewModel:
-    rows = _rwkv_simulator_review_model_rows(reviewer)
-    bucket_counts: dict[int, list[float]] = {}
-    grade_seconds_sum = [0.0, 0.0, 0.0, 0.0]
-    grade_seconds_count = [0, 0, 0, 0]
-    timed_samples: list[tuple[float, int, float]] = []
-    for retrievability_value, ease_value, taken_millis in rows:
-        if (
-            not isinstance(retrievability_value, (int, float))
-            or isinstance(retrievability_value, bool)
-            or not isinstance(ease_value, int)
-            or isinstance(ease_value, bool)
-            or ease_value not in (1, 2, 3, 4)
-        ):
-            continue
-        retrievability = float(retrievability_value)
-        ease = ease_value
-        if not _valid_probability(retrievability):
-            continue
-        bucket = _rwkv_simulator_bucket(retrievability)
-        bucket_counts.setdefault(bucket, [0.0, 0.0, 0.0, 0.0])[ease - 1] += 1.0
-        if (
-            isinstance(taken_millis, int)
-            and not isinstance(taken_millis, bool)
-            and 0 < taken_millis < _RWKV_SIMULATOR_MAX_TAKEN_MILLIS
-        ):
-            seconds = taken_millis / 1000.0
-            grade_seconds_sum[ease - 1] += seconds
-            grade_seconds_count[ease - 1] += 1
-            timed_samples.append((retrievability, ease, seconds))
-
-    bucket_probabilities: dict[int, tuple[float, float, float, float]] = {}
-    for bucket, counts in bucket_counts.items():
-        center = (bucket + 0.5) / _RWKV_SIMULATOR_BUCKET_COUNT
-        fallback = _fallback_rwkv_grade_probabilities(center)
-        smoothed = [
-            count + fallback[index] * _RWKV_SIMULATOR_PRIOR_WEIGHT
-            for index, count in enumerate(counts)
-        ]
-        total = sum(smoothed)
-        if total > 0:
-            bucket_probabilities[bucket] = cast(
-                tuple[float, float, float, float],
-                tuple(value / total for value in smoothed),
-            )
-
-    grade_seconds = tuple(
-        grade_seconds_sum[index] / grade_seconds_count[index]
-        if grade_seconds_count[index]
-        else _RWKV_SIMULATOR_DEFAULT_GRADE_SECONDS[index]
-        for index in range(4)
-    )
-    review_time = _rwkv_simulator_review_time_fields(
-        timed_samples,
-        bucket_counts,
-        cast(tuple[float, float, float, float], grade_seconds),
-    )
-    return _RwkvSimulatorReviewModel(
-        grade_seconds=cast(tuple[float, float, float, float], grade_seconds),
-        bucket_probabilities=bucket_probabilities,
-        review_time_r_bucket_count=review_time.r_bucket_count,
-        review_time_s_bucket_count=review_time.s_bucket_count,
-        review_time_again_seconds=review_time.again_seconds,
-        review_time_hard_seconds=review_time.hard_seconds,
-        review_time_good_seconds=review_time.good_seconds,
-        review_time_easy_seconds=review_time.easy_seconds,
-        review_time_sample_counts=review_time.sample_counts,
-        review_time_again_coeffs=review_time.again_coeffs,
-        review_time_hard_coeffs=review_time.hard_coeffs,
-        review_time_good_coeffs=review_time.good_coeffs,
-        review_time_easy_coeffs=review_time.easy_coeffs,
-        review_time_grade_weights=review_time.grade_weights,
-        review_time_transition_probs=review_time.transition_probs,
-        review_time_transition_counts=review_time.transition_counts,
-        review_time_success_grade_probs=review_time.success_grade_probs,
-        review_time_success_grade_counts=review_time.success_grade_counts,
-    )
-
-
-def _rwkv_simulator_review_time_fields(
-    timed_samples: Sequence[tuple[float, int, float]],
-    bucket_counts: dict[int, list[float]],
-    grade_seconds: tuple[float, float, float, float],
-) -> _RwkvSimulatorReviewTimeFields:
-    samples_by_grade: list[list[tuple[float, float]]] = [[], [], [], []]
-    sample_counts = [0 for _ in range(_RWKV_SIMULATOR_BUCKET_COUNT)]
-    success_grade_counts = [
-        [0.0, 0.0, 0.0] for _ in range(_RWKV_SIMULATOR_BUCKET_COUNT)
-    ]
-
-    for retrievability, ease, seconds in timed_samples:
-        if ease not in (1, 2, 3, 4):
-            continue
-        bucket = _rwkv_simulator_ui_bucket(retrievability)
-        sample_counts[bucket] += 1
-        samples_by_grade[ease - 1].append((retrievability, seconds))
-        if ease > 1:
-            success_grade_counts[bucket][ease - 2] += 1.0
-
-    coeffs = tuple(
-        _rwkv_simulator_review_time_coeffs(
-            samples_by_grade[index], grade_seconds[index]
-        )
-        for index in range(4)
-    )
-    per_grade_seconds = tuple(
-        tuple(
-            _rwkv_simulator_review_time_for_bucket(
-                bucket, grade_coeffs, grade_seconds[index]
-            )
-            for bucket in range(_RWKV_SIMULATOR_BUCKET_COUNT)
-        )
-        for index, grade_coeffs in enumerate(coeffs)
-    )
-    grade_weights = _rwkv_simulator_grade_weights(bucket_counts)
-    success_probs = tuple(
-        probability
-        for bucket in range(_RWKV_SIMULATOR_BUCKET_COUNT)
-        for probability in _rwkv_simulator_success_grade_probabilities(
-            bucket,
-            success_grade_counts[bucket],
-        )
-    )
-    transition_probs = tuple(
-        probability for _ in range(4) for probability in grade_weights
-    )
-
-    return _RwkvSimulatorReviewTimeFields(
-        r_bucket_count=_RWKV_SIMULATOR_BUCKET_COUNT,
-        s_bucket_count=1,
-        again_seconds=per_grade_seconds[0],
-        hard_seconds=per_grade_seconds[1],
-        good_seconds=per_grade_seconds[2],
-        easy_seconds=per_grade_seconds[3],
-        sample_counts=tuple(sample_counts),
-        again_coeffs=coeffs[0],
-        hard_coeffs=coeffs[1],
-        good_coeffs=coeffs[2],
-        easy_coeffs=coeffs[3],
-        grade_weights=grade_weights,
-        transition_probs=transition_probs,
-        transition_counts=tuple(0 for _ in range(16)),
-        success_grade_probs=success_probs,
-        success_grade_counts=tuple(int(sum(counts)) for counts in success_grade_counts),
-    )
-
-
-def _rwkv_simulator_review_time_coeffs(
-    samples: Sequence[tuple[float, float]],
-    fallback_seconds: float,
-) -> tuple[float, float, float, float, float]:
-    if len(samples) < 2:
-        return (fallback_seconds, 0.0, 0.0, 0.0, 0.0)
-
-    xs = [1.0 - max(0.0, min(1.0, retrievability)) for retrievability, _ in samples]
-    ys = [seconds for _, seconds in samples]
-    mean_x = sum(xs) / len(xs)
-    mean_y = sum(ys) / len(ys)
-    denominator = sum((x - mean_x) ** 2 for x in xs)
-    if denominator <= 1e-9:
-        return (mean_y, 0.0, 0.0, 0.0, 0.0)
-
-    slope = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys, strict=True))
-    slope /= denominator
-    intercept = mean_y - slope * mean_x
-    if math.isfinite(intercept) and math.isfinite(slope):
-        return (intercept, slope, 0.0, 0.0, 0.0)
-    return (fallback_seconds, 0.0, 0.0, 0.0, 0.0)
-
-
-def _rwkv_simulator_review_time_for_bucket(
-    bucket: int,
-    coeffs: tuple[float, float, float, float, float],
-    fallback_seconds: float,
-) -> float:
-    retrievability = max(0.0, min(1.0, 1.0 - (bucket + 0.5) * 0.05))
-    predicted = coeffs[0] + coeffs[1] * (1.0 - retrievability)
-    return (
-        predicted if math.isfinite(predicted) and predicted > 0.0 else fallback_seconds
-    )
-
-
-def _rwkv_simulator_grade_weights(
-    bucket_counts: dict[int, list[float]],
-) -> tuple[float, float, float, float]:
-    counts = [0.0, 0.0, 0.0, 0.0]
-    for bucket in bucket_counts.values():
-        for index, count in enumerate(bucket):
-            counts[index] += count
-    total = sum(counts)
-    if total <= 0:
-        return (0.25, 0.25, 0.25, 0.25)
-    return cast(
-        tuple[float, float, float, float], tuple(count / total for count in counts)
-    )
-
-
-def _rwkv_simulator_success_grade_probabilities(
-    bucket: int,
-    counts: Sequence[float],
-) -> tuple[float, float, float]:
-    retrievability = max(0.0, min(1.0, 1.0 - (bucket + 0.5) * 0.05))
-    fallback = _fallback_rwkv_grade_probabilities(retrievability)
-    fallback_success = fallback[1:]
-    fallback_total = sum(fallback_success)
-    prior = (
-        tuple(value / fallback_total for value in fallback_success)
-        if fallback_total > 0
-        else (1 / 3, 1 / 3, 1 / 3)
-    )
-    smoothed = [
-        counts[index] + prior[index] * _RWKV_SIMULATOR_PRIOR_WEIGHT
-        for index in range(3)
-    ]
-    total = sum(smoothed)
-    if total <= 0:
-        return cast(tuple[float, float, float], prior)
-    return cast(tuple[float, float, float], tuple(value / total for value in smoothed))
+    return review_model_from_rows(_rwkv_simulator_review_model_rows(reviewer))
 
 
 def _rwkv_simulator_review_model_rows(
@@ -19176,86 +16132,6 @@ where cache.prediction between 0 and 1
         return []
 
 
-def _fallback_rwkv_grade_probabilities(
-    retrievability: float,
-) -> tuple[float, float, float, float]:
-    r = min(max(retrievability, 0.0), 1.0) if math.isfinite(retrievability) else 0.9
-    again = min(max(1.0 - r, 0.02), 0.85)
-    success = 1.0 - again
-    hard_share = min(max((0.95 - r) / 0.45, 0.10), 0.45)
-    easy_share = min(max((r - 0.75) / 0.25, 0.05), 0.35)
-    if hard_share + easy_share > 0.90:
-        scale = 0.90 / (hard_share + easy_share)
-        hard_share *= scale
-        easy_share *= scale
-    hard = success * hard_share
-    easy = success * easy_share
-    good = max(0.0, success - hard - easy)
-    total = again + hard + good + easy
-    return again / total, hard / total, good / total, easy / total
-
-
-def _rwkv_simulation_grade(
-    probabilities: tuple[float, float, float, float],
-    card_id: int,
-    day: int,
-    reps: int,
-) -> int:
-    threshold = _rwkv_simulation_unit_hash(card_id, day, reps)
-    cumulative = 0.0
-    for index, probability in enumerate(probabilities, start=1):
-        cumulative += probability
-        if threshold <= cumulative:
-            return index
-    return 4
-
-
-def _rwkv_simulation_unit_hash(card_id: int, day: int, reps: int) -> float:
-    value = (card_id & 0xFFFFFFFFFFFFFFFF) ^ ((day + 1) * 0x9E3779B185EBCA87)
-    value ^= (reps + 1) * 0x165667B19E3779F9
-    value &= 0xFFFFFFFFFFFFFFFF
-    value ^= value >> 33
-    value = (value * 0xFF51AFD7ED558CCD) & 0xFFFFFFFFFFFFFFFF
-    value ^= value >> 33
-    value = (value * 0xC4CEB9FE1A85EC53) & 0xFFFFFFFFFFFFFFFF
-    value ^= value >> 33
-    return value / 0xFFFFFFFFFFFFFFFF
-
-
-def _rwkv_simulator_bucket(retrievability: float) -> int:
-    if not math.isfinite(retrievability):
-        return _RWKV_SIMULATOR_BUCKET_COUNT - 1
-    return min(
-        _RWKV_SIMULATOR_BUCKET_COUNT - 1,
-        max(0, int(retrievability * _RWKV_SIMULATOR_BUCKET_COUNT)),
-    )
-
-
-def _rwkv_simulator_ui_bucket(retrievability: float) -> int:
-    if not math.isfinite(retrievability):
-        return _RWKV_SIMULATOR_BUCKET_COUNT - 1
-    clamped = max(0.0, min(1.0, retrievability))
-    base_index = int(min(clamped * 100.0, 99.9999) / 5.0)
-    return _RWKV_SIMULATOR_BUCKET_COUNT - 1 - base_index
-
-
-def _rwkv_input_elapsed_days(review_input: RwkvReviewInput) -> int:
-    elapsed_days = review_input.current_elapsed_days
-    if isinstance(elapsed_days, int) and not isinstance(elapsed_days, bool):
-        return max(0, elapsed_days)
-    return 0
-
-
-def _valid_retrievability_or_default(value: object, default: float) -> float:
-    return cast(float, value) if _valid_probability(value) else default
-
-
-def _rwkv_s90_weight(current_s90: float | None) -> float:
-    if current_s90 is None or current_s90 <= 0:
-        return 1.0
-    return 1.0 - math.exp((-8.0 / 365.0) * current_s90)
-
-
 def reschedule_rwkv_review_cards_with_progress(
     mw: object,
     *,
@@ -19274,7 +16150,13 @@ def reschedule_rwkv_review_cards_with_progress(
             on_op_finished(cast(Any, mw), cast(Any, result.changes), None)
         return
 
+    from aqt.operations import CollectionSession
+
+    operation = CollectionSession(cast(Any, mw))
+
     def start_reschedule() -> None:
+        if not operation.is_current():
+            return
         parent = cast(QWidget | None, mw)
         start = time.monotonic()
 
@@ -19284,6 +16166,8 @@ def reschedule_rwkv_review_cards_with_progress(
             maximum: int | None,
         ) -> None:
             def update() -> None:
+                if not operation.is_current():
+                    return
                 progress_manager = getattr(mw, "progress", None)
                 update_progress = getattr(progress_manager, "update", None)
                 if callable(update_progress):
@@ -19324,7 +16208,7 @@ def reschedule_rwkv_review_cards_with_progress(
             else:
                 tooltip("RWKV reschedule could not be started.", parent=parent)
 
-        with_progress(
+        operation.with_progress(
             reschedule,
             done,
             parent=parent,
@@ -22267,87 +19151,6 @@ def _current_embedded_rwkv_model_path() -> Path | None:
     return Path(model_path) if model_path else embedded_rwkv_model_path()
 
 
-def _encode_rwkv_cache_snapshot(
-    snapshot: RwkvBackendCacheSnapshot,
-) -> dict[str, object]:
-    return {
-        "cardStates": _encode_state_map(snapshot.card_states),
-        "noteStates": _encode_state_map(snapshot.note_states),
-        "deckStates": _encode_state_map(snapshot.deck_states),
-        "presetStates": _encode_state_map(snapshot.preset_states),
-        "globalState": _encode_bytes(snapshot.global_state),
-        "runtimeState": _encode_bytes(snapshot.runtime_state),
-    }
-
-
-def _decode_rwkv_cache_snapshot(
-    payload: dict[str, object],
-) -> RwkvBackendCacheSnapshot:
-    snapshot = payload.get("snapshot")
-    if not isinstance(snapshot, dict):
-        raise ValueError("missing RWKV cache snapshot")
-
-    return RwkvBackendCacheSnapshot(
-        card_states=_decode_state_map(snapshot.get("cardStates")),
-        note_states=_decode_state_map(snapshot.get("noteStates")),
-        deck_states=_decode_state_map(snapshot.get("deckStates")),
-        preset_states=_decode_state_map(snapshot.get("presetStates")),
-        global_state=_decode_optional_bytes(snapshot.get("globalState")),
-        runtime_state=_decode_optional_bytes(snapshot.get("runtimeState")),
-    )
-
-
-def _encode_state_map(states: dict[int, bytes]) -> dict[str, str]:
-    return {str(key): _encode_bytes(value) or "" for key, value in states.items()}
-
-
-def _decode_state_map(value: object) -> dict[int, bytes]:
-    if not isinstance(value, dict):
-        return {}
-
-    states: dict[int, bytes] = {}
-    for key, state in value.items():
-        if isinstance(key, str) and isinstance(state, str):
-            states[int(key)] = base64.b64decode(state.encode("ascii"))
-    return states
-
-
-def _encode_bytes(value: bytes | None) -> str | None:
-    if value is None:
-        return None
-    return base64.b64encode(value).decode("ascii")
-
-
-def _decode_optional_bytes(value: object) -> bytes | None:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError("invalid RWKV cache byte value")
-    return base64.b64decode(value.encode("ascii"))
-
-
-def _decode_int_map(value: object) -> dict[int, int]:
-    if not isinstance(value, dict):
-        return {}
-    return {
-        int(key): int(item)
-        for key, item in value.items()
-        if isinstance(key, str) and isinstance(item, int)
-    }
-
-
-def _int_value(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def _float_value(value: object) -> float | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int | float):
-        return float(value) if math.isfinite(value) else None
-    return None
-
-
 def _atomic_write_stream(
     path: Path,
     write: Callable[[_RwkvBinaryStream], None],
@@ -22412,278 +19215,6 @@ def _remove_rwkv_state_cache_store_sidecar_files(path: Path) -> None:
         candidate.unlink(missing_ok=True)
 
 
-class _RwkvBinaryReader:
-    def __init__(self, data: bytes | mmap.mmap) -> None:
-        self._data = data
-        self._offset = 0
-
-    def remaining(self) -> int:
-        return len(self._data) - self._offset
-
-    def bytes(self, size: int) -> bytes:
-        if size < 0 or self._offset + size > len(self._data):
-            raise ValueError("truncated RWKV cache binary data")
-        value = self._data[self._offset : self._offset + size]
-        self._offset += size
-        return value
-
-    def skip(self, size: int) -> None:
-        if size < 0 or self._offset + size > len(self._data):
-            raise ValueError("truncated RWKV cache binary data")
-        self._offset += size
-
-    def u8(self) -> int:
-        return self.bytes(1)[0]
-
-    def u32(self) -> int:
-        return struct.unpack("<I", self.bytes(4))[0]
-
-    def i64(self) -> int:
-        return struct.unpack("<q", self.bytes(8))[0]
-
-    def expect_end(self) -> None:
-        if self.remaining():
-            raise ValueError("trailing RWKV cache binary data")
-
-
-class _RwkvBinaryStream(Protocol):
-    def write(self, data: bytes, /) -> int: ...
-
-
-_RwkvBinaryOutput = bytearray | _RwkvBinaryStream
-
-
-def _write_raw(out: _RwkvBinaryOutput, value: bytes) -> None:
-    if isinstance(out, bytearray):
-        out.extend(value)
-        return
-    written = out.write(value)
-    if written != len(value):
-        raise OSError(f"short RWKV cache write: {written} of {len(value)} bytes")
-
-
-def _write_u8(out: _RwkvBinaryOutput, value: int) -> None:
-    _write_raw(out, bytes((value & 0xFF,)))
-
-
-def _write_u32(out: _RwkvBinaryOutput, value: int) -> None:
-    _write_raw(out, struct.pack("<I", value))
-
-
-def _write_i64(out: _RwkvBinaryOutput, value: int) -> None:
-    _write_raw(out, struct.pack("<q", value))
-
-
-def _write_bytes(out: _RwkvBinaryOutput, value: bytes) -> None:
-    _write_u32(out, len(value))
-    _write_raw(out, value)
-
-
-def _read_bytes(reader: _RwkvBinaryReader) -> bytes:
-    return reader.bytes(reader.u32())
-
-
-def _write_optional_bytes(out: _RwkvBinaryOutput, value: bytes | None) -> None:
-    if value is None:
-        _write_u8(out, 0)
-    else:
-        _write_u8(out, 1)
-        _write_bytes(out, value)
-
-
-def _read_optional_bytes(reader: _RwkvBinaryReader) -> bytes | None:
-    marker = reader.u8()
-    if marker == 0:
-        return None
-    if marker != 1:
-        raise ValueError("invalid optional bytes marker")
-    return _read_bytes(reader)
-
-
-def _write_optional_i64(out: _RwkvBinaryOutput, value: int | None) -> None:
-    _write_raw(out, b"\0" if value is None else struct.pack("<Bq", 1, value))
-
-
-def _read_optional_i64(reader: _RwkvBinaryReader) -> int | None:
-    marker = reader.u8()
-    if marker == 0:
-        return None
-    if marker != 1:
-        raise ValueError("invalid optional integer marker")
-    return reader.i64()
-
-
-def _write_optional_string(out: _RwkvBinaryOutput, value: str | None) -> None:
-    if value is None:
-        _write_raw(out, b"\0")
-    else:
-        encoded = value.encode("utf8")
-        _write_raw(out, struct.pack("<BI", 1, len(encoded)) + encoded)
-
-
-def _read_optional_string(reader: _RwkvBinaryReader) -> str | None:
-    marker = reader.u8()
-    if marker == 0:
-        return None
-    if marker != 1:
-        raise ValueError("invalid optional string marker")
-    return _read_bytes(reader).decode("utf8")
-
-
-def _write_json(out: _RwkvBinaryOutput, value: dict[str, object]) -> None:
-    _write_bytes(
-        out,
-        json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf8"),
-    )
-
-
-def _read_json(reader: _RwkvBinaryReader) -> dict[str, object]:
-    value = json.loads(_read_bytes(reader).decode("utf8"))
-    if not isinstance(value, dict):
-        raise ValueError("invalid RWKV cache JSON payload")
-    return value
-
-
-def _write_state_map(
-    out: _RwkvBinaryOutput,
-    states: dict[int, bytes],
-) -> None:
-    _write_u32(out, len(states))
-    for key, state in sorted(states.items()):
-        _write_i64(out, key)
-        _write_bytes(out, state)
-
-
-def _read_state_map(reader: _RwkvBinaryReader) -> dict[int, bytes]:
-    states: dict[int, bytes] = {}
-    for _ in range(reader.u32()):
-        key = reader.i64()
-        states[key] = _read_bytes(reader)
-    return states
-
-
-def _skip_state_map(reader: _RwkvBinaryReader) -> None:
-    for _ in range(reader.u32()):
-        reader.i64()
-        reader.skip(reader.u32())
-
-
-def _write_int_map(out: _RwkvBinaryOutput, values: dict[int, int]) -> None:
-    _write_u32(out, len(values))
-    for key, value in sorted(values.items()):
-        _write_i64(out, key)
-        _write_i64(out, value)
-
-
-def _read_int_map_binary(reader: _RwkvBinaryReader) -> dict[int, int]:
-    values: dict[int, int] = {}
-    for _ in range(reader.u32()):
-        key = reader.i64()
-        values[key] = reader.i64()
-    return values
-
-
-def _skip_int_map_binary(reader: _RwkvBinaryReader) -> None:
-    reader.skip(reader.u32() * 16)
-
-
-def _encode_int_map_binary(values: dict[int, int]) -> bytes:
-    out = bytearray()
-    _write_int_map(out, values)
-    return bytes(out)
-
-
-def _decode_int_map_binary(data: bytes) -> dict[int, int]:
-    reader = _RwkvBinaryReader(data)
-    values = _read_int_map_binary(reader)
-    reader.expect_end()
-    return values
-
-
-def _encode_rwkv_state_cache_history_maps(
-    history: RwkvHistoricalReviewInputs,
-) -> tuple[bytes, bytes, bytes]:
-    return (
-        _encode_int_map_binary(history.previous_review_id_by_card),
-        _encode_int_map_binary(history.previous_interval_days_by_card),
-        _encode_int_map_binary(history.review_count_by_card),
-    )
-
-
-def _write_cache_snapshot_binary(
-    out: _RwkvBinaryOutput,
-    snapshot: RwkvBackendCacheSnapshot,
-) -> None:
-    _write_state_map(out, snapshot.card_states)
-    _write_state_map(out, snapshot.note_states)
-    _write_state_map(out, snapshot.deck_states)
-    _write_state_map(out, snapshot.preset_states)
-    _write_optional_bytes(out, snapshot.global_state)
-    _write_optional_bytes(out, snapshot.runtime_state)
-
-
-def _read_cache_snapshot_binary(
-    reader: _RwkvBinaryReader,
-) -> RwkvBackendCacheSnapshot:
-    return RwkvBackendCacheSnapshot(
-        card_states=_read_state_map(reader),
-        note_states=_read_state_map(reader),
-        deck_states=_read_state_map(reader),
-        preset_states=_read_state_map(reader),
-        global_state=_read_optional_bytes(reader),
-        runtime_state=_read_optional_bytes(reader),
-    )
-
-
-def _skip_optional_bytes(reader: _RwkvBinaryReader) -> None:
-    marker = reader.u8()
-    if marker == 0:
-        return
-    if marker != 1:
-        raise ValueError("invalid optional bytes marker")
-    reader.skip(reader.u32())
-
-
-def _skip_cache_snapshot_binary(reader: _RwkvBinaryReader) -> None:
-    _skip_state_map(reader)
-    _skip_state_map(reader)
-    _skip_state_map(reader)
-    _skip_state_map(reader)
-    _skip_optional_bytes(reader)
-    _skip_optional_bytes(reader)
-
-
-def _encode_rwkv_state_cache_snapshot_file(
-    *,
-    metadata: dict[str, object],
-    snapshot: RwkvBackendCacheSnapshot,
-    history: RwkvHistoricalReviewInputs,
-) -> bytes:
-    out = bytearray()
-    _write_rwkv_state_cache_snapshot_file(
-        out,
-        metadata=metadata,
-        snapshot=snapshot,
-        history=history,
-    )
-    return bytes(out)
-
-
-def _write_rwkv_state_cache_snapshot_file(
-    out: _RwkvBinaryOutput,
-    *,
-    metadata: dict[str, object],
-    snapshot: RwkvBackendCacheSnapshot,
-    history: RwkvHistoricalReviewInputs,
-) -> None:
-    _write_raw(out, _RWKV_STATE_CACHE_SNAPSHOT_MAGIC)
-    _write_json(out, metadata)
-    _write_cache_snapshot_binary(out, snapshot)
-    _write_int_map(out, history.previous_review_id_by_card)
-    _write_int_map(out, history.previous_interval_days_by_card)
-    _write_int_map(out, history.review_count_by_card)
-
-
 def _atomic_write_rwkv_state_cache_snapshot(
     path: Path,
     *,
@@ -22721,170 +19252,6 @@ def _atomic_write_rwkv_state_cache_snapshot_from_runtime(
         _write_int_map(file, history.review_count_by_card)
 
     _atomic_write_stream(path, write)
-
-
-def _decode_rwkv_state_cache_snapshot_file(
-    data: bytes | mmap.mmap,
-) -> tuple[dict[str, object], RwkvBackendCacheSnapshot, RwkvHistoricalReviewInputs]:
-    reader = _RwkvBinaryReader(data)
-    if (
-        reader.bytes(len(_RWKV_STATE_CACHE_SNAPSHOT_MAGIC))
-        != _RWKV_STATE_CACHE_SNAPSHOT_MAGIC
-    ):
-        raise ValueError("invalid RWKV state cache snapshot header")
-    metadata = _read_json(reader)
-    snapshot = _read_cache_snapshot_binary(reader)
-    previous_ids = _read_int_map_binary(reader)
-    previous_intervals = _read_int_map_binary(reader)
-    review_counts = _read_int_map_binary(reader)
-    reader.expect_end()
-    history = RwkvHistoricalReviewInputs(
-        reviews=[],
-        review_ids=[],
-        previous_review_id_by_card=previous_ids,
-        previous_interval_days_by_card=previous_intervals,
-        review_count_by_card=review_counts,
-        last_review_id=_int_value(metadata.get("lastReviewId")) or 0,
-        review_count=_int_value(metadata.get("reviewCount")) or 0,
-        history_hash=str(
-            metadata.get("historyHash", _RWKV_STATE_CACHE_EMPTY_HISTORY_HASH)
-        ),
-        replay_key=str(metadata.get("replayKey", "")),
-    )
-    return metadata, snapshot, history
-
-
-@contextmanager
-def _mmap_rwkv_state_cache_file(path: Path) -> Iterator[mmap.mmap]:
-    with path.open("rb") as file:
-        with mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            yield data
-
-
-def _read_rwkv_state_cache_snapshot_file(
-    path: Path,
-) -> tuple[dict[str, object], RwkvBackendCacheSnapshot, RwkvHistoricalReviewInputs]:
-    with _mmap_rwkv_state_cache_file(path) as data:
-        return _decode_rwkv_state_cache_snapshot_file(data)
-
-
-def _validate_rwkv_state_cache_snapshot_file(path: Path) -> dict[str, object]:
-    with _mmap_rwkv_state_cache_file(path) as data:
-        reader = _RwkvBinaryReader(data)
-        if (
-            reader.bytes(len(_RWKV_STATE_CACHE_SNAPSHOT_MAGIC))
-            != _RWKV_STATE_CACHE_SNAPSHOT_MAGIC
-        ):
-            raise ValueError("invalid RWKV state cache snapshot header")
-        metadata = _read_json(reader)
-        _skip_cache_snapshot_binary(reader)
-        _skip_int_map_binary(reader)
-        _skip_int_map_binary(reader)
-        _skip_int_map_binary(reader)
-        reader.expect_end()
-        return metadata
-
-
-def _rwkv_empty_deltas_log() -> bytes:
-    return _RWKV_STATE_CACHE_DELTAS_MAGIC
-
-
-def _write_review_input(out: bytearray, review_input: RwkvReviewInput) -> None:
-    identity = review_input.identity
-    _write_i64(out, identity.card_id)
-    _write_optional_i64(out, identity.note_id)
-    _write_optional_i64(out, identity.deck_id)
-    _write_optional_i64(out, identity.preset_id)
-    _write_u8(out, 1 if review_input.is_query else 0)
-    _write_optional_i64(out, review_input.ease)
-    _write_optional_i64(out, review_input.duration_millis)
-    _write_optional_i64(out, review_input.card_type)
-    _write_optional_i64(out, review_input.card_queue)
-    _write_optional_i64(out, review_input.card_due)
-    _write_optional_i64(out, review_input.interval_days)
-    _write_optional_i64(out, review_input.ease_factor)
-    _write_optional_i64(out, review_input.reps)
-    _write_optional_i64(out, review_input.lapses)
-    _write_optional_i64(out, review_input.day_offset)
-    _write_optional_string(out, review_input.current_state_kind)
-    _write_optional_string(out, review_input.current_normal_state_kind)
-    _write_optional_i64(out, review_input.current_elapsed_days)
-    _write_optional_i64(out, review_input.current_elapsed_seconds)
-
-
-def _read_review_input(reader: _RwkvBinaryReader) -> RwkvReviewInput:
-    return RwkvReviewInput(
-        identity=RwkvReviewIdentity(
-            card_id=reader.i64(),
-            note_id=_read_optional_i64(reader),
-            deck_id=_read_optional_i64(reader),
-            preset_id=_read_optional_i64(reader),
-        ),
-        is_query=bool(reader.u8()),
-        ease=_read_optional_i64(reader),
-        duration_millis=_read_optional_i64(reader),
-        card_type=_read_optional_i64(reader),
-        card_queue=_read_optional_i64(reader),
-        card_due=_read_optional_i64(reader),
-        interval_days=_read_optional_i64(reader),
-        ease_factor=_read_optional_i64(reader),
-        reps=_read_optional_i64(reader),
-        lapses=_read_optional_i64(reader),
-        day_offset=_read_optional_i64(reader),
-        current_state_kind=_read_optional_string(reader),
-        current_normal_state_kind=_read_optional_string(reader),
-        current_elapsed_days=_read_optional_i64(reader),
-        current_elapsed_seconds=_read_optional_i64(reader),
-    )
-
-
-def _encode_rwkv_delta_record(review_id: int, review_input: RwkvReviewInput) -> bytes:
-    out = bytearray()
-    _write_i64(out, review_id)
-    _write_review_input(out, review_input)
-    return bytes(out)
-
-
-def _rwkv_history_hash_is_valid(value: object) -> bool:
-    return (
-        isinstance(value, str)
-        and len(value) == 64
-        and re.fullmatch(r"[0-9a-f]{64}", value) is not None
-    )
-
-
-def _rwkv_history_hash_after_review(
-    previous_hash: str,
-    review_id: int,
-    review_input: RwkvReviewInput,
-) -> str:
-    if not _rwkv_history_hash_is_valid(previous_hash):
-        raise ValueError("invalid RWKV history hash")
-
-    digest = hashlib.sha256()
-    digest.update(_RWKV_STATE_CACHE_HISTORY_HASH_DOMAIN)
-    digest.update(bytes.fromhex(previous_hash))
-    digest.update(_encode_rwkv_delta_record(review_id, review_input))
-    return digest.hexdigest()
-
-
-def _write_rwkv_delta_record_frame(
-    out: bytearray,
-    review_id: int,
-    review_input: RwkvReviewInput,
-) -> None:
-    payload = _encode_rwkv_delta_record(review_id, review_input)
-    _write_u32(out, len(payload))
-    out.extend(payload)
-    _write_u32(out, zlib.crc32(payload) & 0xFFFFFFFF)
-
-
-def _decode_rwkv_delta_record(data: bytes) -> tuple[int, RwkvReviewInput]:
-    reader = _RwkvBinaryReader(data)
-    review_id = reader.i64()
-    review_input = _read_review_input(reader)
-    reader.expect_end()
-    return review_id, review_input
 
 
 def _append_rwkv_delta_records(
@@ -23629,27 +19996,6 @@ def _historical_rwkv_review_inputs(  # noqa: PLR0913
     )
 
 
-def _historical_rwkv_recovery_cutoff(
-    rows: Sequence[Sequence[object]],
-    retained_start_by_card: Mapping[int, tuple[int, bool]],
-    after_review_id: int | None,
-) -> int | None:
-    for index in range(len(rows) - 1, -1, -1):
-        row = rows[index]
-        if (
-            _benchmark_retained_historical_review_state(
-                index, row, retained_start_by_card
-            )
-            is None
-            or len(row) < 9
-            or not isinstance(row[0], int)
-            or (after_review_id is not None and row[0] <= after_review_id)
-        ):
-            continue
-        return row[0] - _RWKV_STATE_CACHE_CHECKPOINT_MAX_AGE_MILLIS
-    return None
-
-
 def _historical_rwkv_replay_rows(
     reviewer: object,
     *,
@@ -23760,19 +20106,6 @@ def _report_rwkv_review_input_prepare_progress(
         min(processed, total),
         total,
     )
-
-
-def _historical_rwkv_review_card_ids(rows: Iterable[Sequence[object]]) -> list[int]:
-    card_ids: list[int] = []
-    seen: set[int] = set()
-    for row in rows:
-        if len(row) < 2:
-            continue
-        card_id = row[1]
-        if isinstance(card_id, int) and card_id not in seen:
-            seen.add(card_id)
-            card_ids.append(card_id)
-    return card_ids
 
 
 def _historical_deck_configs_by_deck_id(
@@ -23923,36 +20256,6 @@ def _historical_preset_rule_card_ids(
     return frozenset(card_id for card_id in card_ids if isinstance(card_id, int))
 
 
-def _historical_preset_id_for_review(
-    rules: Sequence[RwkvHistoricalPresetRule],
-    *,
-    card_id: int,
-    interval_days: int,
-    review_count: int,
-) -> str | None:
-    for rule in rules:
-        if rule.card_ids is not None and card_id not in rule.card_ids:
-            continue
-        if rule.min_reps is not None and review_count < rule.min_reps:
-            continue
-        if rule.max_reps is not None and review_count > rule.max_reps:
-            continue
-        if (
-            rule.min_interval_days is not None
-            and interval_days < rule.min_interval_days
-        ):
-            continue
-        if (
-            rule.max_interval_days is not None
-            and interval_days > rule.max_interval_days
-        ):
-            continue
-
-        return rule.preset_id
-
-    return None
-
-
 def _historical_rwkv_review_rows(
     reviewer: object,
     *,
@@ -24088,42 +20391,13 @@ def _historical_rwkv_review_count_through(
     *,
     deck_id: int | None = None,
 ) -> int:
-    col = _collection(reviewer)
-    db = getattr(col, "db", None)
-    scalar = getattr(db, "scalar", None)
-    if not callable(scalar):
+    backend = getattr(_collection(reviewer), "_backend", None)
+    count = getattr(backend, "rwkv_historical_review_count", None)
+    if not callable(count):
         return 0
-
-    deck_ids = _deck_tree_ids(reviewer, deck_id)
-    effective_deck_sql = "(case when c.odid != 0 then c.odid else c.did end)"
-    deck_clause = f"and {effective_deck_sql} in {ids2str(deck_ids)}" if deck_ids else ""
-    value = scalar(
-        f"""
-with eligible as (
-  select
-    r.id,
-    r.cid,
-    r.type,
-    lag(r.type) over (partition by r.cid order by r.id) as previous_type
-  from revlog r
-  join cards c on c.id = r.cid
-  where {_rwkv_historical_answer_sql_condition("r")}
-    {deck_clause}
-), retained_starts as (
-  select cid, max(id) as start_id
-  from eligible
-  where type = 0 and (previous_type is null or previous_type != 0)
-  group by cid
-)
-select count()
-from eligible e
-join retained_starts s on s.cid = e.cid
-where e.id >= s.start_id
-  and e.id <= ?
-""",
-        last_review_id,
+    return count(
+        last_review_id=last_review_id, deck_ids=_deck_tree_ids(reviewer, deck_id)
     )
-    return value if isinstance(value, int) else 0
 
 
 def _deck_tree_ids(reviewer: object, deck_id: int | None) -> list[int]:
@@ -24148,121 +20422,6 @@ def _deck_tree_ids(reviewer: object, deck_id: int | None) -> list[int]:
         if isinstance(value, int) and not isinstance(value, bool)
     ]
     return valid_ids or [deck_id]
-
-
-def _historical_review_day_offset(
-    review_id: int,
-    *,
-    days_elapsed: int,
-    next_day_at: int,
-) -> int:
-    review_secs = review_id // 1000
-    days_before_today = max(0, next_day_at - 1 - review_secs) // 86_400
-    return max(0, days_elapsed - days_before_today)
-
-
-def _benchmark_retained_historical_review_rows(
-    rows: Sequence[Sequence[object]],
-    *,
-    preserved_learning_start_cutoffs: Mapping[int, int] | None = None,
-) -> list[tuple[Sequence[object], int]]:
-    retained_start_by_card = _benchmark_retained_historical_review_starts(
-        rows,
-        preserved_learning_start_cutoffs=preserved_learning_start_cutoffs,
-    )
-    return [
-        (row, historical_state)
-        for index, row in enumerate(rows)
-        if (
-            historical_state := _benchmark_retained_historical_review_state(
-                index,
-                row,
-                retained_start_by_card,
-            )
-        )
-        is not None
-    ]
-
-
-def _benchmark_retained_historical_review_starts(
-    rows: Sequence[Sequence[object]],
-    *,
-    preserved_learning_start_cutoffs: Mapping[int, int] | None = None,
-) -> dict[int, tuple[int, bool]]:
-    retained_start_by_card: dict[int, tuple[int, bool]] = {}
-    previous_kind_by_card: dict[int, int] = {}
-    preserved_learning_start_cutoffs = preserved_learning_start_cutoffs or {}
-
-    for index, row in enumerate(rows):
-        if len(row) < 7:
-            continue
-        review_id = row[0]
-        card_id = row[1]
-        review_kind = row[6]
-        if (
-            not isinstance(review_id, int)
-            or not isinstance(card_id, int)
-            or not isinstance(review_kind, int)
-        ):
-            continue
-        retained_start_by_card.setdefault(card_id, (index, False))
-        previous_kind = previous_kind_by_card.get(card_id)
-        preserved_after = preserved_learning_start_cutoffs.get(card_id)
-        preserve_learning_start = (
-            isinstance(preserved_after, int) and review_id > preserved_after
-        )
-        if review_kind == 0 and previous_kind != 0 and not preserve_learning_start:
-            retained_start_by_card[card_id] = (index, True)
-        previous_kind_by_card[card_id] = review_kind
-
-    return retained_start_by_card
-
-
-def _benchmark_retained_historical_review_state(
-    index: int,
-    row: Sequence[object],
-    retained_start_by_card: Mapping[int, tuple[int, bool]],
-) -> int | None:
-    if len(row) < 7:
-        return None
-    card_id = row[1]
-    review_kind = row[6]
-    if not isinstance(card_id, int) or not isinstance(review_kind, int):
-        return None
-    start_index, starts_with_learning = retained_start_by_card[card_id]
-    if index < start_index:
-        return None
-    return _historical_review_state(
-        review_kind,
-        is_learning_start=starts_with_learning and index == start_index,
-    )
-
-
-def _historical_review_state(
-    review_kind: int,
-    *,
-    is_learning_start: bool = False,
-) -> int:
-    # The dataset builder increments raw revlog kinds before RWKV scales them.
-    return 0 if is_learning_start else review_kind + 1
-
-
-def _historical_review_queue(review_kind: int) -> int:
-    if review_kind == 0:
-        return int(QUEUE_TYPE_LRN)
-    if review_kind == 2:
-        return int(QUEUE_TYPE_DAY_LEARN_RELEARN)
-    return int(QUEUE_TYPE_REV)
-
-
-def _historical_review_state_kinds(review_kind: int) -> tuple[str | None, str | None]:
-    if review_kind == 0:
-        return "normal", "learning"
-    if review_kind == 2:
-        return "normal", "relearning"
-    if review_kind == 3:
-        return "filtered", None
-    return "normal", "review"
 
 
 def _rwkv_review_config_enabled(deck_config: dict[str, object]) -> bool:
@@ -30815,111 +26974,6 @@ def _scheduling_state_elapsed(
 def _int_attr(instance: object, attr: str) -> int | None:
     value = getattr(instance, attr, None)
     return value if isinstance(value, int) else None
-
-
-def _entity_state(states: dict[int, object | None], key: int | None) -> object | None:
-    return states.get(key) if key is not None else None
-
-
-def _set_entity_state(
-    states: dict[int, object | None],
-    key: int | None,
-    state: object | None,
-) -> None:
-    if key is not None:
-        states[key] = state
-
-
-def _has_interval_overrides(overrides: RwkvIntervalOverride) -> bool:
-    return all(
-        interval is not None
-        for interval in (
-            overrides.again,
-            overrides.hard,
-            overrides.good,
-            overrides.easy,
-        )
-    )
-
-
-def _validate_recall_points(points: Sequence[RwkvRecallPoint]) -> None:
-    previous_elapsed_days: float | None = None
-
-    for point in points:
-        if not math.isfinite(point.elapsed_days) or point.elapsed_days < 0:
-            raise ValueError("elapsed_days must be finite and non-negative")
-        if not _valid_probability(point.retrievability):
-            raise ValueError("retrievability must be between 0 and 1")
-        if (
-            previous_elapsed_days is not None
-            and point.elapsed_days <= previous_elapsed_days
-        ):
-            raise ValueError("elapsed_days must be unique")
-        previous_elapsed_days = point.elapsed_days
-
-
-def _recall_curve_is_monotonic(
-    points: Sequence[RwkvRecallPoint],
-    *,
-    tolerance: float,
-) -> bool:
-    previous = points[0]
-    for point in points[1:]:
-        if point.retrievability > previous.retrievability + tolerance:
-            return False
-        previous = point
-
-    return True
-
-
-def _valid_probability(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-        and 0 <= value <= 1
-    )
-
-
-def _interpolated_elapsed_days(
-    previous: RwkvRecallPoint,
-    point: RwkvRecallPoint,
-    target_retention: float,
-) -> float:
-    recall_delta = previous.retrievability - point.retrievability
-    if recall_delta <= 0:
-        return point.elapsed_days
-
-    elapsed_delta = point.elapsed_days - previous.elapsed_days
-    target_fraction = (previous.retrievability - target_retention) / recall_delta
-    return previous.elapsed_days + elapsed_delta * target_fraction
-
-
-def _clamped_interval(elapsed_days: float, max_interval_days: int) -> int:
-    return min(max(1, math.ceil(elapsed_days)), max_interval_days)
-
-
-def _validated_interval(interval: int) -> int:
-    if isinstance(interval, bool) or not isinstance(interval, int) or interval < 1:
-        raise ValueError("interval overrides must be positive day counts")
-    return interval
-
-
-def _validated_unrounded_interval(interval: float) -> float:
-    if (
-        isinstance(interval, bool)
-        or not isinstance(interval, (int, float))
-        or not math.isfinite(interval)
-        or interval <= 0
-    ):
-        raise ValueError("interval overrides must be positive numbers of days")
-    return float(interval)
-
-
-def _whole_days(interval: float | None) -> int | None:
-    if interval is None:
-        return None
-    return max(1, math.ceil(_validated_unrounded_interval(interval)))
 
 
 def _chunks(items: Sequence[_T], size: int) -> Iterator[Sequence[_T]]:

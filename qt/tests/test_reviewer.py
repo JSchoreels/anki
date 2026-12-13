@@ -767,7 +767,6 @@ def test_answer_buttons_wait_for_pending_scheduling_states() -> None:
     reviewer = Reviewer.__new__(Reviewer)
     progress = Progress()
     reviewer.mw = SimpleNamespace(progress=progress)
-    reviewer._states_mutated = True
     reviewer._scheduling_states_pending = True
     reviewer._v3 = SimpleNamespace(states=SchedulingStates())
     reviewer._answerButtons = lambda: (_ for _ in ()).throw(
@@ -808,7 +807,10 @@ def test_answer_card_populates_empty_scheduling_states_before_answering(
         def __init__(self, after_answer: Callable[[], None]) -> None:
             self._after_answer = after_answer
 
-        def success(self, callback: Callable[[object], None]) -> object:
+        def failure(self, callback: Callable[[Exception], None]) -> Operation:
+            return self
+
+        def success(self, callback: Callable[[object], None]) -> Operation:
             return self
 
         def run_in_background(self, *, initiator: object) -> None:
@@ -873,7 +875,10 @@ def test_answer_card_updates_rwkv_state_and_queue_score_before_advancing(
             self._after_answer = after_answer
             self._callback: Callable[[object], None] | None = None
 
-        def success(self, callback: Callable[[object], None]) -> object:
+        def failure(self, callback: Callable[[Exception], None]) -> Operation:
+            return self
+
+        def success(self, callback: Callable[[object], None]) -> Operation:
             self._callback = callback
             return self
 
@@ -3140,7 +3145,10 @@ def test_answer_rwkv_undo_restored_card_uses_rebuilt_queue(
         def __init__(self, after_answer: Callable[[], None]) -> None:
             self._after_answer = after_answer
 
-        def success(self, callback: Callable[[object], None]) -> object:
+        def failure(self, callback: Callable[[Exception], None]) -> Operation:
+            return self
+
+        def success(self, callback: Callable[[object], None]) -> Operation:
             self.callback = callback
             return self
 
@@ -3262,7 +3270,10 @@ def test_answer_card_updates_rwkv_state_used_by_other_card(
             self._after_answer = after_answer
             self._callback: Callable[[object], None] | None = None
 
-        def success(self, callback: Callable[[object], None]) -> object:
+        def failure(self, callback: Callable[[Exception], None]) -> Operation:
+            return self
+
+        def success(self, callback: Callable[[object], None]) -> Operation:
             self._callback = callback
             return self
 

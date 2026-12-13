@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import sys
 import time
@@ -90,6 +91,23 @@ class RustBackend(RustBackendGenerated):
         )
         self._backend = _rsbridge.open_backend(init_msg.SerializeToString())
 
+    def new_collection_handle(self, *, after_full_sync: bool = False) -> RustBackend:
+        """Share global services while binding collection calls to one open."""
+        handle = copy.copy(self)
+        if after_full_sync:
+            backend = self._backend.collection_after_full_sync()
+            if backend is None:
+                raise BackendError(
+                    "Collection could not be reopened after full sync", None, None, None
+                )
+            handle._backend = backend
+        else:
+            handle._backend = self._backend.new_collection_handle()
+        return handle
+
+    def collection_is_open(self) -> bool:
+        return self._backend.collection_is_open()
+
     @staticmethod
     def syncserver() -> None:
         _rsbridge.syncserver()
@@ -105,7 +123,7 @@ class RustBackend(RustBackendGenerated):
         return self._db_command(dict(kind="executemany", sql=sql, args=args))
 
     def db_begin(self) -> None:
-        return self._db_command(dict(kind="begin"))
+        return self._db_command(dict(kind="begin", bind_to_thread=True))
 
     def db_commit(self) -> None:
         return self._db_command(dict(kind="commit"))

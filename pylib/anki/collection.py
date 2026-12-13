@@ -293,6 +293,8 @@ class AddNoteRequest:
 
 
 class Collection(DeprecatedNamesMixin):
+    _backend: RustBackend
+    _session_id: object | None
     sched: V3Scheduler | DummyScheduler
 
     @staticmethod
@@ -306,7 +308,7 @@ class Collection(DeprecatedNamesMixin):
         backend: RustBackend | None = None,
         server: bool = False,
     ) -> None:
-        self._backend = backend or RustBackend(server=server)
+        self._backend_root = backend or RustBackend(server=server)
         self.db: DBProxy | None = None
         self._last_sync_remote_collection_changed: bool | None = None
         # Sticky: set when a sync brought remote changes, cleared only once the
@@ -316,7 +318,7 @@ class Collection(DeprecatedNamesMixin):
         self.path = os.path.abspath(path)
         self.reopen()
 
-        self.tr = Translations(weakref.ref(self._backend))
+        self.tr = Translations(weakref.ref(self._backend_root))
         self.media = MediaManager(self, server)
         self.models = ModelManager(self)
         self.decks = DeckManager(self)
@@ -436,10 +438,17 @@ class Collection(DeprecatedNamesMixin):
         "Disconnect from DB."
         if self.db:
             self._clear_caches()
-            self._backend.close_collection(
-                downgrade_to_schema11=downgrade,
-            )
+            try:
+                self._backend.close_collection(downgrade_to_schema11=downgrade)
+            except BaseException:
+                # A conversion error consumes the collection, but a rejected
+                # close (e.g. during db.transact) leaves it open.
+                if not self._backend.collection_is_open():
+                    self.db = None
+                    self._session_id = None
+                raise
             self.db = None
+            self._session_id = None
 
     def close_for_full_sync(self) -> None:
         # save and cleanup, but backend will take care of collection close
@@ -457,13 +466,19 @@ class Collection(DeprecatedNamesMixin):
         (media_dir, media_db) = media_paths_from_col_path(self.path)
 
         # connect
-        if not after_full_sync:
-            self._backend.open_collection(
+        if after_full_sync:
+            handle = self._backend.new_collection_handle(after_full_sync=True)
+        else:
+            handle = self._backend_root.new_collection_handle()
+            handle.open_collection(
                 collection_path=self.path,
                 media_folder_path=media_dir,
                 media_db_path=media_db,
             )
-        self.db = DBProxy(weakref.proxy(self._backend))
+        self._backend = handle
+        self._session_id = object()
+        col = self.weakref()
+        self.db = DBProxy(handle, on_rollback=lambda: col._clear_caches())
         if after_full_sync:
             self._load_scheduler()
 
@@ -521,10 +536,17 @@ class Collection(DeprecatedNamesMixin):
     def export_collection_package(
         self, out_path: str, include_media: bool, legacy: bool
     ) -> None:
+        db = self.db
         self.close_for_full_sync()
-        self._backend.export_collection_package(
-            out_path=out_path, include_media=include_media, legacy=legacy
-        )
+        try:
+            self._backend.export_collection_package(
+                out_path=out_path, include_media=include_media, legacy=legacy
+            )
+        except BaseException:
+            # A rejected export leaves the transaction owner's handle intact.
+            if self._backend.collection_is_open():
+                self.db = db
+            raise
 
     def export_campaign_package(
         self,

@@ -46,6 +46,10 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 
 #### Fixes
 
+- Delayed custom scheduling results can no longer change the next card. If an answer fails, the reviewer reloads the queue. If an RWKV update fails after the answer was saved, the review still counts once.
+- Deck Options waits for collection and profile settings to save before starting an RWKV rebuild, calibration or reschedule. If only the profile save fails, Anki tells you what was saved and keeps your unsaved model choices.
+- Viewing RWKV calibration and history keeps Undo and Redo available. Switching profiles also discards queued changes intended for the previous collection.
+- Anki reports failed backups before a full download or during shutdown, and checks each profile’s database version before reporting a successful downgrade.
 - The RWKV status dot stays in sync with the dashboard during loading, recovery and failures. It keeps its color and tooltip when an add-on refreshes the toolbar, including after **Recalc** in AnkiMorphs.
 - Anki closes faster after reviews and writes less temporary data when a backup is due. It also skips duplicate automatic backups after reopening an unchanged collection.
 - With the Big model, RWKV-Curve now schedules on the forgetting curve as it was trained and benchmarked, instead of a simplified version that was about 0.2% less accurate; the curve still never rises after 1 day. Intervals, Card Info and the workload forecast follow. Thanks to @mcgrizzz ([anki-rwkv #5](https://github.com/JSchoreels/anki-rwkv/issues/5)).
@@ -57,6 +61,9 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 <details>
 <summary><strong>Technical details</strong></summary>
 
+- Collection handles and Qt operations are scoped to one open. During a Python `col.db.transact()` callback, nested transactions and conflicting collection calls from other threads now raise `DBError`. A rollback restores the previous Undo and Redo history.
+- SQLite classifies prepared statements for raw SQL invalidation. The Rust scheduler now supplies typed calibration folds and historical review counts. The RWKV module split preserves the existing Python entry points and cache formats.
+- Each reviewer scheduling transform uses a fresh key for reading and updating the answer choices. The desktop Deck Options endpoints acknowledge queued work with HTTP 202 and run dependent actions in the save completion handler.
 - The reviewer, deck counts, session preview and Instant forecasts use the minimum for the current study day first, then the deck override, then the shared preset. A temporary override preserves the deck’s regular target.
 - The RWKV dashboard reads the profile-local prediction caches shared with Search Stats Extended. Calibration and UM+ compare matched reviews, and hiding UM+ groups below 200 reviews leaves both scores unchanged. The daily chart covers 30 study days and reports the number of predictions available alongside the graded review count.
 - The new `rwkv_state_did_change(mw, state, message)` GUI hook publishes the initial RWKV status and changes on the main thread. The same monitor handles scheduler events and checks for external state file changes after one second of inactivity.

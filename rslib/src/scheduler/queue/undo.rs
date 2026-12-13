@@ -5,13 +5,13 @@ use super::LearningQueueEntry;
 use super::QueueEntry;
 use crate::prelude::*;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum UndoableQueueChange {
     CardAnswered(Box<QueueUpdate>),
     CardAnswerUndone(Box<QueueUpdate>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct QueueUpdate {
     pub entry: QueueEntry,
     pub learning_requeue: Option<LearningQueueEntry>,
@@ -22,7 +22,7 @@ pub(crate) struct QueueUpdate {
 
 /// Stores the old learning count and cutoff prior to the
 /// cutoff being adjusted after answering a card.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct CutoffSnapshot {
     pub learning_count: usize,
     pub learning_cutoff: TimestampSecs,

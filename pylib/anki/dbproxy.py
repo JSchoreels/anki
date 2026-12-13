@@ -25,8 +25,14 @@ class DBProxy:
     # Lifecycle
     ###############
 
-    def __init__(self, backend: anki._backend.RustBackend) -> None:
+    def __init__(
+        self,
+        backend: anki._backend.RustBackend,
+        *,
+        on_rollback: Callable[[], None] | None = None,
+    ) -> None:
         self._backend = backend
+        self._on_rollback = on_rollback
 
     # Transactions
     ###############
@@ -40,16 +46,19 @@ class DBProxy:
         completely or not at all.
 
         If the operation throws an exception, the changes will be automatically rolled
-        back.
+        back. Nested transactions and collection calls from other threads
+        raise DBError while the callback is running.
         """
-
+        # A failed begin never acquired a transaction to roll back.
+        self._backend.db_begin()
         try:
-            self._backend.db_begin()
             op()
             self._backend.db_commit()
-        except BaseException as e:
+        except BaseException:
             self._backend.db_rollback()
-            raise e
+            if self._on_rollback:
+                self._on_rollback()
+            raise
 
     # Querying
     ################

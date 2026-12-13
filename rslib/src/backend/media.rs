@@ -14,7 +14,7 @@ impl crate::services::BackendMediaService for Backend {
         input: AddMediaFromUrlRequest,
     ) -> error::Result<AddMediaFromUrlResponse> {
         let rt = self.runtime_handle();
-        let mut guard = self.col.lock().unwrap();
+        let mut guard = self.lock_open_collection()?;
         let col = guard.as_mut().unwrap();
         let media = col.media()?;
         let fut = async move {

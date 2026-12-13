@@ -15,7 +15,7 @@ import {
     UpdateDeckConfigsMode,
 } from "@generated/anki/deck_config_pb";
 import { get } from "svelte/store";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { defaultScheduleCopyOptions } from "./apply-schedule";
 import { DeckOptionsState, ValueTab } from "./lib";
@@ -368,6 +368,25 @@ test("subdeck minimum option is deck-specific and can be applied to descendants"
         state.dataForSaving(UpdateDeckConfigsMode.COMPUTE_ALL_PARAMS).limits
             ?.rwkvApplyRespectSubdeckMinimumsToChildren,
     ).toBe(false);
+});
+
+test("accepted saves keep the one-time subdeck choice until the committed settings reload", async () => {
+    const state = startingState();
+    state.resolveOriginalConfigs();
+    state.rwkvApplyRespectSubdeckMinimumsToChildren.set(true);
+    const post = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 202 }));
+    try {
+        await state.save(UpdateDeckConfigsMode.NORMAL);
+        expect(get(state.rwkvApplyRespectSubdeckMinimumsToChildren)).toBe(true);
+        await state.saveAndRunRwkvAction("reschedule");
+        expect(await state.isModified()).toBe(true);
+        expect(post.mock.calls.map(([url]) => url)).toEqual([
+            "/_anki/updateDeckConfigs",
+            "/_anki/updateDeckConfigsAndRescheduleRwkvCards",
+        ]);
+    } finally {
+        post.mockRestore();
+    }
 });
 
 test("clears incompatible FSRS params across presets for optimize all", () => {

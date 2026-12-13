@@ -51,7 +51,7 @@ impl RwkvHistoryResetMirror {
 }
 
 /// Only used when updating/undoing.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct ConfigEntry {
     pub key: String,
     pub value: Vec<u8>,

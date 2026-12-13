@@ -3,7 +3,9 @@ Copyright: Anki Software, LLC and contributors
 License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 -->
 <script lang="ts">
+    import { RwkvProfileSettings } from "@generated/anki/deck_config_pb";
     import * as tr from "@generated/ftl";
+    import { get } from "svelte/store";
 
     import { onMount } from "svelte";
     import DeckOptionsPage from "../DeckOptionsPage.svelte";
@@ -25,7 +27,16 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             deckOptionsRequireClose({});
         }
     };
-    globalThis.anki.deckOptionsSaved = (): void => {
+    // If only the profile failed, reload the committed collection (including
+    // newly assigned preset IDs), then restore just the unsaved local choices.
+    const profileDraftKey = `deck-options-profile-${data.state.getTargetDeckId()}`;
+    globalThis.anki.deckOptionsSaved = (profileSaveFailed = false): void => {
+        if (profileSaveFailed) {
+            sessionStorage.setItem(
+                profileDraftKey,
+                get(data.state.rwkvProfileSettings).toJsonString(),
+            );
+        }
         location.reload();
     };
 
@@ -38,6 +49,13 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             resolve(page);
         });
         data.state.resolveOriginalConfigs();
+        const draft = sessionStorage.getItem(profileDraftKey);
+        if (draft) {
+            sessionStorage.removeItem(profileDraftKey);
+            data.state.rwkvProfileSettings.set(
+                RwkvProfileSettings.fromJsonString(draft),
+            );
+        }
         deckOptionsReady({});
     });
 </script>

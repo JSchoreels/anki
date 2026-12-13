@@ -4,7 +4,7 @@
 use super::Tag;
 use crate::prelude::*;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum UndoableTagChange {
     Added(Box<Tag>),
     Removed(Box<Tag>),

@@ -47,19 +47,22 @@ from anki.collection import (
     NestedOpChanges,
     OpChanges,
     OpChangesOnly,
-    Progress,
     SearchNode,
 )
 from anki.decks import UpdateDeckConfigs, UpdateDeckConfigsMode
-from anki.scheduler.v3 import SchedulingStatesWithContext, SetSchedulingStatesRequest
+from anki.scheduler.v3 import SetSchedulingStatesRequest
 from anki.stats_pb2 import CardStatsResponse, GraphsRequest
 from anki.utils import dev_mode, from_json_bytes, to_json_bytes
 from aqt import gui_hooks
 from aqt.changenotetype import ChangeNotetypeDialog
 from aqt.deckoptions import DeckOptionsDialog
-from aqt.operations import on_op_finished
+from aqt.deckoptions_save import (
+    _on_update_deck_configs_success,
+    _validate_rwkv_profile_settings,
+    deck_options_progress,
+)
+from aqt.operations import CollectionSession, on_op_finished
 from aqt.operations.deck import update_deck_configs as update_deck_configs_op
-from aqt.progress import ProgressBarUpdate, ProgressUpdate
 from aqt.qt import *
 from aqt.utils import (
     aqt_data_path,
@@ -67,7 +70,6 @@ from aqt.utils import (
     openLink,
     show_info,
     show_warning,
-    tr,
 )
 
 # https://forums.ankiweb.net/t/anki-crash-when-using-a-specific-deck/22266
@@ -700,230 +702,90 @@ def get_deck_configs_for_update() -> bytes:
     from aqt.rwkv_model import model_for_profile, single_model_for_profile
     from aqt.rwkv_precision import state_precision_for_profile
 
-    output = deck_config_pb2.DeckConfigsForUpdate()
-    output.ParseFromString(
-        aqt.mw.col._backend.get_deck_configs_for_update_raw(request.data)
+    session = CollectionSession(aqt.mw)
+    profile = aqt.mw.pm.profile
+    output = deck_config_pb2.DeckConfigsForUpdate.FromString(
+        session.col._backend.get_deck_configs_for_update_raw(request.data)
     )
-    output.rwkv_profile_settings.model = model_for_profile(aqt.mw.pm.profile)
-    output.rwkv_profile_settings.state_precision = state_precision_for_profile(
-        aqt.mw.pm.profile
-    )
-    output.rwkv_profile_settings.single_model = single_model_for_profile(
-        aqt.mw.pm.profile
-    )
-    output.rwkv_collection_counts.cards = aqt.mw.col.card_count()
-    output.rwkv_collection_counts.notes = aqt.mw.col.note_count()
+    output.rwkv_profile_settings.model = model_for_profile(profile)
+    output.rwkv_profile_settings.state_precision = state_precision_for_profile(profile)
+    output.rwkv_profile_settings.single_model = single_model_for_profile(profile)
+    output.rwkv_collection_counts.cards = session.col.card_count()
+    output.rwkv_collection_counts.notes = session.col.note_count()
+    if not session.is_current():
+        raise RuntimeError("Collection changed while loading deck options")
     return output.SerializeToString()
 
 
-def _validate_rwkv_profile_settings(input: UpdateDeckConfigs) -> None:
-    from aqt.rwkv_model import RWKV_MODELS
-    from aqt.rwkv_precision import RWKV_STATE_PRECISIONS
-
-    if input.HasField("rwkv_profile_settings"):
-        settings = input.rwkv_profile_settings
-        if settings.model not in RWKV_MODELS:
-            raise ValueError("Unsupported RWKV prediction model")
-        if settings.state_precision not in RWKV_STATE_PRECISIONS:
-            raise ValueError("Unsupported RWKV storage precision")
-
-
-def _on_update_deck_configs_success(
-    input: UpdateDeckConfigs, *, close_on_success: bool
-) -> None:
-    is_compute_all = (
-        input.mode == UpdateDeckConfigsMode.UPDATE_DECK_CONFIGS_MODE_COMPUTE_ALL_PARAMS
-    )
-    if not is_compute_all and input.HasField("rwkv_profile_settings"):
-        from aqt.rwkv_model import (
-            RWKV_MODEL_KEY,
-            RWKV_OLD_SPECIALIZED_INSTANT_MODEL_KEY,
-            RWKV_SINGLE_MODEL_KEY,
-            model_for_profile,
-            single_model_for_profile,
-        )
-        from aqt.rwkv_precision import RWKV_STATE_PRECISION_KEY
-
-        profile = aqt.mw.pm.profile
-        assert profile is not None
-        previous_profile = dict(profile)
-        models_changed = (
-            model_for_profile(profile) != input.rwkv_profile_settings.model
-            or single_model_for_profile(profile)
-            != input.rwkv_profile_settings.single_model
-        )
-        profile[RWKV_MODEL_KEY] = input.rwkv_profile_settings.model
-        profile[RWKV_STATE_PRECISION_KEY] = input.rwkv_profile_settings.state_precision
-        profile[RWKV_SINGLE_MODEL_KEY] = input.rwkv_profile_settings.single_model
-        # The former opt-in toggle meant the opposite: never read again.
-        profile.pop(RWKV_OLD_SPECIALIZED_INSTANT_MODEL_KEY, None)
-        aqt.mw.pm.save()
-        if models_changed:
-            aqt.rwkv_scheduler.rwkv_profile_models_did_change(
-                aqt.mw, previous_profile=previous_profile
-            )
-    if not is_compute_all and isinstance(
-        window := aqt.mw.app.activeModalWidget(), DeckOptionsDialog
-    ):
-        if close_on_success:
-            window.reject()
-        else:
-            window.web.eval("anki.deckOptionsSaved();")
-
-
-def _update_deck_configs(*, close_on_success: bool) -> bytes:
-    # the regular change tracking machinery expects to be started on the main
-    # thread and uses a callback on success, so we need to run this op on
-    # main, and return immediately from the web request
-
-    input = UpdateDeckConfigs()
-    input.ParseFromString(request.data)
+def _update_deck_configs(
+    *,
+    close_on_success: bool,
+    after_save: Callable[[int], object] | None = None,
+) -> Response:
+    session = CollectionSession(aqt.mw)
+    input = UpdateDeckConfigs.FromString(request.data)
     _validate_rwkv_profile_settings(input)
-    completed_preset_names: set[str] = set()
-    preset_log: list[str] = []
-    zero_review_skip_logged = False
-    first_progress_at: float | None = None
-    smoothed_remaining: float | None = None
-    preset_started_at: dict[str, float] = {}
-
-    def format_elapsed_time(seconds: float) -> str:
-        seconds = int(max(seconds, 0))
-        minutes, seconds = divmod(seconds, 60)
-        hours, minutes = divmod(minutes, 60)
-        if hours:
-            return f"{hours}h {minutes:02d}m {seconds:02d}s"
-        if minutes:
-            return f"{minutes}m {seconds:02d}s"
-        return f"{seconds}s"
-
-    def review_weighted_progress(progress: Any) -> tuple[int, float]:
-        total_reviews = sum(
-            preset.reviews for preset in progress.presets if not preset.skipped
-        )
-        completed_reviews = 0.0
-        for preset in progress.presets:
-            if preset.skipped:
-                continue
-            if preset.finished:
-                completed_reviews += preset.reviews
-            elif preset.total:
-                completed_reviews += preset.reviews * preset.current / preset.total
-        return total_reviews, completed_reviews
-
-    def on_progress(progress: Progress, update: ProgressUpdate) -> None:
-        nonlocal first_progress_at, smoothed_remaining, zero_review_skip_logged
-        if progress.HasField("compute_memory"):
-            val = progress.compute_memory
-            update.max = val.total_cards
-            update.value = val.current_cards
-            update.label = val.label
-        elif progress.HasField("compute_params"):
-            val2 = progress.compute_params
-            # prevent an indeterminate progress bar from appearing at the start of each preset
-            update.max = max(val2.total, 1)
-            update.value = val2.current
-            pct = str(int(val2.current / val2.total * 100) if val2.total > 0 else 0)
-            label = tr.deck_config_optimizing_preset(
-                current_count=val2.current_preset, total_count=val2.total_presets
-            )
-            if val2.reviews:
-                reviews = tr.deck_config_percent_of_reviews(
-                    pct=pct, reviews=val2.reviews
-                )
-                reviews += (
-                    f" (long-term: {val2.long_term_reviews}, "
-                    f"same-day: {val2.short_term_reviews})"
-                )
-            else:
-                reviews = tr.qt_misc_processing()
-
-            update.label = label + "\n" + reviews
-        elif progress.HasField("compute_all_params"):
-            val3 = progress.compute_all_params
-            now = time.monotonic()
-            if first_progress_at is None:
-                first_progress_at = now
-            update.max = max(val3.total, 1)
-            update.value = val3.current
-            pct = str(int(val3.current / val3.total * 100) if val3.total > 0 else 0)
-            total_reviews, completed_reviews = review_weighted_progress(val3)
-            elapsed = now - first_progress_at
-            label_parts = [
-                f"Optimizing presets: {val3.current}/{val3.total} ({pct}%)",
-                f"elapsed: {format_elapsed_time(elapsed)}",
-            ]
-            if 0 < completed_reviews < total_reviews:
-                remaining = (
-                    elapsed * (total_reviews - completed_reviews) / completed_reviews
-                )
-                if smoothed_remaining is None:
-                    smoothed_remaining = remaining
-                else:
-                    smoothed_remaining = smoothed_remaining * 0.85 + remaining * 0.15
-                label_parts.append(
-                    f"remaining: {format_elapsed_time(smoothed_remaining)}"
-                )
-            update.label = " | ".join(label_parts)
-            skipped_count = sum(1 for preset in val3.presets if preset.skipped)
-            if skipped_count and not zero_review_skip_logged:
-                preset_log.append(f"[SKIP] {skipped_count} Presets with 0 reviews")
-                zero_review_skip_logged = True
-            for preset in val3.presets:
-                if not preset.finished and not preset.skipped and preset.total > 0:
-                    preset_started_at.setdefault(preset.name, now)
-                if preset.name in completed_preset_names:
-                    continue
-                if preset.skipped:
-                    completed_preset_names.add(preset.name)
-                elif preset.finished:
-                    started_at = preset_started_at.get(preset.name, first_progress_at)
-                    duration = format_elapsed_time(now - started_at)
-                    preset_log.append(
-                        f"[DONE] {preset.name} - {duration} "
-                        f"({preset.reviews} reviews, "
-                        f"long-term: {preset.long_term_reviews}, "
-                        f"same-day: {preset.short_term_reviews})"
-                    )
-                    completed_preset_names.add(preset.name)
-            update.details = "\n".join(preset_log[-12:]) if preset_log else None
-            update.bars = [
-                ProgressBarUpdate(
-                    label=f"{preset.name} ({preset.reviews} reviews)",
-                    value=preset.current if preset.total else int(preset.finished),
-                    max=max(preset.total, 1),
-                )
-                for preset in sorted(
-                    (
-                        preset
-                        for preset in val3.presets
-                        if not preset.finished and preset.total > 0
-                    ),
-                    key=lambda preset: preset.reviews,
-                    reverse=True,
-                )
-            ]
-        else:
-            return
-        if update.user_wants_abort:
-            update.abort = True
+    if after_save and (
+        input.mode != UpdateDeckConfigsMode.UPDATE_DECK_CONFIGS_MODE_NORMAL
+        or not input.target_deck_id
+    ):
+        raise ValueError("RWKV actions require a normal save for a specific deck")
 
     def handle_on_main() -> None:
-        update_deck_configs_op(parent=aqt.mw, input=input).success(
-            lambda _: _on_update_deck_configs_success(
-                input, close_on_success=close_on_success
+        if not session.is_current():
+            return
+        modal = aqt.mw.app.activeModalWidget()
+        window = modal if isinstance(modal, DeckOptionsDialog) else None
+
+        def success(_changes: OpChanges) -> None:
+            _on_update_deck_configs_success(
+                input,
+                window=window,
+                close_on_success=close_on_success,
+                after_save=after_save,
             )
-        ).with_backend_progress(on_progress).run_in_background()
+
+        update_deck_configs_op(parent=aqt.mw, input=input).success(
+            success
+        ).with_backend_progress(deck_options_progress()).run_in_background()
 
     aqt.mw.taskman.run_on_main(handle_on_main)
-    return b""
+    # This acknowledges submission only. The Qt operation owns completion,
+    # including refreshing the dialog and starting any dependent work.
+    return Response(status=HTTPStatus.ACCEPTED)
 
 
-def update_deck_configs() -> bytes:
+def update_deck_configs() -> Response:
     return _update_deck_configs(close_on_success=False)
 
 
-def update_deck_configs_and_close() -> bytes:
+def update_deck_configs_and_close() -> Response:
     return _update_deck_configs(close_on_success=True)
+
+
+def update_deck_configs_and_build_rwkv_state_cache() -> Response:
+    return _update_deck_configs(
+        close_on_success=False,
+        after_save=lambda _: force_build_rwkv_state_cache(),
+    )
+
+
+def update_deck_configs_and_prepare_rwkv_calibration() -> Response:
+    return _update_deck_configs(
+        close_on_success=False,
+        after_save=lambda _: recompute_rwkv_calibration_data(),
+    )
+
+
+def update_deck_configs_and_reschedule_rwkv_cards() -> Response:
+    return _update_deck_configs(
+        close_on_success=False,
+        after_save=lambda deck_id: (
+            aqt.rwkv_scheduler.reschedule_rwkv_review_cards_with_progress(
+                aqt.mw, deck_id=deck_id
+            )
+        ),
+    )
 
 
 def preview_study_session() -> bytes:
@@ -951,16 +813,14 @@ def preview_study_session() -> bytes:
 
 
 def get_scheduling_states_with_context() -> bytes:
-    return SchedulingStatesWithContext(
-        states=aqt.mw.reviewer.get_scheduling_states(),
-        context=aqt.mw.reviewer.get_scheduling_context(),
-    ).SerializeToString()
+    key = generic_pb2.String.FromString(request.data).val
+    return aqt.mw.reviewer.scheduling_states_for_mutation(key)
 
 
 def set_scheduling_states() -> bytes:
-    states = SetSchedulingStatesRequest()
-    states.ParseFromString(request.data)
-    aqt.mw.reviewer.set_scheduling_states(states)
+    states = SetSchedulingStatesRequest.FromString(request.data)
+    mw = aqt.mw
+    mw.taskman.run_on_main(lambda: mw.reviewer.set_scheduling_states(states))
     return b""
 
 
@@ -1569,9 +1429,9 @@ post_handler_list = [
     deck_options_require_close,
     deck_options_ready,
     build_rwkv_state_cache,
-    force_build_rwkv_state_cache,
-    recompute_rwkv_calibration_data,
-    reschedule_rwkv_review_cards,
+    update_deck_configs_and_build_rwkv_state_cache,
+    update_deck_configs_and_prepare_rwkv_calibration,
+    update_deck_configs_and_reschedule_rwkv_cards,
     simulate_rwkv_workload,
     start_rwkv_workload,
     rwkv_workload_result,
@@ -1690,18 +1550,20 @@ def raw_backend_request(endpoint: str) -> Callable[[], bytes]:
     assert hasattr(RustBackend, f"{endpoint}_raw")
 
     def wrapped() -> bytes:
+        session = CollectionSession(aqt.mw)
+        backend = session.col._backend
         raw_request = request.data
 
         def mutation() -> bytes:
             return getattr(
-                aqt.mw.col._backend,
+                backend,
                 f"{endpoint}_raw",
             )(raw_request)
 
         rwkv_note_ids = _rwkv_raw_backend_mutation_note_ids(endpoint, raw_request)
         output = (
             aqt.rwkv_scheduler.run_collection_mutation_preserving_rwkv_state(
-                aqt.mw.col,
+                session.col,
                 mutation,
                 note_ids=rwkv_note_ids,
                 force_reconciliation=True,
@@ -1722,8 +1584,9 @@ def raw_backend_request(endpoint: str) -> Callable[[], bytes]:
                 raise ValueError(f"unhandled op changes level: {op_changes_type}")
 
             def handle_on_main() -> None:
-                handler = active_window_or_main()
-                on_op_finished(aqt.mw, changes, handler)
+                if session.is_current():
+                    handler = active_window_or_main()
+                    on_op_finished(aqt.mw, changes, handler)
 
             aqt.mw.taskman.run_on_main(handle_on_main)
 
@@ -1762,8 +1625,12 @@ def _extract_collection_post_request(path: str) -> DynamicRequest | NotFound:
     if not aqt.mw.col:
         return NotFound(message=f"collection not open, ignore request for {path}")
     if handler := post_handlers.get(path):
+        session = CollectionSession(aqt.mw)
+
         # convert bytes/None into response
         def wrapped() -> Response:
+            if not session.is_current():
+                return _text_response(HTTPStatus.CONFLICT, "Collection changed")
             try:
                 import inspect
 

@@ -1335,36 +1335,74 @@ test("RWKV maintenance actions keep state building and calibration separate", as
     });
     let finishBuild!: () => void;
     const buildFinished = new Promise<void>((resolve) => finishBuild = resolve);
-    await page.route("**/_anki/forceBuildRwkvStateCache", async (route) => {
+    await page.route("**/_anki/updateDeckConfigsAndBuildRwkvStateCache", async (route) => {
+        expect(decodeRequestBody(route.request(), UpdateDeckConfigsRequest).targetDeckId).toBe(1n);
         requests.push("state");
         await buildFinished;
         await route.fulfill({ body: Buffer.alloc(0) });
     });
     let finishCalibration!: () => void;
     const calibrationFinished = new Promise<void>((resolve) => finishCalibration = resolve);
-    await page.route("**/_anki/recomputeRwkvCalibrationData", async (route) => {
+    await page.route("**/_anki/updateDeckConfigsAndPrepareRwkvCalibration", async (route) => {
+        expect(decodeRequestBody(route.request(), UpdateDeckConfigsRequest).targetDeckId).toBe(1n);
         requests.push("calibration");
         await calibrationFinished;
         await route.fulfill({ body: Buffer.alloc(0) });
+    });
+    await page.route("**/_anki/updateDeckConfigsAndRescheduleRwkvCards", async (route) => {
+        const input = decodeRequestBody(route.request(), UpdateDeckConfigsRequest);
+        expect(input.targetDeckId).toBe(1n);
+        expect(input.configs.at(-1)?.config?.rwkvReviewEnabled).toBe(true);
+        requests.push("reschedule");
+        await route.fulfill({ status: 202 });
     });
     await page.goto("/deck-options/1");
     const build = page.getByRole("button", { name: "Build Cache", exact: true });
     const calibration = page.getByRole("button", { name: "Prepare Calibration Data", exact: true });
     await build.click();
-    await expect.poll(() => requests).toEqual(["save", "state"]);
+    await expect.poll(() => requests).toEqual(["state"]);
     await expect(page.getByRole("button", { name: "Rebuilding RWKV State...", exact: true })).toBeDisabled();
     await expect(calibration).toBeDisabled();
     finishBuild();
     await expect(build).toBeEnabled();
-    expect(requests).toEqual(["save", "state"]);
+    expect(requests).toEqual(["state"]);
 
     await calibration.click();
-    await expect.poll(() => requests).toEqual(["save", "state", "save", "calibration"]);
+    await expect.poll(() => requests).toEqual(["state", "calibration"]);
     await expect(page.getByRole("button", { name: "Preparing Calibration Data...", exact: true })).toBeDisabled();
     await expect(build).toBeDisabled();
     finishCalibration();
     await expect(calibration).toBeEnabled();
-    expect(requests).toEqual(["save", "state", "save", "calibration"]);
+    expect(requests).toEqual(["state", "calibration"]);
+
+    await page.getByRole("button", { name: "Reschedule Cards with RWKV-Curve Intervals" }).click();
+    await expect.poll(() => requests).toEqual(["state", "calibration", "reschedule"]);
+});
+
+test("a profile write failure reloads committed settings and keeps the model draft once", async ({ page }) => {
+    await page.route("**/_anki/getDeckConfigsForUpdate", async (route) => {
+        const response = await route.fetch();
+        const data = DeckConfigsForUpdate.fromBinary(await response.body());
+        data.allConfig.find((entry) => entry.config!.id === data.currentDeck!.configId)!
+            .config!.config!.rwkvReviewInstantOrderEnabled = true;
+        data.rwkvProfileSettings = new RwkvProfileSettings({ model: "legacy", statePrecision: "f32" });
+        await route.fulfill({ response, body: Buffer.from(data.toBinary()) });
+    });
+    await page.goto("/deck-options/1");
+    const advanced = page.locator("details.rwkv-advanced > summary");
+    const tiny = page.getByRole("radio", { name: "Tiny", exact: true });
+    await advanced.click();
+    await tiny.check();
+
+    await Promise.all([
+        page.waitForEvent("load"),
+        page.evaluate(() => (window as any).anki.deckOptionsSaved(true)),
+    ]);
+    await advanced.click();
+    await expect(tiny).toBeChecked();
+    await page.reload();
+    await advanced.click();
+    await expect(tiny).not.toBeChecked();
 });
 
 test("FSRS parameter unlock timing survives mounting and unmounting", async ({ page }) => {

@@ -1,0 +1,1062 @@
+// Copyright: Anki Software, LLC and contributors
+// License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
+
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::fmt::Debug;
+use std::sync::atomic::AtomicI64;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use super::Collection;
+use crate::card::CardId;
+use crate::decks::DeckId;
+use crate::error::Result;
+use crate::require;
+use crate::scheduler::queue::DeferredRwkvReview;
+use crate::scheduler::rwkv::rwkv_review_candidate_metadata;
+use crate::scheduler::rwkv::rwkv_review_score_eligibility;
+use crate::scheduler::rwkv::RwkvReviewScoreEligibility;
+use crate::scheduler::timing::SchedTimingToday;
+use crate::search::writer::normalize_search;
+
+#[derive(Debug, Clone)]
+pub(crate) struct RwkvRetrievabilityScores {
+    pub(crate) days_elapsed: u32,
+    scores: HashMap<CardId, RwkvRetrievabilityScore>,
+    review_queue_scores: Option<RwkvReviewQueueScores>,
+    stats_graph_scores: VecDeque<RwkvStatsGraphScores>,
+    /// Prepared for the next filtered deck build, which takes it.
+    pending_filtered_build_scores: Option<RwkvStatsGraphScores>,
+    /// Taken by the filtered deck build in progress.
+    active_filtered_build_scores: Option<RwkvStatsGraphScores>,
+    deck_count_scores: HashMap<DeckId, HashMap<CardId, RwkvReviewQueueScoreEntry>>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct RwkvRetrievabilityScore {
+    card_info: Option<f32>,
+    card_info_curve: Option<f32>,
+}
+
+#[derive(Debug, Clone)]
+struct RwkvStatsGraphScores {
+    generation: i64,
+    search: String,
+    /// `search` in normalized form, so a search can find the scores prepared
+    /// for exactly that search.
+    normalized_search: Option<String>,
+    /// The scores carry RWKV-Instant eligibility inputs.
+    instant_due: bool,
+    scores: HashMap<CardId, RwkvStatsGraphScoreEntry>,
+}
+
+/// Search key under which Python publishes the scores prepared for a filtered
+/// deck build. Those scores are kept apart and used by one build only.
+pub(crate) const RWKV_FILTERED_BUILD_SNAPSHOT_KEY: &str = "rwkv:filtered-deck-build";
+
+/// Which prepared scores a search may use for RWKV due states.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RwkvDueScoreSource<'a> {
+    /// Scores prepared for exactly this normalized search.
+    ExactSearch(&'a str),
+    /// Stats-graph scores stored under this search key.
+    Stats(&'a str),
+    /// Scores taken by the filtered deck build in progress.
+    FilteredBuild,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RwkvDueScoreSnapshot {
+    pub(crate) scores: HashMap<CardId, RwkvStatsGraphScoreEntry>,
+    pub(crate) instant_due: bool,
+}
+
+// Different stats filters can be prepared concurrently. Keep a small set of
+// recent snapshots so one request cannot invalidate another before it renders.
+const MAX_RWKV_STATS_GRAPH_SEARCHES: usize = 8;
+
+#[derive(Debug, Clone)]
+struct RwkvReviewQueueScores {
+    deck_id: DeckId,
+    scores: Arc<HashMap<CardId, RwkvReviewQueueScoreEntry>>,
+}
+
+#[derive(Clone, Copy)]
+enum RwkvRetrievabilityScoreSource<'a> {
+    DeckCounts(&'a HashMap<DeckId, HashMap<CardId, RwkvReviewQueueScoreEntry>>),
+    Stats(&'a HashMap<CardId, RwkvStatsGraphScoreEntry>),
+    ReviewQueue(&'a HashMap<CardId, RwkvReviewQueueScoreEntry>),
+    CardInfo(&'a HashMap<CardId, RwkvRetrievabilityScore>),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RwkvReviewQueueScoreEntry {
+    pub(crate) retrievability: f32,
+    pub(crate) intervening_reviews: Option<u32>,
+    pub(crate) target_retention: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RwkvStatsGraphScoreEntry {
+    pub(crate) retrievability: f32,
+    pub(crate) curve_retrievability: Option<f32>,
+    pub(crate) intervening_reviews: Option<u32>,
+    pub(crate) target_retention: Option<f32>,
+    pub(crate) curve_due: bool,
+}
+
+impl RwkvReviewQueueScoreEntry {
+    #[cfg(test)]
+    pub(crate) fn new(retrievability: f32) -> Self {
+        Self {
+            retrievability,
+            intervening_reviews: None,
+            target_retention: None,
+        }
+    }
+}
+
+impl RwkvRetrievabilityScores {
+    fn active_score_for_card(&self, card_id: CardId, stats_search: Option<&str>) -> Option<f32> {
+        self.active_score_sources(stats_search)
+            .rev()
+            .find_map(|source| source.score_for_card(card_id))
+    }
+
+    fn active_scores(&self, stats_search: Option<&str>) -> Option<HashMap<CardId, f32>> {
+        let mut scores = HashMap::new();
+        for source in self.active_score_sources(stats_search) {
+            source.extend_scores(&mut scores);
+        }
+        (!scores.is_empty()).then_some(scores)
+    }
+
+    /// Score sources in ascending priority. Later sources replace earlier ones.
+    fn active_score_sources(
+        &self,
+        stats_search: Option<&str>,
+    ) -> impl DoubleEndedIterator<Item = RwkvRetrievabilityScoreSource<'_>> {
+        [
+            Some(RwkvRetrievabilityScoreSource::DeckCounts(
+                &self.deck_count_scores,
+            )),
+            self.stats_graph_score_map(stats_search)
+                .map(RwkvRetrievabilityScoreSource::Stats),
+            self.review_queue_scores
+                .as_ref()
+                .map(|queue| RwkvRetrievabilityScoreSource::ReviewQueue(&queue.scores)),
+            Some(RwkvRetrievabilityScoreSource::CardInfo(&self.scores)),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    fn stats_graph_scores(&self, stats_search: Option<&str>) -> Option<HashMap<CardId, f32>> {
+        self.stats_graph_score_map(stats_search).map(|scores| {
+            scores
+                .iter()
+                .map(|(&card_id, score)| (card_id, score.retrievability))
+                .collect()
+        })
+    }
+
+    fn stats_graph_curve_scores(&self, stats_search: Option<&str>) -> Option<HashMap<CardId, f32>> {
+        let scores: HashMap<_, _> = self
+            .stats_graph_score_map(stats_search)?
+            .iter()
+            .filter_map(|(&card_id, score)| {
+                score
+                    .curve_retrievability
+                    .map(|retrievability| (card_id, retrievability))
+            })
+            .collect();
+        (!scores.is_empty()).then_some(scores)
+    }
+
+    fn stats_graph_score_map(
+        &self,
+        stats_search: Option<&str>,
+    ) -> Option<&HashMap<CardId, RwkvStatsGraphScoreEntry>> {
+        match stats_search {
+            Some(search) => self
+                .stats_graph_scores
+                .iter()
+                .rev()
+                .find(|entry| entry.search == search),
+            // A filtered deck build uses the scores prepared for it.
+            None => self
+                .active_filtered_build_scores
+                .as_ref()
+                .or(self.stats_graph_scores.back()),
+        }
+        .map(|entry| &entry.scores)
+    }
+
+    fn due_score_snapshot(&self, source: RwkvDueScoreSource<'_>) -> Option<RwkvDueScoreSnapshot> {
+        match source {
+            RwkvDueScoreSource::ExactSearch(normalized_search) => self
+                .stats_graph_scores
+                .iter()
+                .rev()
+                .find(|entry| entry.normalized_search.as_deref() == Some(normalized_search)),
+            RwkvDueScoreSource::Stats(search) => self
+                .stats_graph_scores
+                .iter()
+                .rev()
+                .find(|entry| entry.search == search),
+            RwkvDueScoreSource::FilteredBuild => self.active_filtered_build_scores.as_ref(),
+        }
+        .map(|entry| RwkvDueScoreSnapshot {
+            scores: entry.scores.clone(),
+            instant_due: entry.instant_due,
+        })
+    }
+
+    fn review_queue_scores(
+        &self,
+        deck_id: DeckId,
+    ) -> Option<Arc<HashMap<CardId, RwkvReviewQueueScoreEntry>>> {
+        self.review_queue_scores
+            .as_ref()
+            .filter(|queue| queue.deck_id == deck_id)
+            .map(|queue| Arc::clone(&queue.scores))
+    }
+
+    fn review_queue_scores_for_any_deck(
+        &self,
+    ) -> Option<(DeckId, Arc<HashMap<CardId, RwkvReviewQueueScoreEntry>>)> {
+        self.review_queue_scores
+            .as_ref()
+            .map(|queue| (queue.deck_id, Arc::clone(&queue.scores)))
+    }
+
+    fn card_info_scores(&self) -> Option<HashMap<CardId, f32>> {
+        let scores: HashMap<_, _> = self
+            .scores
+            .iter()
+            .filter_map(|(&card_id, score)| {
+                score
+                    .card_info
+                    .map(|retrievability| (card_id, retrievability))
+            })
+            .collect();
+
+        (!scores.is_empty()).then_some(scores)
+    }
+
+    fn card_info_curve_scores(&self) -> Option<HashMap<CardId, f32>> {
+        let scores: HashMap<_, _> = self
+            .scores
+            .iter()
+            .filter_map(|(&card_id, score)| {
+                score
+                    .card_info_curve
+                    .map(|retrievability| (card_id, retrievability))
+            })
+            .collect();
+
+        (!scores.is_empty()).then_some(scores)
+    }
+
+    fn active_curve_scores(&self, stats_search: Option<&str>) -> Option<HashMap<CardId, f32>> {
+        let mut scores = self
+            .stats_graph_curve_scores(stats_search)
+            .unwrap_or_default();
+        if stats_search.is_none() {
+            if let Some(card_info_scores) = self.card_info_curve_scores() {
+                scores.extend(card_info_scores);
+            }
+        }
+        (!scores.is_empty()).then_some(scores)
+    }
+
+    fn set_stats_graph_scores(
+        &mut self,
+        search: String,
+        scores: HashMap<CardId, RwkvStatsGraphScoreEntry>,
+        instant_due: bool,
+    ) -> i64 {
+        if search == RWKV_FILTERED_BUILD_SNAPSHOT_KEY {
+            self.pending_filtered_build_scores = Some(RwkvStatsGraphScores {
+                generation: 0,
+                search,
+                normalized_search: None,
+                instant_due,
+                scores,
+            });
+            return 0;
+        }
+        // Never recycle a generation when the store is cleared or a collection
+        // is reopened. The desktop memo lives in this same process.
+        static NEXT_GENERATION: AtomicI64 = AtomicI64::new(1);
+        let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+        let normalized_search = normalize_search(&search).ok();
+        self.stats_graph_scores
+            .retain(|entry| entry.search != search);
+        self.stats_graph_scores.push_back(RwkvStatsGraphScores {
+            generation,
+            search,
+            normalized_search,
+            instant_due,
+            scores,
+        });
+        while self.stats_graph_scores.len() > MAX_RWKV_STATS_GRAPH_SEARCHES {
+            self.stats_graph_scores.pop_front();
+        }
+        generation
+    }
+
+    fn set_review_queue_scores(
+        &mut self,
+        deck_id: DeckId,
+        scores: HashMap<CardId, RwkvReviewQueueScoreEntry>,
+    ) {
+        self.review_queue_scores = (!scores.is_empty()).then_some(RwkvReviewQueueScores {
+            deck_id,
+            scores: Arc::new(scores),
+        });
+    }
+
+    fn patch_review_queue_score(
+        &mut self,
+        deck_id: DeckId,
+        card_id: CardId,
+        entry: Option<RwkvReviewQueueScoreEntry>,
+    ) {
+        let Some(queue) = self
+            .review_queue_scores
+            .as_mut()
+            .filter(|queue| queue.deck_id == deck_id)
+        else {
+            return;
+        };
+        let scores = Arc::make_mut(&mut queue.scores);
+
+        match entry {
+            Some(entry) => {
+                scores.insert(card_id, entry);
+            }
+            None => {
+                scores.remove(&card_id);
+            }
+        }
+        if scores.is_empty() {
+            self.review_queue_scores = None;
+        }
+    }
+
+    fn set_deck_count_scores(
+        &mut self,
+        deck_id: DeckId,
+        scores: HashMap<CardId, RwkvReviewQueueScoreEntry>,
+    ) {
+        if scores.is_empty() {
+            self.deck_count_scores.remove(&deck_id);
+        } else {
+            self.deck_count_scores.insert(deck_id, scores);
+        }
+    }
+
+    fn clear_deck_count_scores(&mut self) {
+        self.deck_count_scores.clear();
+    }
+
+    fn update_review_queue_intervening_reviews(
+        &mut self,
+        deck_id: DeckId,
+        intervening_reviews_by_card_id: HashMap<CardId, u32>,
+    ) {
+        let Some(queue) = self
+            .review_queue_scores
+            .as_mut()
+            .filter(|queue| queue.deck_id == deck_id)
+        else {
+            return;
+        };
+        let scores = Arc::make_mut(&mut queue.scores);
+        for (card_id, intervening_reviews) in intervening_reviews_by_card_id {
+            if let Some(score) = scores.get_mut(&card_id) {
+                score.intervening_reviews = Some(intervening_reviews);
+            }
+        }
+    }
+
+    fn set_card_info_scores(
+        &mut self,
+        card_id: CardId,
+        retrievability: Option<f32>,
+        curve_retrievability: Option<f32>,
+    ) {
+        if retrievability.is_some() || curve_retrievability.is_some() {
+            let score = self.scores.entry(card_id).or_default();
+            score.card_info = retrievability;
+            score.card_info_curve = curve_retrievability;
+        } else if let Some(score) = self.scores.get_mut(&card_id) {
+            score.card_info = None;
+            score.card_info_curve = None;
+        }
+        self.prune_empty_scores();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.scores.is_empty()
+            && self.review_queue_scores.is_none()
+            && self.stats_graph_scores.is_empty()
+            && self.pending_filtered_build_scores.is_none()
+            && self.active_filtered_build_scores.is_none()
+            && self.deck_count_scores.is_empty()
+    }
+
+    fn prune_empty_scores(&mut self) {
+        self.scores.retain(|_, score| !score.is_empty());
+    }
+}
+
+impl RwkvRetrievabilityScoreSource<'_> {
+    fn score_for_card(self, card_id: CardId) -> Option<f32> {
+        match self {
+            Self::DeckCounts(scopes) => scopes
+                .values()
+                .find_map(|scores| scores.get(&card_id).map(|entry| entry.retrievability)),
+            Self::Stats(scores) => scores.get(&card_id).map(|entry| entry.retrievability),
+            Self::ReviewQueue(scores) => scores.get(&card_id).map(|entry| entry.retrievability),
+            Self::CardInfo(scores) => scores
+                .get(&card_id)
+                .and_then(RwkvRetrievabilityScore::active_score),
+        }
+    }
+
+    fn extend_scores(self, active_scores: &mut HashMap<CardId, f32>) {
+        match self {
+            Self::DeckCounts(scopes) => {
+                active_scores.extend(scopes.values().flat_map(|scores| {
+                    scores
+                        .iter()
+                        .map(|(&card_id, entry)| (card_id, entry.retrievability))
+                }));
+            }
+            Self::Stats(scores) => {
+                active_scores.extend(
+                    scores
+                        .iter()
+                        .map(|(&card_id, score)| (card_id, score.retrievability)),
+                );
+            }
+            Self::ReviewQueue(scores) => {
+                active_scores.extend(
+                    scores
+                        .iter()
+                        .map(|(&card_id, entry)| (card_id, entry.retrievability)),
+                );
+            }
+            Self::CardInfo(scores) => {
+                active_scores.extend(scores.iter().filter_map(|(&card_id, score)| {
+                    score
+                        .active_score()
+                        .map(|retrievability| (card_id, retrievability))
+                }));
+            }
+        }
+    }
+}
+
+impl RwkvRetrievabilityScore {
+    fn active_score(&self) -> Option<f32> {
+        self.card_info
+    }
+
+    fn is_empty(&self) -> bool {
+        self.card_info.is_none() && self.card_info_curve.is_none()
+    }
+}
+
+impl Collection {
+    fn rwkv_retrievability_scores_mut(
+        &mut self,
+        days_elapsed: u32,
+    ) -> &mut RwkvRetrievabilityScores {
+        if self
+            .state
+            .rwkv_retrievability_scores
+            .as_ref()
+            .is_none_or(|scores| scores.days_elapsed != days_elapsed)
+        {
+            self.state.rwkv_retrievability_scores = Some(RwkvRetrievabilityScores {
+                days_elapsed,
+                scores: HashMap::new(),
+                review_queue_scores: None,
+                stats_graph_scores: VecDeque::new(),
+                pending_filtered_build_scores: None,
+                active_filtered_build_scores: None,
+                deck_count_scores: HashMap::new(),
+            });
+        }
+
+        self.state.rwkv_retrievability_scores.as_mut().unwrap()
+    }
+
+    fn clear_empty_rwkv_retrievability_scores(&mut self) {
+        if self
+            .state
+            .rwkv_retrievability_scores
+            .as_ref()
+            .is_some_and(|scores| scores.is_empty())
+        {
+            self.state.rwkv_retrievability_scores = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rwkv_review_queue_scores(
+        &mut self,
+        deck_id: DeckId,
+        scores: HashMap<CardId, f32>,
+    ) -> Result<()> {
+        let scores = scores
+            .into_iter()
+            .map(|(card_id, retrievability)| {
+                (card_id, RwkvReviewQueueScoreEntry::new(retrievability))
+            })
+            .collect();
+        self.set_rwkv_review_queue_score_entries(deck_id, scores)
+    }
+
+    pub(crate) fn set_rwkv_review_queue_score_entries(
+        &mut self,
+        deck_id: DeckId,
+        scores: HashMap<CardId, RwkvReviewQueueScoreEntry>,
+    ) -> Result<()> {
+        let days_elapsed = self.timing_today()?.days_elapsed;
+        // Retain progress through the new/review mix when there is no map to clear.
+        if !scores.is_empty()
+            || self
+                .state
+                .rwkv_retrievability_scores
+                .as_ref()
+                .is_some_and(|scores| scores.review_queue_scores.is_some())
+        {
+            self.invalidate_rwkv_review_queue();
+        }
+        self.clear_rwkv_deck_count_scores();
+        self.rwkv_retrievability_scores_mut(days_elapsed)
+            .set_review_queue_scores(deck_id, scores);
+        self.clear_empty_rwkv_retrievability_scores();
+        Ok(())
+    }
+
+    pub(crate) fn patch_answered_card_rwkv_review_queue_score_entry(
+        &mut self,
+        deck_id: DeckId,
+        card_id: CardId,
+        entry: Option<RwkvReviewQueueScoreEntry>,
+    ) -> Result<()> {
+        require!(
+            self.state
+                .card_queues
+                .as_ref()
+                .is_none_or(|queues| !queues.main_contains(card_id)),
+            "cannot patch RWKV queue score before the answered card is removed"
+        );
+        let timing = self.timing_today()?;
+        let eligibility = if self.state.card_queues.is_some() {
+            entry
+                .map(|entry| {
+                    self.rwkv_answered_card_score_eligibility(deck_id, card_id, entry, timing)
+                })
+                .transpose()?
+                .flatten()
+        } else {
+            None
+        };
+        if let Some(scores) = self
+            .state
+            .rwkv_retrievability_scores
+            .as_mut()
+            .filter(|scores| scores.days_elapsed == timing.days_elapsed)
+        {
+            scores.patch_review_queue_score(deck_id, card_id, entry);
+        }
+        match eligibility {
+            Some(RwkvReviewScoreEligibility::Eligible) => {
+                self.invalidate_rwkv_review_queue();
+            }
+            Some(eligibility @ RwkvReviewScoreEligibility::Deferred { .. }) => {
+                if let Some(queues) = self.state.card_queues.as_mut() {
+                    queues.defer_rwkv_review(
+                        card_id,
+                        DeferredRwkvReview::from_eligibility(eligibility, timing.now).unwrap(),
+                    );
+                }
+            }
+            Some(RwkvReviewScoreEligibility::Blocked) | None => {
+                if let Some(queues) = self.state.card_queues.as_mut() {
+                    queues.remove_deferred_rwkv_review(card_id);
+                }
+            }
+        }
+        self.clear_rwkv_deck_count_scores();
+        self.clear_empty_rwkv_retrievability_scores();
+        Ok(())
+    }
+
+    fn rwkv_answered_card_score_eligibility(
+        &mut self,
+        deck_id: DeckId,
+        card_id: CardId,
+        entry: RwkvReviewQueueScoreEntry,
+        timing: SchedTimingToday,
+    ) -> Result<Option<RwkvReviewScoreEligibility>> {
+        let Some(deck) = self.storage.get_deck(deck_id)? else {
+            return Ok(None);
+        };
+        let Some(config_id) = deck.config_id() else {
+            return Ok(None);
+        };
+        let Some(config) = self.storage.get_deck_config(config_id)? else {
+            return Ok(None);
+        };
+        let Some(metadata) =
+            rwkv_review_candidate_metadata(self, &[card_id], timing)?.remove(&card_id)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(rwkv_review_score_eligibility(
+            entry.retrievability,
+            &metadata,
+            config.inner.rwkv_review_min_intervening_reviews,
+            config.inner.rwkv_review_min_elapsed_secs,
+            entry.intervening_reviews,
+            entry.target_retention,
+        )))
+    }
+
+    pub(crate) fn update_rwkv_review_queue_intervening_reviews(
+        &mut self,
+        deck_id: DeckId,
+        intervening_reviews_by_card_id: HashMap<CardId, u32>,
+    ) -> Result<()> {
+        let days_elapsed = self.timing_today()?.days_elapsed;
+        let queue_rebuild_required = self.state.card_queues.as_mut().is_some_and(|queues| {
+            queues.update_deferred_rwkv_intervening_reviews(&intervening_reviews_by_card_id)
+        });
+        if let Some(scores) = self
+            .state
+            .rwkv_retrievability_scores
+            .as_mut()
+            .filter(|scores| scores.days_elapsed == days_elapsed)
+        {
+            scores.update_review_queue_intervening_reviews(deck_id, intervening_reviews_by_card_id);
+        }
+        if queue_rebuild_required {
+            self.invalidate_rwkv_review_queue();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rwkv_review_queue_scores(
+        &self,
+        deck_id: DeckId,
+        days_elapsed: u32,
+    ) -> Option<Arc<HashMap<CardId, RwkvReviewQueueScoreEntry>>> {
+        self.state
+            .rwkv_retrievability_scores
+            .as_ref()
+            .filter(|scores| scores.days_elapsed == days_elapsed)
+            .and_then(|scores| scores.review_queue_scores(deck_id))
+    }
+
+    pub(crate) fn rwkv_review_queue_scores_for_day(
+        &self,
+        days_elapsed: u32,
+    ) -> Option<(DeckId, Arc<HashMap<CardId, RwkvReviewQueueScoreEntry>>)> {
+        self.state
+            .rwkv_retrievability_scores
+            .as_ref()
+            .filter(|scores| scores.days_elapsed == days_elapsed)
+            .and_then(RwkvRetrievabilityScores::review_queue_scores_for_any_deck)
+    }
+
+    pub(crate) fn set_rwkv_deck_count_score_entries(
+        &mut self,
+        deck_id: DeckId,
+        scores: HashMap<CardId, RwkvReviewQueueScoreEntry>,
+    ) -> Result<()> {
+        let days_elapsed = self.timing_today()?.days_elapsed;
+        self.rwkv_retrievability_scores_mut(days_elapsed)
+            .set_deck_count_scores(deck_id, scores);
+        self.clear_empty_rwkv_retrievability_scores();
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rwkv_deck_count_scores(
+        &mut self,
+        deck_id: DeckId,
+        scores: HashMap<CardId, f32>,
+    ) -> Result<()> {
+        let scores = scores
+            .into_iter()
+            .map(|(card_id, retrievability)| {
+                (card_id, RwkvReviewQueueScoreEntry::new(retrievability))
+            })
+            .collect();
+        self.set_rwkv_deck_count_score_entries(deck_id, scores)
+    }
+
+    pub(crate) fn clear_rwkv_deck_count_scores(&mut self) {
+        if let Some(scores) = self.state.rwkv_retrievability_scores.as_mut() {
+            scores.clear_deck_count_scores();
+        }
+        self.clear_empty_rwkv_retrievability_scores();
+    }
+
+    pub(crate) fn take_rwkv_deck_count_scores_for_day(
+        &mut self,
+        days_elapsed: u32,
+    ) -> HashMap<DeckId, HashMap<CardId, RwkvReviewQueueScoreEntry>> {
+        self.state
+            .rwkv_retrievability_scores
+            .as_mut()
+            .filter(|scores| scores.days_elapsed == days_elapsed)
+            .map(|scores| std::mem::take(&mut scores.deck_count_scores))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn restore_rwkv_deck_count_scores(
+        &mut self,
+        days_elapsed: u32,
+        deck_count_scores: HashMap<DeckId, HashMap<CardId, RwkvReviewQueueScoreEntry>>,
+    ) {
+        if deck_count_scores.is_empty() {
+            return;
+        }
+        self.rwkv_retrievability_scores_mut(days_elapsed)
+            .deck_count_scores = deck_count_scores;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rwkv_stats_graph_scores(
+        &mut self,
+        search: String,
+        scores: HashMap<CardId, f32>,
+    ) -> Result<()> {
+        let scores = scores
+            .into_iter()
+            .map(|(card_id, retrievability)| {
+                (
+                    card_id,
+                    RwkvStatsGraphScoreEntry {
+                        retrievability,
+                        curve_retrievability: None,
+                        intervening_reviews: None,
+                        target_retention: None,
+                        curve_due: false,
+                    },
+                )
+            })
+            .collect();
+        self.set_rwkv_stats_graph_score_entries(search, scores, false)
+            .map(|_| ())
+    }
+
+    pub(crate) fn set_rwkv_stats_graph_score_entries(
+        &mut self,
+        search: String,
+        scores: HashMap<CardId, RwkvStatsGraphScoreEntry>,
+        instant_due: bool,
+    ) -> Result<i64> {
+        let days_elapsed = self.timing_today()?.days_elapsed;
+        let generation = self
+            .rwkv_retrievability_scores_mut(days_elapsed)
+            .set_stats_graph_scores(search, scores, instant_due);
+        self.clear_empty_rwkv_retrievability_scores();
+        Ok(generation)
+    }
+
+    pub(crate) fn reuse_rwkv_stats_graph_scores(&mut self, generation: i64) -> Result<bool> {
+        let today = self.timing_today()?.days_elapsed;
+        let Some(store) = self.state.rwkv_retrievability_scores.as_mut() else {
+            return Ok(false);
+        };
+        if store.days_elapsed != today || generation == 0 {
+            return Ok(false);
+        }
+        let entries = &mut store.stats_graph_scores;
+        let Some(index) = entries
+            .iter()
+            .position(|entry| entry.generation == generation)
+        else {
+            return Ok(false);
+        };
+        // Match a fresh publication for unscoped lookups and eviction order.
+        if let Some(entry) = entries.remove(index) {
+            entries.push_back(entry);
+        }
+        Ok(true)
+    }
+
+    /// Moves the scores prepared for a filtered deck build into use by the
+    /// build that is starting. Each prepared set serves one build only.
+    pub(crate) fn begin_rwkv_filtered_build_scores(&mut self) -> Result<bool> {
+        let days_elapsed = self.timing_today()?.days_elapsed;
+        let Some(scores) = self.state.rwkv_retrievability_scores.as_mut() else {
+            return Ok(false);
+        };
+        let same_day = scores.days_elapsed == days_elapsed;
+        let pending = std::mem::take(&mut scores.pending_filtered_build_scores);
+        scores.active_filtered_build_scores = pending.filter(|_| same_day);
+        let found = scores.active_filtered_build_scores.is_some();
+        self.clear_empty_rwkv_retrievability_scores();
+        Ok(found)
+    }
+
+    pub(crate) fn finish_rwkv_filtered_build_scores(&mut self) {
+        if let Some(scores) = self.state.rwkv_retrievability_scores.as_mut() {
+            scores.active_filtered_build_scores = None;
+        }
+        self.clear_empty_rwkv_retrievability_scores();
+    }
+
+    pub(crate) fn rwkv_due_score_snapshot(
+        &self,
+        days_elapsed: u32,
+        source: RwkvDueScoreSource<'_>,
+    ) -> Option<RwkvDueScoreSnapshot> {
+        self.state
+            .rwkv_retrievability_scores
+            .as_ref()
+            .filter(|scores| scores.days_elapsed == days_elapsed)
+            .and_then(|scores| scores.due_score_snapshot(source))
+    }
+
+    pub(crate) fn rwkv_stats_graph_scores_for_search(
+        &self,
+        days_elapsed: u32,
+        search: Option<&str>,
+    ) -> Option<HashMap<CardId, f32>> {
+        self.state
+            .rwkv_retrievability_scores
+            .as_ref()
+            .filter(|scores| scores.days_elapsed == days_elapsed)
+            .and_then(|scores| scores.stats_graph_scores(search))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rwkv_card_info_score(
+        &mut self,
+        card_id: CardId,
+        retrievability: Option<f32>,
+    ) -> Result<()> {
+        self.set_rwkv_card_info_scores(card_id, retrievability, None)
+    }
+
+    pub(crate) fn set_rwkv_card_info_scores(
+        &mut self,
+        card_id: CardId,
+        retrievability: Option<f32>,
+        curve_retrievability: Option<f32>,
+    ) -> Result<()> {
+        let days_elapsed = self.timing_today()?.days_elapsed;
+        self.rwkv_retrievability_scores_mut(days_elapsed)
+            .set_card_info_scores(card_id, retrievability, curve_retrievability);
+        self.clear_empty_rwkv_retrievability_scores();
+        Ok(())
+    }
+
+    pub(crate) fn rwkv_card_info_scores_for_day(
+        &self,
+        days_elapsed: u32,
+    ) -> Option<HashMap<CardId, f32>> {
+        self.state
+            .rwkv_retrievability_scores
+            .as_ref()
+            .filter(|scores| scores.days_elapsed == days_elapsed)
+            .and_then(RwkvRetrievabilityScores::card_info_scores)
+    }
+
+    pub(crate) fn rwkv_curve_retrievability_scores_for_day(
+        &self,
+        days_elapsed: u32,
+        stats_search: Option<&str>,
+    ) -> Option<HashMap<CardId, f32>> {
+        self.state
+            .rwkv_retrievability_scores
+            .as_ref()
+            .filter(|scores| scores.days_elapsed == days_elapsed)
+            .and_then(|scores| scores.active_curve_scores(stats_search))
+    }
+
+    pub(crate) fn rwkv_retrievability_scores_for_day(
+        &self,
+        days_elapsed: u32,
+        stats_search: Option<&str>,
+    ) -> Option<HashMap<CardId, f32>> {
+        self.state
+            .rwkv_retrievability_scores
+            .as_ref()
+            .filter(|scores| scores.days_elapsed == days_elapsed)
+            .and_then(|scores| scores.active_scores(stats_search))
+    }
+
+    pub(crate) fn rwkv_retrievability_score_for_day(
+        &self,
+        card_id: CardId,
+        days_elapsed: u32,
+    ) -> Option<f32> {
+        self.state
+            .rwkv_retrievability_scores
+            .as_ref()
+            .filter(|scores| scores.days_elapsed == days_elapsed)
+            .and_then(|scores| scores.active_score_for_card(card_id, None))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn stats_snapshot_reuse_restores_priority_and_rejects_replaced_scores() -> Result<()> {
+        let mut col = Collection::new();
+        let day = col.timing_today()?.days_elapsed;
+        let cid = CardId(1);
+        let entry = RwkvStatsGraphScoreEntry {
+            retrievability: 0.9,
+            curve_retrievability: None,
+            intervening_reviews: None,
+            target_retention: None,
+            curve_due: false,
+        };
+        let generation = col.set_rwkv_stats_graph_score_entries(
+            "deck:current".into(),
+            HashMap::from([(cid, entry)]),
+            false,
+        )?;
+        col.set_rwkv_stats_graph_scores("".into(), HashMap::from([(cid, 0.1)]))?;
+        assert_eq!(col.rwkv_retrievability_score_for_day(cid, day), Some(0.1));
+        assert!(col.reuse_rwkv_stats_graph_scores(generation)?);
+        assert_eq!(col.rwkv_retrievability_score_for_day(cid, day), Some(0.9));
+
+        col.set_rwkv_stats_graph_scores("deck:current".into(), HashMap::new())?;
+        assert!(!col.reuse_rwkv_stats_graph_scores(generation)?);
+        Ok(())
+    }
+
+    #[test]
+    fn stats_snapshot_reuse_requires_the_same_day_and_resident_entry() -> Result<()> {
+        let mut col = Collection::new();
+        let generation =
+            col.set_rwkv_stats_graph_score_entries("".into(), HashMap::new(), false)?;
+        assert!(!Collection::new().reuse_rwkv_stats_graph_scores(generation)?);
+        for i in 0..MAX_RWKV_STATS_GRAPH_SEARCHES {
+            col.set_rwkv_stats_graph_scores(format!("cid:{i}"), HashMap::new())?;
+        }
+        assert!(!col.reuse_rwkv_stats_graph_scores(generation)?);
+
+        let current = col.set_rwkv_stats_graph_score_entries("".into(), HashMap::new(), false)?;
+        assert!(col.reuse_rwkv_stats_graph_scores(current)?);
+        col.state
+            .rwkv_retrievability_scores
+            .as_mut()
+            .unwrap()
+            .days_elapsed += 1;
+        assert!(!col.reuse_rwkv_stats_graph_scores(current)?);
+        Ok(())
+    }
+
+    #[test]
+    fn filtered_build_scores_are_never_reusable() -> Result<()> {
+        let mut col = Collection::new();
+        let generation = col.set_rwkv_stats_graph_score_entries(
+            RWKV_FILTERED_BUILD_SNAPSHOT_KEY.into(),
+            HashMap::new(),
+            false,
+        )?;
+        assert_eq!(generation, 0);
+        assert!(!col.reuse_rwkv_stats_graph_scores(generation)?);
+        assert!(col.begin_rwkv_filtered_build_scores()?);
+        col.finish_rwkv_filtered_build_scores();
+        assert!(!col.begin_rwkv_filtered_build_scores()?);
+        Ok(())
+    }
+
+    #[test]
+    fn rwkv_score_resolver_shares_source_priority_between_lookup_forms() {
+        let card_info_card = CardId(1);
+        let review_queue_card = CardId(2);
+        let stats_card = CardId(3);
+        let deck_count_card = CardId(4);
+        let missing_card = CardId(5);
+        let all_cards = [
+            card_info_card,
+            review_queue_card,
+            stats_card,
+            deck_count_card,
+        ];
+
+        let deck_count_scores = all_cards
+            .into_iter()
+            .map(|card_id| (card_id, RwkvReviewQueueScoreEntry::new(0.1)))
+            .collect();
+        let stats_scores = [card_info_card, review_queue_card, stats_card]
+            .into_iter()
+            .map(|card_id| {
+                (
+                    card_id,
+                    RwkvStatsGraphScoreEntry {
+                        retrievability: 0.2,
+                        curve_retrievability: None,
+                        intervening_reviews: None,
+                        target_retention: None,
+                        curve_due: false,
+                    },
+                )
+            })
+            .collect();
+        let review_queue_scores = [card_info_card, review_queue_card]
+            .into_iter()
+            .map(|card_id| (card_id, RwkvReviewQueueScoreEntry::new(0.3)))
+            .collect();
+        let card_info_scores = HashMap::from([(
+            card_info_card,
+            RwkvRetrievabilityScore {
+                card_info: Some(0.4),
+                card_info_curve: None,
+            },
+        )]);
+        let scores = RwkvRetrievabilityScores {
+            days_elapsed: 0,
+            scores: card_info_scores,
+            review_queue_scores: Some(RwkvReviewQueueScores {
+                deck_id: DeckId(1),
+                scores: Arc::new(review_queue_scores),
+            }),
+            stats_graph_scores: VecDeque::from([RwkvStatsGraphScores {
+                generation: 1,
+                search: "deck:current".into(),
+                normalized_search: None,
+                instant_due: false,
+                scores: stats_scores,
+            }]),
+            pending_filtered_build_scores: None,
+            active_filtered_build_scores: None,
+            deck_count_scores: HashMap::from([(DeckId(1), deck_count_scores)]),
+        };
+        let expected = HashMap::from([
+            (card_info_card, 0.4),
+            (review_queue_card, 0.3),
+            (stats_card, 0.2),
+            (deck_count_card, 0.1),
+        ]);
+
+        assert_eq!(scores.active_scores(None), Some(expected.clone()));
+        for (card_id, expected_score) in expected {
+            assert_eq!(
+                scores.active_score_for_card(card_id, None),
+                Some(expected_score)
+            );
+        }
+        assert_eq!(scores.active_score_for_card(missing_card, None), None);
+    }
+}

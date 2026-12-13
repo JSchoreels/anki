@@ -14,6 +14,30 @@ Reviewer answer-button rendering waits for populated scheduling states. The
 answer path also populates missing states before building the answer, so delayed
 callbacks cannot persist an empty placeholder.
 
+## Custom scheduling
+
+Every invocation of the custom scheduling script gets a fresh key, including
+redraws of the same card. `GetSchedulingStatesWithContext` takes the key in
+`generic.String.val` and returns the immutable snapshot for that invocation.
+An expired key returns an empty response and the script skips the transform.
+`SetSchedulingStates` submits the same key with the edited answer choices.
+The Qt thread checks the key, retains the original current state, applies the
+choices and enables rating in one step. Syntax errors and rejected promises
+release only the invocation that failed. Leaving review or displaying another
+card retires the previous key. The script arguments remain `states`,
+`customData` and `ctx`.
+
+## Answer completion
+
+The scheduler increments the timebox count once the backend accepts an
+answer. A rejection releases the transition and fetches the queue again.
+After a commit, the reviewer publishes the changes even if the derived RWKV
+update fails. It discards stale state and scores and requests recovery.
+When RWKV controls queue ordering, the reviewer waits for a new score set
+before selecting another card. The committed answer is never resubmitted.
+
+## Scheduling state inputs
+
 The active backend card queue caches the FSRS enabled and short-term-with-steps
 flags. Queue construction loads them from collection config; changes to either
 key, removal, and undo refresh the cached value without discarding a preserved

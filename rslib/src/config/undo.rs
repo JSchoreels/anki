@@ -6,7 +6,7 @@ use super::RwkvHistoryResetMirror;
 use super::RWKV_HISTORY_RESET_CONFIG_PREFIX;
 use crate::prelude::*;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum UndoableConfigChange {
     Added(Box<ConfigEntry>),
     Updated(Box<ConfigEntry>),

@@ -15,8 +15,9 @@ import "anki/notetypes.proto";
 import "anki/links.proto";
 
 service FrontendService {
-  // Returns values from the reviewer
-  rpc GetSchedulingStatesWithContext(generic.Empty)
+  // Returns the snapshot for a custom scheduling key, or an empty response
+  // if the corresponding card has been replaced.
+  rpc GetSchedulingStatesWithContext(generic.String)
       returns (SchedulingStatesWithContext);
   // Updates reviewer state
   rpc SetSchedulingStates(SetSchedulingStatesRequest) returns (generic.Empty);

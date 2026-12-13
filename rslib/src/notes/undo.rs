@@ -6,7 +6,7 @@ use crate::collection::undo::UndoableCollectionChange;
 use crate::prelude::*;
 use crate::undo::UndoableChange;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum UndoableNoteChange {
     Added(Box<Note>),
     Updated(Box<Note>),

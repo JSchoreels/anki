@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import enum
+import logging
 import time
 from collections.abc import Callable, Sequence
 from types import SimpleNamespace
@@ -32,6 +33,7 @@ from aqt.qt import *
 from aqt.utils import disable_help_button, getText, tooltip, tr
 
 _T = TypeVar("_T")
+logger = logging.getLogger(__name__)
 
 
 def _run_preserving_rwkv_state(
@@ -554,7 +556,14 @@ def answer_card(
         assert isinstance(col.sched, V3Scheduler)
         changes = col.sched.answer_card(answer)
         if after_answer is not None:
-            after_answer()
+            # The review is already committed. A failed cache update must
+            # never turn this into a rejected answer or hide its changes.
+            try:
+                after_answer()
+            except Exception:
+                logger.exception(
+                    "Post-commit update failed for card %s", answer.card_id
+                )
         return changes
 
     return CollectionOp(parent, answer_v3)

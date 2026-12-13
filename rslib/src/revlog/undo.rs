@@ -4,7 +4,7 @@
 use super::RevlogEntry;
 use crate::prelude::*;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum UndoableRevlogChange {
     Added(Box<RevlogEntry>),
     Removed(Box<RevlogEntry>),

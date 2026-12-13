@@ -46,7 +46,11 @@ export async function mutateNextCardStates(
     key: string,
     transform: StateMutatorFn,
 ): Promise<void> {
-    const statesWithContext = await getSchedulingStatesWithContext({});
+    const statesWithContext = await getSchedulingStatesWithContext({ val: key });
+    if (!statesWithContext.states) {
+        // The reviewer has already moved on to another card.
+        return;
+    }
     const updatedStates = await applyStateTransform(statesWithContext, transform);
     await setSchedulingStates({ key, states: updatedStates });
 }

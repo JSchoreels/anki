@@ -270,7 +270,10 @@ def export_collection_package(
         on_success()
 
     def failed(exception: Exception) -> None:
-        mw.reopen()
+        if mw.col.db is None:
+            mw.reopen()
+        else:
+            gui_hooks.collection_did_temporarily_close(mw.col)
         show_exception(parent=parent, exception=exception)
 
     gui_hooks.collection_will_temporarily_close(mw.col)

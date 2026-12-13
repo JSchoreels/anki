@@ -13,6 +13,7 @@ import {
     UpdateDeckConfigsMode,
     UpdateDeckConfigsRequest,
 } from "@generated/anki/deck_config_pb";
+import { Empty } from "@generated/anki/generic_pb";
 import { updateDeckConfigs } from "@generated/backend";
 import { postProto } from "@generated/post";
 import { localeCompare } from "@tslib/i18n";
@@ -28,6 +29,13 @@ import { type ScheduleCopyOptions, withCopiedSchedule, withCopiedScheduleAuxData
 import { fsrsParamDiagnostics } from "./fsrs-param-diagnostics";
 
 export type DeckOptionsId = bigint;
+
+const saveActions = {
+    build: "updateDeckConfigsAndBuildRwkvStateCache",
+    calibrate: "updateDeckConfigsAndPrepareRwkvCalibration",
+    reschedule: "updateDeckConfigsAndRescheduleRwkvCards",
+} as const;
+export type RwkvSaveAction = keyof typeof saveActions;
 
 /** RWKV model sizes, stored in the profile's model key (qt/aqt/rwkv_model.py). */
 export const RWKV_MODEL_BIG = "legacy";
@@ -469,6 +477,8 @@ export class DeckOptionsState {
         return this._presetAssignmentsChanged;
     }
 
+    // A desktop response acknowledges submission. Qt reloads the committed
+    // options on success, so all one-time choices stay in the draft until then.
     async save(mode: UpdateDeckConfigsMode, closeOnSuccess = false): Promise<void> {
         const request = this.dataForSaving(mode);
         if (closeOnSuccess) {
@@ -476,7 +486,11 @@ export class DeckOptionsState {
         } else {
             await updateDeckConfigs(request);
         }
-        this.rwkvApplyRespectSubdeckMinimumsToChildren.set(false);
+    }
+
+    async saveAndRunRwkvAction(action: RwkvSaveAction): Promise<void> {
+        const input = this.dataForSaving(UpdateDeckConfigsMode.NORMAL);
+        await postProto(saveActions[action], new UpdateDeckConfigsRequest(input), Empty);
     }
 
     private onCurrentConfigChanged(config: DeckConfig_Config): void {

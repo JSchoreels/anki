@@ -1,10 +1,10 @@
 // Copyright: Anki Software, LLC and contributors
 // License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
+use std::sync::Arc;
 use std::sync::MutexGuard;
 
 use anki_proto::generic;
-use tracing::error;
 
 use super::Backend;
 use crate::collection::CollectionBuilder;
@@ -30,6 +30,9 @@ impl BackendCollectionService for Backend {
                 tracing::warn!(?err, "repairing foreign FSRS memory states on open failed");
             }
         }
+        if let Some(session) = &self.session {
+            col.session_id = session.clone();
+        }
         *guard = Some(col);
 
         Ok(())
@@ -45,15 +48,10 @@ impl BackendCollectionService for Backend {
             None
         };
 
-        self.abort_media_sync_and_wait();
-        let mut guard = self.lock_open_collection()?;
-        let col_inner = guard.take().unwrap();
-
-        if let Err(e) = col_inner.close(desired_version) {
-            error!(" failed: {:?}", e);
-        }
-
-        Ok(())
+        self.lock_for_collection_close()?
+            .take()
+            .unwrap()
+            .close(desired_version)
     }
 
     fn create_backup(
@@ -63,6 +61,7 @@ impl BackendCollectionService for Backend {
         // lock collection
         let mut col_lock = self.lock_open_collection()?;
         let col = col_lock.as_mut().unwrap();
+        col.ensure_no_db_transaction()?;
         // await any previous backup first
         let mut task_lock = self.backup_task.lock().unwrap();
         if let Some(task) = task_lock.take() {
@@ -100,12 +99,65 @@ impl BackendCollectionService for Backend {
 }
 
 impl Backend {
+    /// Allocate the identity before opening, so a failed/delayed open cannot
+    /// accidentally bind a client to a different profile.
+    pub fn new_collection_handle(&self) -> Self {
+        self.for_session(Arc::new(()))
+    }
+
+    pub(super) fn for_session(&self, session: Arc<()>) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            session: Some(session),
+        }
+    }
+
+    fn matches_session(&self, col: &Collection) -> bool {
+        self.session
+            .as_ref()
+            .is_none_or(|id| Arc::ptr_eq(id, &col.session_id))
+    }
+
+    pub fn collection_is_open(&self) -> bool {
+        self.col
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|col| self.matches_session(col))
+    }
+
+    pub fn collection_after_full_sync(&self) -> Option<Self> {
+        let mut guard = self.col.lock().unwrap();
+        let col = guard.as_mut()?;
+        if self.matches_session(col) {
+            // Sync failed before detaching the original collection.
+            return Some(self.clone());
+        }
+        if Arc::ptr_eq(col.state.previous_session.as_ref()?, self.session.as_ref()?) {
+            col.state.previous_session = None;
+            Some(self.for_session(col.session_id.clone()))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn lock_for_collection_close(&self) -> Result<MutexGuard<'_, Option<Collection>>> {
+        // Waiting for the media worker while holding the collection lock can deadlock.
+        self.with_col(|col| col.ensure_no_db_transaction())?;
+        self.abort_media_sync_and_wait();
+        let guard = self.lock_open_collection()?;
+        guard.as_ref().unwrap().ensure_no_db_transaction()?;
+        Ok(guard)
+    }
+
     pub(super) fn lock_open_collection(&self) -> Result<MutexGuard<'_, Option<Collection>>> {
         let guard = self.col.lock().unwrap();
-        guard
-            .is_some()
-            .then_some(guard)
-            .ok_or(AnkiError::CollectionNotOpen)
+        let col = guard.as_ref().ok_or(AnkiError::CollectionNotOpen)?;
+        if !self.matches_session(col) {
+            return Err(AnkiError::CollectionNotOpen);
+        }
+        col.check_transaction_owner()?;
+        Ok(guard)
     }
 
     pub(super) fn lock_closed_collection(&self) -> Result<MutexGuard<'_, Option<Collection>>> {
@@ -133,6 +185,38 @@ mod test {
     use super::*;
     use crate::storage::FsrsReviewRetrievabilityCacheRow;
     use crate::storage::FsrsReviewRetrievabilitySampleRole;
+
+    #[test]
+    fn downgrade_error_is_returned_after_consuming_the_handle() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Backend::new(I18n::template_only(), false);
+        let col = CollectionBuilder::new(dir.path().join("collection.anki2")).build()?;
+        // Simulate storage refusing to start the conversion transaction.
+        col.storage.begin_trx()?;
+        *backend.col.lock().unwrap() = Some(col);
+        assert!(backend
+            .close_collection(anki_proto::collection::CloseCollectionRequest {
+                downgrade_to_schema11: true,
+            })
+            .is_err());
+        assert!(!backend.collection_is_open());
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_sync_initiator_can_claim_the_reopened_collection_once() -> Result<()> {
+        let backend = Backend::new(I18n::template_only(), false);
+        let previous = backend.new_collection_handle();
+        let mut reopened = Collection::new();
+        reopened.state.previous_session = previous.session.clone();
+        *backend.col.lock().unwrap() = Some(reopened);
+        let unrelated = backend.new_collection_handle();
+        assert!(unrelated.collection_after_full_sync().is_none());
+        let next = previous.collection_after_full_sync().unwrap();
+        assert!(previous.collection_after_full_sync().is_none());
+        assert!(previous.with_col(|_| Ok(())).is_err());
+        next.with_col(|_| Ok(()))
+    }
 
     #[test]
     fn collection_session_preserves_calibration_cache_after_reopen() -> Result<()> {

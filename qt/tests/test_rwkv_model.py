@@ -175,6 +175,7 @@ def test_deck_options_applies_local_choices_only_after_a_successful_save(
     }
     save = MagicMock()
     owner = SimpleNamespace(
+        col=object(),
         pm=SimpleNamespace(profile=profile, save=save),
         app=SimpleNamespace(activeModalWidget=lambda: None),
     )
@@ -216,6 +217,7 @@ def test_deck_options_rejects_invalid_runtime_settings_before_starting_save(
     from aqt import mediasrv
 
     start_save = MagicMock()
+    monkeypatch.setattr("aqt.mw", SimpleNamespace(col=object()))
     monkeypatch.setattr(mediasrv, "update_deck_configs_op", start_save)
     request = UpdateDeckConfigsRequest()
     request.rwkv_profile_settings.model = model
@@ -235,7 +237,9 @@ def test_deck_options_pending_or_failed_save_does_not_change_profile(monkeypatch
     profile = {"rwkvModel": "sm36", "rwkvStatePrecision": "int8"}
     save = MagicMock()
     owner = SimpleNamespace(
+        col=object(),
         pm=SimpleNamespace(profile=profile, save=save),
+        app=SimpleNamespace(activeModalWidget=lambda: None),
         taskman=SimpleNamespace(run_on_main=lambda callback: callback()),
     )
     monkeypatch.setattr("aqt.mw", owner)
@@ -245,7 +249,7 @@ def test_deck_options_pending_or_failed_save_does_not_change_profile(monkeypatch
     request.rwkv_profile_settings.model = "legacy"
     request.rwkv_profile_settings.state_precision = "f32"
     with Flask(__name__).test_request_context(data=request.SerializeToString()):
-        assert mediasrv._update_deck_configs(close_on_success=False) == b""
+        assert mediasrv._update_deck_configs(close_on_success=False).status_code == 202
     operation.success.assert_called_once()
     assert profile == {"rwkvModel": "sm36", "rwkvStatePrecision": "int8"}
     save.assert_not_called()

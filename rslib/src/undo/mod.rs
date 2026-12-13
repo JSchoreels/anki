@@ -4,6 +4,7 @@
 mod changes;
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 pub(crate) use changes::UndoableChange;
 
@@ -14,7 +15,7 @@ use crate::prelude::*;
 
 const UNDO_LIMIT: usize = 30;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct UndoableOp {
     pub kind: Op,
     pub timestamp: TimestampSecs,
@@ -29,7 +30,7 @@ impl UndoableOp {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 enum UndoMode {
     #[default]
     NormalOp,
@@ -50,13 +51,15 @@ pub struct UndoOutput {
     pub counter: usize,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct UndoManager {
+    // Share completed operations with the outer transaction's checkpoint. A
+    // large edit only needs copying if it is undone or merged before commit.
     // undo steps are added to the front of a double-ended queue, so we can
     // efficiently cap the number of steps we retain in memory
-    undo_steps: VecDeque<UndoableOp>,
+    undo_steps: VecDeque<Arc<UndoableOp>>,
     // redo steps are added to the end
-    redo_steps: Vec<UndoableOp>,
+    redo_steps: Vec<Arc<UndoableOp>>,
     mode: UndoMode,
     current_step: Option<UndoableOp>,
     counter: usize,
@@ -92,10 +95,10 @@ impl UndoManager {
         if let Some(step) = self.current_step.take() {
             if step.has_changes() && !skip_undo {
                 if self.mode == UndoMode::Undoing {
-                    self.redo_steps.push(step);
+                    self.redo_steps.push(step.into());
                 } else {
                     self.undo_steps.truncate(UNDO_LIMIT - 1);
-                    self.undo_steps.push_front(step);
+                    self.undo_steps.push_front(step.into());
                 }
             }
         }
@@ -110,7 +113,7 @@ impl UndoManager {
     }
 
     fn previous_op(&self) -> Option<&UndoableOp> {
-        self.undo_steps.front()
+        self.undo_steps.front().map(AsRef::as_ref)
     }
 
     fn current_op(&self) -> Option<&UndoableOp> {
@@ -148,9 +151,9 @@ impl UndoManager {
         for _ in 0..target_idx {
             removed.push(self.undo_steps.pop_front().unwrap());
         }
-        let target = self.undo_steps.front_mut().unwrap();
+        let target = Arc::make_mut(self.undo_steps.front_mut().unwrap());
         for step in removed.into_iter().rev() {
-            target.changes.extend(step.changes);
+            target.changes.extend(Arc::unwrap_or_clone(step).changes);
         }
         self.counter = starting_from;
         Ok(OpChanges {
@@ -179,14 +182,14 @@ impl Collection {
 
     pub fn undo(&mut self) -> Result<OpOutput<UndoOutput>> {
         if let Some(step) = self.state.undo.undo_steps.pop_front() {
-            self.undo_inner(step, UndoMode::Undoing)
+            self.undo_inner(Arc::unwrap_or_clone(step), UndoMode::Undoing)
         } else {
             Err(AnkiError::UndoEmpty)
         }
     }
     pub fn redo(&mut self) -> Result<OpOutput<UndoOutput>> {
         if let Some(step) = self.state.undo.redo_steps.pop() {
-            self.undo_inner(step, UndoMode::Redoing)
+            self.undo_inner(Arc::unwrap_or_clone(step), UndoMode::Redoing)
         } else {
             Err(AnkiError::UndoEmpty)
         }

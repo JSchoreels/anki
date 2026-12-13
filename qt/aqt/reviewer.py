@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import logging
-import random
 import re
 import time
 from collections.abc import Callable, Generator, Sequence
@@ -27,9 +26,10 @@ from anki.errors import NotFoundError
 from anki.lang import with_collapsed_whitespace
 from anki.scheduler.base import ScheduleCardsAsNew
 from anki.scheduler.v3 import (
-    CardAnswer,
+    CardAnswer,  # noqa: F401 - retained for add-ons
     QueuedCards,
     SchedulingContext,
+    SchedulingState,
     SchedulingStates,
     SetSchedulingStatesRequest,
 )
@@ -54,6 +54,7 @@ from aqt.operations.scheduling import (
 from aqt.operations.tag import add_tags_to_notes, remove_tags_from_notes
 from aqt.profiles import VideoDriver
 from aqt.qt import *
+from aqt.reviewer_scheduling import RUN_STATE_MUTATION, StateMutation, V3CardInfo
 from aqt.rwkv_review_potential import rwkv_review_potential_label
 from aqt.sound import av_player, play_clicked_audio, record_audio
 from aqt.theme import theme_manager
@@ -97,67 +98,6 @@ def replay_audio(card: Card, question_side: bool) -> None:
         if card.replay_question_audio_on_answer_side():
             tags = card.question_av_tags() + tags
         av_player.play_tags(tags)
-
-
-@dataclass
-class V3CardInfo:
-    """Stores the top of the card queue for the v3 scheduler.
-
-    This includes current and potential next states of the displayed card,
-    which may be mutated by a user's custom scheduling.
-    """
-
-    queued_cards: QueuedCards
-    states: SchedulingStates
-    context: SchedulingContext
-
-    @staticmethod
-    def from_queue(queued_cards: QueuedCards) -> V3CardInfo:
-        top_card = queued_cards.cards[0]
-        states = top_card.states
-        states.current.custom_data = top_card.card.custom_data
-        return V3CardInfo(
-            queued_cards=queued_cards, states=states, context=top_card.context
-        )
-
-    @staticmethod
-    def from_queue_without_states(queued_cards: QueuedCards) -> V3CardInfo:
-        top_card = queued_cards.cards[0]
-        return V3CardInfo(
-            queued_cards=queued_cards,
-            states=SchedulingStates(),
-            context=top_card.context,
-        )
-
-    def top_card(self) -> QueuedCards.QueuedCard:
-        return self.queued_cards.cards[0]
-
-    def counts(self) -> tuple[int, list[int]]:
-        "Returns (idx, counts)."
-        counts = [
-            self.queued_cards.new_count,
-            self.queued_cards.learning_count,
-            self.queued_cards.review_count,
-        ]
-        card = self.top_card()
-        if card.queue == QueuedCards.NEW:
-            idx = 0
-        elif card.queue == QueuedCards.LEARNING:
-            idx = 1
-        else:
-            idx = 2
-        return idx, counts
-
-    @staticmethod
-    def rating_from_ease(ease: int) -> CardAnswer.Rating.V:
-        if ease == 1:
-            return CardAnswer.AGAIN
-        elif ease == 2:
-            return CardAnswer.HARD
-        elif ease == 3:
-            return CardAnswer.GOOD
-        else:
-            return CardAnswer.EASY
 
 
 # Counts from the rebuilt queue; its cards list is empty.
@@ -227,6 +167,8 @@ class QuestionAction(Enum):
 
 
 class Reviewer:
+    _state_mutation: StateMutation | None = None
+
     def __init__(self, mw: AnkiQt) -> None:
         self.mw = mw
         self.web = mw.web
@@ -264,18 +206,20 @@ class Reviewer:
         self._rwkv_after_question_shown_callbacks: list[Callable[[], None]] = []
         self._rwkv_undo_restored_card_active = False
         self._rwkv_undo_restored_card_state: tuple[int | None, ...] | None = None
-        self._state_mutation_key = str(random.randint(0, 2**64 - 1))
         self._scheduling_states_pending = False
         self.bottom = BottomBar(mw, mw.bottomWeb)
         self._card_info = ReviewerCardInfo(self.mw)
         self._previous_card_info = PreviousReviewerCardInfo(self.mw)
-        self._states_mutated = True
         self._state_mutation_js = None
         self._reps: int | None = None
         self._show_question_timer: QTimer | None = None
         self._show_answer_timer: QTimer | None = None
         self.auto_advance_enabled = False
         gui_hooks.av_player_did_end_playing.append(self._on_av_player_did_end_playing)
+
+    def _advance_card_generation(self) -> None:
+        self._state_mutation = None
+        self._review_card_generation = getattr(self, "_review_card_generation", 0) + 1
 
     def show(self) -> None:
         if self.mw.col.sched_ver() == 1 or not self.mw.col.v3_scheduler():
@@ -290,7 +234,7 @@ class Reviewer:
         self._state_mutation_js = self.mw.col.get_config("cardStateCustomizer")
         aqt.rwkv_scheduler.configure_reviewer_backend_from_environment()
         self._reps = None
-        self._review_card_generation = getattr(self, "_review_card_generation", 0) + 1
+        self._advance_card_generation()
         self._refresh_needed = RefreshNeeded.QUEUES
         self.refresh_if_needed()
 
@@ -306,7 +250,7 @@ class Reviewer:
         return None
 
     def cleanup(self) -> None:
-        self._review_card_generation = getattr(self, "_review_card_generation", 0) + 1
+        self._advance_card_generation()
         gui_hooks.reviewer_will_end()
         if (
             self._answeredIds
@@ -565,7 +509,7 @@ class Reviewer:
         ):
             return
         start = time.monotonic()
-        self._review_card_generation = getattr(self, "_review_card_generation", 0) + 1
+        self._advance_card_generation()
         count_override = getattr(self, "_rwkv_remaining_count_override", None)
         if (
             count_override is not None
@@ -752,28 +696,29 @@ class Reviewer:
     def get_scheduling_context(self) -> SchedulingContext:
         return self._v3.context
 
-    def set_scheduling_states(self, request: SetSchedulingStatesRequest) -> None:
-        if request.key != self._state_mutation_key:
-            logger.warning(
-                "ignored custom scheduling state mutation with stale key for card %s",
-                self.card.id if self.card else None,
-            )
-            return
+    def scheduling_states_for_mutation(self, key: str) -> bytes:
+        # Called on the HTTP thread. Read one immutable snapshot, never the
+        # reviewer's live card or its mutable protobuf fields.
+        pending = self._state_mutation
+        return pending.payload if pending and pending.key == key else b""
 
-        if request.states.current.WhichOneof("kind") is None:
-            logger.warning(
-                "custom scheduling state mutation provided empty states for card %s: %r",
-                self.card.id if self.card else None,
-                request.states,
-            )
-        if request.states.current != self._v3.states.current:
-            logger.warning(
-                "custom scheduling state mutation changed current state for card %s: %r -> %r",
-                self.card.id if self.card else None,
-                self._v3.states.current,
-                request.states.current,
-            )
-        self._v3.states = request.states
+    def set_scheduling_states(self, request: SetSchedulingStatesRequest) -> None:
+        self._finish_state_mutation(request.key, request.states)
+
+    def _finish_state_mutation(
+        self, key: str, states: SchedulingStates | None = None
+    ) -> None:
+        # Runs on the Qt thread, serialized with card changes and cleanup.
+        if not self._state_mutation or self._state_mutation.key != key:
+            return
+        if states is not None:
+            # Only the choices may change. The backend compares the original
+            # current state against the card when committing.
+            states.current.CopyFrom(self._v3.states.current)
+            self._v3.states = states
+        self._state_mutation = None
+        if self.state == "answer" and self._answer_rendered:
+            self._showEaseButtons()
 
     def _scheduling_states_are_populated(self) -> bool:
         return (
@@ -819,17 +764,19 @@ class Reviewer:
         return self._populate_scheduling_states(reason)
 
     def _run_state_mutation_hook(self) -> None:
+        if not (js := self._state_mutation_js):
+            self._state_mutation = None
+            return
+        pending = self._state_mutation = StateMutation.for_card(self._v3)
+
         def on_eval(result: Any) -> None:
             if result is None:
-                # eval failed, usually a syntax error
-                self._states_mutated = True
+                # The script failed to parse before the promise was created.
+                self._finish_state_mutation(pending.key)
 
-        if js := self._state_mutation_js:
-            self._states_mutated = False
-            self.web.evalWithCallback(
-                RUN_STATE_MUTATION.format(key=self._state_mutation_key, js=js),
-                on_eval,
-            )
+        self.web.evalWithCallback(
+            RUN_STATE_MUTATION.format(key=pending.key, js=js), on_eval
+        )
 
     # Audio
     ##########################################################################
@@ -1142,7 +1089,7 @@ class Reviewer:
             return
         if self._answer_actions_are_blocked():
             return
-        if self.state != "answer" or not self._answer_rendered:
+        if self.state != "answer" or not self._answer_rendered or self._state_mutation:
             return
         self._desired_retention_override_is_final = False
         proceed, ease = gui_hooks.reviewer_will_answer_card(
@@ -1186,12 +1133,49 @@ class Reviewer:
             (time.monotonic() - start) * 1000,
         )
 
+        generation = getattr(self, "_review_card_generation", 0)
+        rwkv_update_failed = False
+
+        def is_current() -> bool:
+            return (
+                self.mw.state == "review"
+                and self._rwkv_queue_refresh_target_is_current(
+                    answered_card.id, "transition", generation
+                )
+            )
+
         def update_rwkv_after_answer() -> None:
-            aqt.rwkv_scheduler.record_reviewer_answer(self, answered_card, ease)
-            # The next fetch can use the existing queue even if its refresh is skipped.
-            aqt.rwkv_scheduler.refresh_answered_card_queue_score(self, answered_card)
+            nonlocal rwkv_update_failed
+            try:
+                aqt.rwkv_scheduler.record_reviewer_answer(self, answered_card, ease)
+                # The next fetch can use the existing queue even if its refresh is skipped.
+                aqt.rwkv_scheduler.refresh_answered_card_queue_score(
+                    self, answered_card
+                )
+            except Exception:
+                rwkv_update_failed = True
+                aqt.rwkv_scheduler.invalidate_reviewer_answer_state(self)
+                raise
+
+        def on_failure(exception: Exception) -> None:
+            if not is_current():
+                return
+            self._cancel_qa_transition()
+            self._answer_rendered = False
+            self._rwkv_undo_restored_card_active = False
+            aqt.operations.show_exception(parent=self.mw, exception=exception)
+            self.nextCard()
 
         def after_answer(changes: OpChanges) -> None:
+            if not is_current():
+                return
+            if (
+                rwkv_update_failed
+                and not aqt.rwkv_scheduler.reviewer_queue_order_enabled(self)
+            ):
+                aqt.rwkv_scheduler.request_rwkv_state_cache_recovery(
+                    self.mw, reason="answer update failed", allow_during_review=True
+                )
             after_answer_start = time.monotonic()
             answered_card_id = self.card.id if self.card else None
             update_undo_actions = getattr(self.mw, "update_undo_actions", None)
@@ -1221,7 +1205,7 @@ class Reviewer:
             parent=self.mw,
             answer=answer,
             after_answer=update_rwkv_after_answer,
-        ).success(after_answer).run_in_background(initiator=self)
+        ).success(after_answer).failure(on_failure).run_in_background(initiator=self)
 
     def _after_answering(self, ease: Literal[1, 2, 3, 4]) -> None:
         gui_hooks.reviewer_did_answer_card(self, self.card, ease)
@@ -2071,8 +2055,8 @@ class Reviewer:
         elif url == "repaintNeeded":
             # Ensure stale frames showing previous or corrupt content are not displayed (#3668)
             self.web.update()
-        elif url == "statesMutated":
-            self._states_mutated = True
+        elif url.startswith("statesMutationFailed:"):
+            self._finish_state_mutation(url.removeprefix("statesMutationFailed:"))
         elif url.startswith("qaPaintPending:"):
             if context := self._qa_bridge_context(url, "qaPaintPending"):
                 self._on_qa_paint_pending(*context)
@@ -2313,9 +2297,9 @@ timeboxReps = 0;
         return max(0, reps - start_reps)
 
     def _showEaseButtons(self) -> None:
-        if not self._states_mutated or not self._ensure_scheduling_states_ready(
-            "answer button rendering"
-        ):
+        if self._state_mutation:
+            return
+        if not self._ensure_scheduling_states_ready("answer button rendering"):
             self.mw.progress.single_shot(50, self._showEaseButtons)
             return
         middle = self._answerButtons()
@@ -2406,23 +2390,22 @@ timeboxReps = 0;
         default = self._defaultEase()
 
         assert isinstance(self.mw.col.sched, V3Scheduler)
-        current_before_hooks = self._v3.states.current.SerializeToString()
-        current_before_hooks_debug = with_collapsed_whitespace(
-            repr(self._v3.states.current)
-        )
+        current_before_hooks = SchedulingState()
+        current_before_hooks.CopyFrom(self._v3.states.current)
         self._v3.states = aqt.rwkv_scheduler.update_reviewer_scheduling_states(
             self._v3.states, self, self.card
         )
         self._v3.states = gui_hooks.reviewer_will_update_scheduling_states(
             self._v3.states, self, self.card
         )
-        if self._v3.states.current.SerializeToString() != current_before_hooks:
+        if self._v3.states.current != current_before_hooks:
             logger.warning(
                 "reviewer_will_update_scheduling_states changed current state for card %s: %s -> %s",
                 self.card.id,
-                current_before_hooks_debug,
+                with_collapsed_whitespace(repr(current_before_hooks)),
                 with_collapsed_whitespace(repr(self._v3.states.current)),
             )
+            self._v3.states.current.CopyFrom(current_before_hooks)
         labels = self.mw.col.sched.describe_next_states(self._v3.states)
 
         def but(i: int, label: str) -> str:
@@ -2751,13 +2734,3 @@ timeboxReps = 0;
     onDelete = delete_current_note
     onMark = toggle_mark_on_current_note
     setFlag = set_flag_on_current_card
-
-
-# if the last element is a comment, then the RUN_STATE_MUTATION code
-# breaks due to the comment wrongly commenting out python code.
-# To prevent this we put the js code on a separate line
-RUN_STATE_MUTATION = """
-anki.mutateNextCardStates('{key}', async (states, customData, ctx) => {{
-    {js}
-    }}).finally(() => bridgeCommand('statesMutated'));
-"""

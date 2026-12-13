@@ -38,14 +38,17 @@ use crate::progress::ProgressState;
 use crate::progress::ThrottlingProgressHandler;
 
 #[derive(Clone)]
-#[repr(transparent)]
-pub struct Backend(Arc<BackendInner>);
+pub struct Backend {
+    inner: Arc<BackendInner>,
+    // Global services share the backend. Collection clients are bound to one open.
+    session: Option<Arc<()>>,
+}
 
 impl Deref for Backend {
     type Target = BackendInner;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.inner
     }
 }
 
@@ -81,21 +84,24 @@ pub fn init_backend(init_msg: &[u8]) -> result::Result<Backend, String> {
 
 impl Backend {
     pub fn new(tr: I18n, server: bool) -> Backend {
-        Backend(Arc::new(BackendInner {
-            col: Mutex::new(None),
-            tr,
-            server,
-            sync_abort: Mutex::new(None),
-            progress_state: Arc::new(Mutex::new(ProgressState {
-                want_abort: false,
-                last_progress: None,
-            })),
-            runtime: OnceLock::new(),
-            state: Mutex::new(BackendState::default()),
-            backup_task: Mutex::new(None),
-            media_sync_task: Mutex::new(None),
-            web_client: Mutex::new(None),
-        }))
+        Self {
+            session: None,
+            inner: Arc::new(BackendInner {
+                col: Mutex::new(None),
+                tr,
+                server,
+                sync_abort: Mutex::new(None),
+                progress_state: Arc::new(Mutex::new(ProgressState {
+                    want_abort: false,
+                    last_progress: None,
+                })),
+                runtime: OnceLock::new(),
+                state: Mutex::new(BackendState::default()),
+                backup_task: Mutex::new(None),
+                media_sync_task: Mutex::new(None),
+                web_client: Mutex::new(None),
+            }),
+        }
     }
 
     pub fn i18n(&self) -> &I18n {
@@ -118,13 +124,7 @@ impl Backend {
     where
         F: FnOnce(&mut Collection) -> Result<T>,
     {
-        func(
-            self.col
-                .lock()
-                .unwrap()
-                .as_mut()
-                .ok_or(AnkiError::CollectionNotOpen)?,
-        )
+        func(self.lock_open_collection()?.as_mut().unwrap())
     }
 
     /// Publish unlocked work only into the collection that prepared it.

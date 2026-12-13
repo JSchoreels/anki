@@ -11131,31 +11131,36 @@ insert into revlog values
         connection.close()
 
 
-def test_historical_rwkv_review_count_excludes_deleted_cards() -> None:
-    captured_sql: list[str] = []
+def test_addons_can_import_shared_rwkv_types_from_the_scheduler() -> None:
+    from aqt import rwkv_types
 
-    class DB:
-        def scalar(self, sql: str, *args: object) -> int:
-            captured_sql.append(sql)
-            assert args == (1234,)
-            return 2
+    assert rwkv_scheduler.RwkvReviewRuntime is rwkv_types.RwkvReviewRuntime
+    assert rwkv_scheduler.RwkvReviewerBackend is rwkv_types.RwkvReviewerBackend
+    assert rwkv_scheduler.RwkvRecallPoint is rwkv_types.RwkvRecallPoint
+    assert rwkv_scheduler.RwkvReviewTransition is rwkv_types.RwkvReviewTransition
+    assert rwkv_scheduler.RwkvReviewRollbackFrame is rwkv_types.RwkvReviewRollbackFrame
+    assert (
+        rwkv_scheduler.RwkvReviewerStateSnapshot is rwkv_types.RwkvReviewerStateSnapshot
+    )
 
-    reviewer = SimpleNamespace(mw=SimpleNamespace(col=SimpleNamespace(db=DB())))
 
+def test_historical_rwkv_review_count_includes_child_decks() -> None:
+    def count(*, last_review_id: int, deck_ids: list[int]) -> int:
+        assert last_review_id == 1234
+        assert deck_ids == [100, 101]
+        return 2
+
+    col = SimpleNamespace(
+        _backend=SimpleNamespace(rwkv_historical_review_count=count),
+        decks=SimpleNamespace(deck_and_child_ids=lambda did: [did, 101]),
+    )
+    reviewer = SimpleNamespace(mw=SimpleNamespace(col=col))
     assert (
         rwkv_scheduler._historical_rwkv_review_count_through(
-            reviewer,
-            1234,
-            deck_id=100,
+            reviewer, 1234, deck_id=100
         )
         == 2
     )
-
-    sql = captured_sql[0].lower()
-    assert "from revlog r" in sql
-    assert "join cards c on c.id = r.cid" in sql
-    assert "(case when c.odid != 0 then c.odid else c.did end) in (100)" in sql
-    assert "e.id <= ?" in sql
 
 
 def test_rwkv_state_cache_refuses_to_persist_deck_scoped_history(
@@ -14309,7 +14314,7 @@ def test_rwkv_state_cache_recovery_uses_explicit_progress_label(
         lambda _mw, **_kwargs: True,
     )
     monkeypatch.setattr("aqt.utils.tooltip", lambda *args, **kwargs: None)
-    mw = SimpleNamespace()
+    mw = SimpleNamespace(col=object())
     taskman, _progress_updates = _attach_progress_taskman(mw)
 
     rwkv_scheduler.build_rwkv_state_cache_with_progress(
@@ -14330,7 +14335,7 @@ def test_failed_rwkv_state_recovery_is_not_immediately_requeued(
         lambda _mw, **_kwargs: False,
     )
     monkeypatch.setattr("aqt.utils.tooltip", lambda *args, **kwargs: None)
-    mw = SimpleNamespace()
+    mw = SimpleNamespace(col=object())
     _attach_progress_taskman(mw)
 
     rwkv_scheduler.build_rwkv_state_cache_with_progress(
@@ -14492,7 +14497,9 @@ def test_state_cache_build_clears_declined_only_for_explicit_build(
     recovery_reason: str | None,
     loading: bool,
 ) -> None:
-    mw = SimpleNamespace(_rwkv_state_declined=True, _rwkv_state_cache_loading=loading)
+    mw = SimpleNamespace(
+        col=object(), _rwkv_state_declined=True, _rwkv_state_cache_loading=loading
+    )
     _attach_progress_taskman(mw)
     warm_up = MagicMock(return_value=False)
     monkeypatch.setattr(rwkv_scheduler, "warm_up_rwkv_state", warm_up)
@@ -15495,70 +15502,24 @@ def test_rwkv_calibration_fold_roles_fall_back_to_chronological_split(
     ]
 
 
-def test_rwkv_calibration_alignment_rejects_legacy_fold_indices(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("fold_index, aligned", [(0, False), (3, True)])
+def test_rwkv_calibration_alignment_checks_fold_indices(
+    fold_index: int, aligned: bool
 ) -> None:
-    monkeypatch.setattr(
-        rwkv_scheduler,
-        "_active_fsrs_validation_fold_indices",
-        lambda _reviewer, *, last_review_id: {1_000: 3},
+    backend = SimpleNamespace(
+        active_fsrs_validation_folds=lambda through: {through: 3},
+        active_rwkv_test_folds=lambda through: {through: fold_index},
     )
-
-    class DB:
-        def all(self, _sql: str, _last_review_id: int) -> list[tuple[int, int]]:
-            return [(1_000, 0)]
-
-    reviewer = SimpleNamespace(mw=SimpleNamespace(col=SimpleNamespace(db=DB())))
+    reviewer = SimpleNamespace(
+        mw=SimpleNamespace(col=SimpleNamespace(_backend=backend))
+    )
 
     assert (
         rwkv_scheduler._rwkv_calibration_test_folds_match_fsrs(
-            reviewer,
-            last_review_id=1_000,
+            reviewer, last_review_id=1_000
         )
-        is False
+        is aligned
     )
-
-
-def test_active_fsrs_validation_folds_follow_graph_role_precedence() -> None:
-    connection = sqlite3.connect(":memory:")
-    connection.execute(
-        """
-create table search_stats_fsrs_review_retrievability (
-  revlog_id integer not null,
-  prediction real not null,
-  source text not null,
-  updated_at integer not null,
-  sample_role text not null,
-  fold_index integer not null
-)
-"""
-    )
-    connection.executemany(
-        """
-insert into search_stats_fsrs_review_retrievability
-  (revlog_id, prediction, source, updated_at, sample_role, fold_index)
-values (?, 0.5, 'test', ?, ?, ?)
-""",
-        [
-            (1_000, 10, "final_fit", -1),
-            (1_000, 10, "validation_fold", 2),
-            (2_000, 10, "validation_fold", 3),
-            (2_000, 11, "post_optimization", -1),
-            (3_000, 12, "validation_fold", 4),
-            (4_000, 13, "validation_fold", 1),
-        ],
-    )
-
-    class DB:
-        def all(self, sql: str, *args: object) -> list[tuple[int, int]]:
-            return cast(list[tuple[int, int]], connection.execute(sql, args).fetchall())
-
-    reviewer = SimpleNamespace(mw=SimpleNamespace(col=SimpleNamespace(db=DB())))
-
-    assert rwkv_scheduler._active_fsrs_validation_fold_indices(
-        reviewer,
-        last_review_id=3_000,
-    ) == {1_000: 2, 3_000: 4}
 
 
 def test_rwkv_state_cache_build_satisfies_sse_explicit_revlog_contract(

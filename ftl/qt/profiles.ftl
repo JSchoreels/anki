@@ -6,3 +6,4 @@ profiles-folder-readme =
     { $link }
 # will appear as 'Downgrade & Quit'
 profiles-downgrade-and-quit = Downgrade && Quit
+profiles-deck-options-partial-save = Deck settings were saved, but Anki could not save the RWKV profile settings. No follow-up action was started.

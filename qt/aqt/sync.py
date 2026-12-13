@@ -17,6 +17,7 @@ from anki.sync import SyncOutput, SyncStatus
 from anki.sync_pb2 import SyncAuth
 from anki.utils import plat_desc
 from aqt import gui_hooks
+from aqt.operations import CollectionSession
 from aqt.qt import (
     QDialog,
     QDialogButtonBox,
@@ -54,7 +55,11 @@ def get_sync_status(
         callback(SyncStatus(required=SyncStatus.NO_CHANGES))
         return
 
+    session = CollectionSession(mw)
+
     def on_future_done(fut: Future[SyncStatus]) -> None:
+        if not session.is_current():
+            return
         try:
             out = fut.result()
         except Exception as e:
@@ -66,7 +71,7 @@ def get_sync_status(
         callback(out)
 
     mw.taskman.run_in_background(
-        lambda: mw.col.sync_status(auth),
+        lambda: session.col.sync_status(auth),
         on_future_done,
         # The check quickly releases the collection, and we don't need to block other callers
         uses_collection=False,
@@ -166,8 +171,9 @@ def sync_collection(
                 ),
             )
 
-    mw.taskman.with_progress(
-        lambda: mw.col.sync_collection(auth, mw.pm.media_syncing_enabled()),
+    session = CollectionSession(mw)
+    session.with_progress(
+        lambda: session.col.sync_collection(auth, mw.pm.media_syncing_enabled()),
         on_future_done,
         label=tr.sync_checking(),
         immediate=True,
@@ -273,75 +279,71 @@ def on_full_sync_timer(mw: aqt.main.AnkiQt, label: str) -> None:
 def full_download(
     mw: aqt.main.AnkiQt, server_usn: int | None, on_done: Callable[[bool], None]
 ) -> None:
-    label = tr.sync_downloading_from_ankiweb()
-
-    def on_timer() -> None:
-        on_full_sync_timer(mw, label)
-
-    timer = QTimer(mw)
-    qconnect(timer.timeout, on_timer)
-    timer.start(150)
-
-    # hook needs to be called early, on the main thread
-    gui_hooks.collection_will_temporarily_close(mw.col)
-
-    def download() -> None:
-        mw.create_backup_now()
-        mw.col.close_for_full_sync()
-        mw.col.full_upload_or_download(
-            auth=mw.pm.sync_auth(), server_usn=server_usn, upload=False
-        )
-
-    def on_future_done(fut: Future) -> None:
-        timer.stop()
-        mw.reopen(after_full_sync=True)
-        mw.reset()
-        try:
-            fut.result()
-        except Exception as err:
-            handle_sync_error(mw, err)
-        mw.media_syncer.start_monitoring()
-        return on_done(True)
-
-    mw.taskman.with_progress(
-        download,
-        on_future_done,
-    )
+    _run_full_sync(mw, server_usn, on_done, upload=False)
 
 
 def full_upload(
     mw: aqt.main.AnkiQt, server_usn: int | None, on_done: Callable[[bool], None]
 ) -> None:
-    gui_hooks.collection_will_temporarily_close(mw.col)
-    mw.col.close_for_full_sync()
+    _run_full_sync(mw, server_usn, on_done, upload=True)
 
-    label = tr.sync_uploading_to_ankiweb()
 
-    def on_timer() -> None:
-        on_full_sync_timer(mw, label)
-
+def _run_full_sync(
+    mw: aqt.main.AnkiQt,
+    server_usn: int | None,
+    on_done: Callable[[bool], None],
+    *,
+    upload: bool,
+) -> None:
+    label = (
+        tr.sync_uploading_to_ankiweb() if upload else tr.sync_downloading_from_ankiweb()
+    )
+    session = CollectionSession(mw)
+    col = session.col
+    detached = False
     timer = QTimer(mw)
-    qconnect(timer.timeout, on_timer)
+    qconnect(timer.timeout, lambda: on_full_sync_timer(mw, label))
     timer.start(150)
+    gui_hooks.collection_will_temporarily_close(col)
+
+    def transfer() -> None:
+        nonlocal detached
+        if not upload:
+            mw.create_backup_now()
+        col.close_for_full_sync()
+        detached = True
+        col.full_upload_or_download(
+            auth=mw.pm.sync_auth(), server_usn=server_usn, upload=upload
+        )
 
     def on_future_done(fut: Future) -> None:
         timer.stop()
-        mw.reopen(after_full_sync=True)
-        mw.reset()
         try:
-            fut.result()
-        except Exception as err:
-            handle_sync_error(mw, err)
-            return on_done(True)
-        mw.media_syncer.start_monitoring()
-        return on_done(True)
+            error = None
+            try:
+                fut.result()
+            except Exception as exc:
+                error = exc
+            if detached:
+                try:
+                    mw.reopen(after_full_sync=True)
+                    mw.reset()
+                except Exception as reopen_error:
+                    if error:
+                        handle_sync_error(mw, error)
+                    handle_sync_error(mw, reopen_error)
+                    return
+            else:
+                # The pre-download backup failed before the collection closed.
+                gui_hooks.collection_did_temporarily_close(col)
+            if error:
+                handle_sync_error(mw, error)
+            else:
+                mw.media_syncer.start_monitoring()
+        finally:
+            on_done(detached)
 
-    mw.taskman.with_progress(
-        lambda: mw.col.full_upload_or_download(
-            auth=mw.pm.sync_auth(), server_usn=server_usn, upload=True
-        ),
-        on_future_done,
-    )
+    session.with_progress(transfer, on_future_done)
 
 
 def sync_login(

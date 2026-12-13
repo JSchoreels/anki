@@ -3,11 +3,7 @@ Copyright: Anki Software, LLC and contributors
 License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 -->
 <script lang="ts">
-    import { DeckId } from "@generated/anki/decks_pb";
-    import { UpdateDeckConfigsMode } from "@generated/anki/deck_config_pb";
-    import { Empty } from "@generated/anki/generic_pb";
     import * as tr from "@generated/ftl";
-    import { postProto } from "@generated/post";
     import type Carousel from "bootstrap/js/dist/carousel";
     import type Modal from "bootstrap/js/dist/modal";
 
@@ -19,7 +15,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     import TitledContainer from "$lib/components/TitledContainer.svelte";
     import type { HelpItem } from "$lib/components/types";
 
-    import { commitEditing, type DeckOptionsState, fsrsParams } from "./lib";
+    import {
+        commitEditing,
+        type DeckOptionsState,
+        fsrsParams,
+        type RwkvSaveAction,
+    } from "./lib";
     import RwkvRepeatSpacing from "./RwkvRepeatSpacing.svelte";
     import RwkvModelOptions from "./RwkvModelOptions.svelte";
     import SimulatorModal from "./SimulatorModal.svelte";
@@ -39,13 +40,8 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     const reviewFuzzFactorMid = state.reviewFuzzFactorMid;
     const reviewFuzzFactorLong = state.reviewFuzzFactorLong;
 
-    let forceBuildingRwkvStateCache = false;
-    let preparingCalibrationData = false;
-    let reschedulingRwkvReviewCards = false;
-    $: rwkvActionInProgress =
-        forceBuildingRwkvStateCache ||
-        preparingCalibrationData ||
-        reschedulingRwkvReviewCards;
+    let action: RwkvSaveAction | undefined;
+    $: rwkvActionInProgress = action !== undefined;
 
     const settings = {
         rwkvEnforceGradeOrder: {
@@ -101,43 +97,14 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         openHelpModal(settingKeys.indexOf(key));
     }
 
-    async function forceBuildRwkvStateCache(): Promise<void> {
-        forceBuildingRwkvStateCache = true;
+    async function saveAndRun(requested: RwkvSaveAction): Promise<void> {
+        action = requested;
         try {
-            await saveRwkvDeckOptions();
-            await postProto("forceBuildRwkvStateCache", new Empty({}), Empty);
+            await commitEditing();
+            await state.saveAndRunRwkvAction(requested);
         } finally {
-            forceBuildingRwkvStateCache = false;
+            action = undefined;
         }
-    }
-
-    async function prepareCalibrationData(): Promise<void> {
-        preparingCalibrationData = true;
-        try {
-            await saveRwkvDeckOptions();
-            await postProto("recomputeRwkvCalibrationData", new Empty({}), Empty);
-        } finally {
-            preparingCalibrationData = false;
-        }
-    }
-
-    async function rescheduleRwkvReviewCards(): Promise<void> {
-        reschedulingRwkvReviewCards = true;
-        try {
-            await saveRwkvDeckOptions();
-            await postProto(
-                "rescheduleRwkvReviewCards",
-                new DeckId({ did: state.getTargetDeckId() }),
-                Empty,
-            );
-        } finally {
-            reschedulingRwkvReviewCards = false;
-        }
-    }
-
-    async function saveRwkvDeckOptions(): Promise<void> {
-        await commitEditing();
-        await state.save(UpdateDeckConfigsMode.NORMAL);
     }
 
     function showRwkvWorkloadModal(): void {
@@ -213,9 +180,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 <button
                     class="btn btn-outline-primary"
                     disabled={rwkvActionInProgress}
-                    on:click={() => rescheduleRwkvReviewCards()}
+                    on:click={() => saveAndRun("reschedule")}
                 >
-                    {#if reschedulingRwkvReviewCards}
+                    {#if action === "reschedule"}
                         Rescheduling Cards with RWKV-Curve Intervals...
                     {:else}
                         Reschedule Cards with RWKV-Curve Intervals
@@ -230,10 +197,10 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     <button
                         class="btn btn-outline-primary"
                         disabled={rwkvActionInProgress}
-                        on:click={() => forceBuildRwkvStateCache()}
+                        on:click={() => saveAndRun("build")}
                         title="Rebuild RWKV review state from history."
                     >
-                        {#if forceBuildingRwkvStateCache}
+                        {#if action === "build"}
                             Rebuilding RWKV State...
                         {:else}
                             Build Cache
@@ -243,10 +210,10 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     <button
                         class="btn btn-outline-primary"
                         disabled={rwkvActionInProgress}
-                        on:click={() => prepareCalibrationData()}
+                        on:click={() => saveAndRun("calibrate")}
                         title="Rebuild historical FSRS and RWKV predictions for calibration graphs."
                     >
-                        {#if preparingCalibrationData}
+                        {#if action === "calibrate"}
                             Preparing Calibration Data...
                         {:else}
                             Prepare Calibration Data

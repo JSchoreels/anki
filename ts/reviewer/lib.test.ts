@@ -4,9 +4,15 @@
 import { FsrsMemoryState } from "@generated/anki/cards_pb";
 import { SchedulingStatesWithContext } from "@generated/anki/frontend_pb";
 import { SchedulingContext, SchedulingStates } from "@generated/anki/scheduler_pb";
-import { expect, test } from "vitest";
+import { getSchedulingStatesWithContext, setSchedulingStates } from "@generated/backend";
+import { expect, test, vi } from "vitest";
 
-import { applyStateTransform } from "./answering";
+import { applyStateTransform, mutateNextCardStates } from "./answering";
+
+vi.mock("@generated/backend", () => ({
+    getSchedulingStatesWithContext: vi.fn(),
+    setSchedulingStates: vi.fn(),
+}));
 
 /* eslint
 @typescript-eslint/no-explicit-any: "off",
@@ -117,6 +123,27 @@ test("no-op transform", async () => {
     input.states!.good!.customData = input.states!.current!.customData;
     input.states!.easy!.customData = input.states!.current!.customData;
     expect(output).toStrictEqual(input.states);
+});
+
+test("custom scheduling uses the same key before and after the transform", async () => {
+    vi.mocked(getSchedulingStatesWithContext).mockResolvedValueOnce(exampleInput());
+    await mutateNextCardStates("display", async (_states, customData) => {
+        customData.good = { value: 42 };
+    });
+    expect(getSchedulingStatesWithContext).toHaveBeenCalledWith({ val: "display" });
+    expect(setSchedulingStates).toHaveBeenCalledWith({
+        key: "display",
+        states: expect.objectContaining({ good: expect.objectContaining({ customData: "{\"value\":42}" }) }),
+    });
+});
+
+test("a stale read skips both the user's transform and the write", async () => {
+    vi.mocked(setSchedulingStates).mockClear();
+    vi.mocked(getSchedulingStatesWithContext).mockResolvedValueOnce(new SchedulingStatesWithContext());
+    const transform = vi.fn();
+    await mutateNextCardStates("old", transform);
+    expect(transform).not.toHaveBeenCalled();
+    expect(setSchedulingStates).not.toHaveBeenCalled();
 });
 
 test("no-op transform preserves FSRS internal stability", async () => {

@@ -3,8 +3,8 @@
 
 """Adapt native full-history preparation to the desktop replay interface.
 
-Rust owns filtering, routing, elapsed times, and history identity. Keep the
-desktop dataclasses here so replay and cache callers retain their existing API.
+Rust owns filtering, routing, elapsed times, and history identity. The row
+adapter in rwkv_history_rows also serves the native request encoder.
 """
 
 from __future__ import annotations
@@ -12,53 +12,14 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Sequence, Set
 from dataclasses import replace
-from typing import overload
 
 from anki import scheduler_pb2
 from anki.errors import Interrupted
 from aqt import rwkv_scheduler as scheduler
-
-
-class NativeReviewInputs(Sequence[scheduler.RwkvReviewInput]):
-    """Keep the original RPC for a full rebuild and canonical rows for slices."""
-
-    def __init__(
-        self,
-        rows: Sequence[scheduler_pb2.RwkvHistoricalReviewInputsResponse.Review],
-        *,
-        encoded: bytes | None = None,
-    ) -> None:
-        # Only a complete, unsliced history can reuse the original RPC payload.
-        self.encoded = encoded
-        self._count = len(rows)
-        self._rows = rows if encoded is None else None
-
-    @property
-    def rows(self) -> Sequence[scheduler_pb2.RwkvHistoricalReviewInputsResponse.Review]:
-        # A full native build needs only the bytes. Materialize Python rows
-        # on demand for slices, prediction recording or an older runtime.
-        if self._rows is None:
-            assert self.encoded is not None
-            self._rows = scheduler_pb2.RwkvHistoricalReviewInputsResponse.FromString(
-                self.encoded
-            ).reviews
-        return self._rows
-
-    def __len__(self) -> int:
-        return self._count
-
-    @overload
-    def __getitem__(self, index: int) -> scheduler.RwkvReviewInput: ...
-
-    @overload
-    def __getitem__(self, index: slice) -> NativeReviewInputs: ...
-
-    def __getitem__(
-        self, index: int | slice
-    ) -> scheduler.RwkvReviewInput | NativeReviewInputs:
-        if isinstance(index, slice):
-            return NativeReviewInputs(self.rows[index])
-        return review_input_from_row(self.rows[index])
+from aqt.rwkv_history_rows import (
+    NativeReviewInputs,
+    review_input_from_row,
+)
 
 
 def history_fingerprint_request(
@@ -74,39 +35,6 @@ def history_fingerprint_request(
         first_review_uses_creation_by_config_id=(
             scheduler._rwkv_first_review_uses_creation_by_config_id(reviewer)
         ),
-    )
-
-
-def review_input_from_row(
-    row: scheduler_pb2.RwkvHistoricalReviewInputsResponse.Review,
-) -> scheduler.RwkvReviewInput:
-    """Convert one canonical history row for replay."""
-    state_kind, normal_state_kind = scheduler._historical_review_state_kinds(
-        row.review_kind
-    )
-    return scheduler.RwkvReviewInput(
-        identity=scheduler.RwkvReviewIdentity(
-            card_id=row.card_id,
-            note_id=row.note_id,
-            deck_id=row.deck_id,
-            preset_id=row.preset_id,
-        ),
-        is_query=False,
-        ease=row.ease,
-        duration_millis=row.duration_millis,
-        card_type=row.card_type,
-        card_queue=scheduler._historical_review_queue(row.review_kind),
-        card_due=None,
-        interval_days=row.interval_days,
-        ease_factor=row.ease_factor,
-        reps=None,
-        lapses=None,
-        day_offset=row.day_offset,
-        current_state_kind=state_kind,
-        current_normal_state_kind=normal_state_kind,
-        current_elapsed_days=row.elapsed_days,
-        current_elapsed_seconds=row.elapsed_seconds,
-        show_millis=row.show_millis,
     )
 
 

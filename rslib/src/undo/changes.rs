@@ -13,7 +13,7 @@ use crate::revlog::undo::UndoableRevlogChange;
 use crate::scheduler::queue::undo::UndoableQueueChange;
 use crate::tags::undo::UndoableTagChange;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum UndoableChange {
     Card(UndoableCardChange),
     Note(UndoableNoteChange),

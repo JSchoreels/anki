@@ -138,8 +138,8 @@ class Scheduler(SchedulerBaseWithLegacy):
 
     def answer_card(self, input: CardAnswer) -> OpChanges:
         "Update card to provided state, and remove it from queue."
-        self.reps += 1
         op_bytes = self.col._backend.answer_card_raw(input.SerializeToString())
+        self.reps += 1
         return OpChanges.FromString(op_bytes)
 
     def state_is_leech(self, new_state: SchedulingState) -> bool:

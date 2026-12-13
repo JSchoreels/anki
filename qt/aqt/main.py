@@ -261,6 +261,7 @@ class MainWebView(AnkiWebView):
 
 
 class AnkiQt(QMainWindow):
+    _background_op_count = 0
     col: Collection
     pm: ProfileManagerType
     web: MainWebView
@@ -720,10 +721,13 @@ class AnkiQt(QMainWindow):
         self.unloadProfile(self.showProfileManager)
 
     def cleanupAndExit(self) -> None:
+        # Keep the error channel available until the final backup has finished.
+        try:
+            self.backend.await_backup_completion()
+        except Exception as exc:
+            showWarning(tr.profiles_backup_creation_failed(reason=str(exc)))
         self.errorHandler.unload()
         self.mediaServer.shutdown()
-        # Rust background jobs are not awaited implicitly
-        self.backend.await_backup_completion()
         self.pm.close()
         self.toolbarWeb.cleanup()
         self.web.cleanup()
@@ -853,8 +857,17 @@ class AnkiQt(QMainWindow):
         self.col.reopen(after_full_sync=after_full_sync)
         gui_hooks.collection_did_temporarily_close(self.col)
 
+    def _when_collection_idle(self, callback: Callable[[], None]) -> None:
+        if self._background_op_count:
+            self.progress.single_shot(100, lambda: self._when_collection_idle(callback))
+        else:
+            callback()
+
     def unloadCollection(self, onsuccess: Callable) -> None:
         def after_media_sync() -> None:
+            self._when_collection_idle(finish)
+
+        def finish() -> None:
             self._unloadCollection()
             onsuccess()
 
@@ -867,7 +880,7 @@ class AnkiQt(QMainWindow):
             # a refresh here only delays closing and runs UI work after the collection closes.
             self.maybe_auto_sync_on_open_close(after_sync, refresh_rwkv_state=False)
 
-        self.closeAllWindows(before_sync)
+        self.closeAllWindows(lambda: self._when_collection_idle(before_sync))
 
     def _unloadCollection(self) -> None:
         if not self.col:
@@ -896,8 +909,8 @@ class AnkiQt(QMainWindow):
                         force=False,
                         wait_for_completion=False,
                     )
-                except Exception:
-                    print("backup on close failed")
+                except Exception as exc:
+                    showWarning(tr.profiles_backup_creation_failed(reason=str(exc)))
             self.col.close(downgrade=False)
         except Exception as e:
             print(e)
@@ -1542,15 +1555,12 @@ title="{}" {}>{}</button>""".format(
             return
 
         self._unload_profile_and_exit_pending = True
-        self._unloadProfileAndExitWhenIdleOnce()
 
-    def _unloadProfileAndExitWhenIdleOnce(self) -> None:
-        if self._background_op_count:
-            self.progress.single_shot(100, self._unloadProfileAndExitWhenIdleOnce)
-            return
+        def unload() -> None:
+            self._unload_profile_and_exit_pending = False
+            self.unloadProfileAndExit()
 
-        self._unload_profile_and_exit_pending = False
-        self.unloadProfileAndExit()
+        self._when_collection_idle(unload)
 
     # Undo & autosave
     ##########################################################################

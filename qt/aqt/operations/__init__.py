@@ -21,6 +21,7 @@ from anki.collection import (
     Progress,
 )
 from aqt.errors import show_exception
+from aqt.operations.session import CollectionSession
 from aqt.progress import ProgressUpdate
 from aqt.qt import QWidget
 
@@ -101,15 +102,10 @@ class CollectionOp(Generic[ResultWithChanges]):
 
         assert mw
 
-        mw._increase_background_ops()
-
-        def wrapped_op() -> ResultWithChanges:
-            assert mw
-            return self._op(mw.col)
+        session = CollectionSession(mw)
 
         def wrapped_done(future: Future) -> None:
             assert mw
-            mw._decrease_background_ops()
             # did something go wrong?
             if exception := future.exception():
                 if isinstance(exception, Exception):
@@ -127,14 +123,19 @@ class CollectionOp(Generic[ResultWithChanges]):
                 if self._success:
                     self._success(result)
             finally:
-                on_op_finished(mw, result, initiator)
+                if session.is_current():
+                    on_op_finished(mw, result, initiator)
 
-        self._run(mw, wrapped_op, wrapped_done)
+        session.submit(
+            lambda run, done: self._run(mw, run, done),
+            lambda: self._op(session.col),
+            wrapped_done,
+        )
 
     def _run(
         self,
         mw: aqt.main.AnkiQt,
-        op: Callable[[], ResultWithChanges],
+        op: Callable[[], ResultWithChanges | None],
         on_done: Callable[[Future], None],
     ) -> None:
         if self._progress_update:
@@ -236,16 +237,10 @@ class QueryOp(Generic[T]):
 
         assert mw
 
-        mw._increase_background_ops()
-
-        def wrapped_op() -> T:
-            assert mw
-            return self._op(mw.col)
+        session = CollectionSession(mw)
 
         def wrapped_done(future: Future) -> None:
             assert mw
-
-            mw._decrease_background_ops()
             # did something go wrong?
             if exception := future.exception():
                 if isinstance(exception, Exception):
@@ -260,12 +255,17 @@ class QueryOp(Generic[T]):
 
             self._success(future.result())
 
-        self._run(mw, wrapped_op, wrapped_done)
+        session.submit(
+            lambda run, done: self._run(mw, run, done),
+            lambda: self._op(session.col),
+            wrapped_done,
+            uses_collection=self._uses_collection,
+        )
 
     def _run(
         self,
         mw: aqt.main.AnkiQt,
-        op: Callable[[], T],
+        op: Callable[[], T | None],
         on_done: Callable[[Future], None],
     ) -> None:
         label = self._progress if isinstance(self._progress, str) else None

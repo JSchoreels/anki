@@ -148,6 +148,21 @@ fn open_backend(init_msg: &Bound<'_, PyBytes>) -> PyResult<Backend> {
 
 #[pymethods]
 impl Backend {
+    fn new_collection_handle(&self) -> Self {
+        Self {
+            backend: self.backend.new_collection_handle(),
+        }
+    }
+
+    fn collection_is_open(&self, py: Python<'_>) -> bool {
+        py.detach(|| self.backend.collection_is_open())
+    }
+
+    fn collection_after_full_sync(&self, py: Python<'_>) -> Option<Self> {
+        py.detach(|| self.backend.collection_after_full_sync())
+            .map(|backend| Self { backend })
+    }
+
     fn command<'a>(
         &self,
         py: Python<'a>,

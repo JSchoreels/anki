@@ -994,6 +994,33 @@ impl crate::services::SchedulerService for Collection {
             .map(Into::into)
     }
 
+    fn active_fsrs_validation_folds(
+        &mut self,
+        input: generic::Int64,
+    ) -> Result<scheduler::ReviewCalibrationFolds> {
+        Ok(scheduler::ReviewCalibrationFolds {
+            fold_indices: self.storage.active_fsrs_validation_folds(input.val)?,
+        })
+    }
+
+    fn active_rwkv_test_folds(
+        &mut self,
+        input: generic::Int64,
+    ) -> Result<scheduler::ReviewCalibrationFolds> {
+        Ok(scheduler::ReviewCalibrationFolds {
+            fold_indices: self.storage.active_rwkv_test_folds(input.val)?,
+        })
+    }
+
+    fn rwkv_historical_review_count(
+        &mut self,
+        input: scheduler::RwkvHistoricalReviewCountRequest,
+    ) -> Result<generic::Int64> {
+        self.storage
+            .rwkv_historical_review_count(input.last_review_id, &input.deck_ids)
+            .map(Into::into)
+    }
+
     fn reuse_rwkv_stats_graph_scores(&mut self, input: generic::Int64) -> Result<generic::Bool> {
         self.reuse_rwkv_stats_graph_scores(input.val)
             .map(Into::into)

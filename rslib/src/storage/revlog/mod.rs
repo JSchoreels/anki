@@ -1,6 +1,8 @@
 // Copyright: Anki Software, LLC and contributors
 // License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
+mod calibration;
+
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::convert::TryFrom;
@@ -1135,6 +1137,58 @@ mod tests {
         builder.with_desktop_media_paths();
         let col = builder.build()?;
         Ok((col, tempdir, col_path))
+    }
+
+    #[test]
+    fn calibration_folds_follow_graph_role_precedence() -> Result<()> {
+        let (col, _dir, _) = temp_collection("calibration-folds")?;
+        let storage = &col.storage;
+        storage.ensure_fsrs_review_retrievability_cache_schema()?;
+        storage.ensure_rwkv_review_retrievability_cache_schema()?;
+        storage.db.execute_batch(
+            "insert into search_stats_fsrs_review_retrievability values
+               (1000, 0.5, 'test', 10, 'final_fit', -1),
+               (1000, 0.5, 'test', 10, 'validation_fold', 2),
+               (2000, 0.5, 'test', 10, 'validation_fold', 3),
+               (2000, 0.5, 'test', 11, 'post_optimization', -1),
+               (3000, 0.5, 'test', 12, 'validation_fold', 4),
+               (4000, 0.5, 'test', 13, 'validation_fold', 1);
+             insert into search_stats_rwkv_review_retrievability
+               (revlog_id, prediction, source, updated_at, sample_role, fold_index) values
+               (1000, 0.5, 'test', 10, 'test_fold', 2),
+               (1000, 0.5, 'unrelated', 11, 'final_fit', -1),
+               (2000, 0.5, 'test', 10, 'test_fold', 3),
+               (2000, 0.5, 'rwkv_calibration_train', 11, 'final_fit', -1);",
+        )?;
+        assert_eq!(
+            storage.active_fsrs_validation_folds(3000)?,
+            HashMap::from([(1000, 2), (3000, 4)])
+        );
+        assert_eq!(
+            storage.active_rwkv_test_folds(3000)?,
+            HashMap::from([(1000, 2)])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn historical_review_count_filters_by_original_deck_and_latest_start() -> Result<()> {
+        let (col, _dir, _) = temp_collection("historical-count")?;
+        let storage = &col.storage;
+        storage.db.execute_batch(
+            "insert into cards values (1, 1, 22, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 11, 0, '');
+             insert into revlog values
+               (10, 1, 0, 3, 0, 0, 2500, 500, 0),
+               (20, 1, 0, 3, 0, 0, 2500, 500, 1),
+               (30, 1, 0, 3, 0, 0, 2500, 500, 0),
+               (40, 1, 0, 3, 0, 0, 2500, 500, 1),
+               (50, 2, 0, 3, 0, 0, 2500, 500, 0);",
+        )?;
+        assert_eq!(storage.rwkv_historical_review_count(20, &[])?, 0);
+        assert_eq!(storage.rwkv_historical_review_count(30, &[11])?, 1);
+        assert_eq!(storage.rwkv_historical_review_count(50, &[22])?, 0);
+        assert_eq!(storage.rwkv_historical_review_count(50, &[])?, 2);
+        Ok(())
     }
 
     fn fsrs_cache_rows(count: usize, offset: i64) -> Vec<FsrsReviewRetrievabilityCacheRow> {

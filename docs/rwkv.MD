@@ -174,6 +174,17 @@ It updates the existing profile keys only after the configuration save succeeds.
 The counts are not sent on save or persisted. Failed saves and parameter-only
 optimization do not apply these choices.
 No collection configuration or synced state is added.
+
+**Build Cache**, **Prepare Calibration Data** and **Reschedule Cards with
+RWKV-Curve Intervals** each submit the edited deck settings and the requested
+action together. The desktop acknowledges submission with HTTP 202. It starts
+the action for the original collection only after the deck settings and profile
+choices have both been saved. A rejected or cancelled deck save leaves the draft
+and the one-time subdeck choice in the dialog. If only the profile write fails,
+Anki reports which settings were saved, reloads the committed deck settings
+and keeps the unsaved profile selections for another attempt. The action does
+not start in either case.
+
 Saving a model size or the one-model setting applies the choice in the open
 profile. If the effective runtime models change, Anki prompts to build state
 only or build state with calibration data. **Cancel** leaves RWKV state

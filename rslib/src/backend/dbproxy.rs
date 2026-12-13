@@ -11,14 +11,13 @@ use rusqlite::types::FromSqlError;
 use rusqlite::types::ToSql;
 use rusqlite::types::ToSqlOutput;
 use rusqlite::types::ValueRef;
-use rusqlite::OptionalExtension;
+use rusqlite::Statement;
 use serde::Deserialize;
 use serde::Serialize;
 
 use crate::ankidroid::db::next_sequence_number;
 use crate::ankidroid::db::trim_and_cache_remaining;
 use crate::prelude::*;
-use crate::storage::SqliteStorage;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -28,7 +27,10 @@ pub(super) enum DbRequest {
         args: Vec<SqlValue>,
         first_row_only: bool,
     },
-    Begin,
+    Begin {
+        #[serde(default)]
+        bind_to_thread: bool,
+    },
     Commit,
     Rollback,
     ExecuteMany {
@@ -126,55 +128,54 @@ pub(super) fn db_command_bytes_inner(col: &mut Collection, input: &[u8]) -> Resu
             sql,
             args,
             first_row_only,
-        } => {
-            update_state_after_modification(col, &sql);
-            if first_row_only {
-                db_query_row(&col.storage, &sql, &args)?
-            } else {
-                db_query(&col.storage, &sql, &args)?
-            }
-        }
-        DbRequest::Begin => {
-            col.storage.begin_trx()?;
+        } => with_statement(col, &sql, |stmt| {
+            let columns = stmt.column_count();
+            let rows = stmt.query_map(params_from_iter(&args), |row| {
+                (0..columns)
+                    .map(|i| row.get(i))
+                    .collect::<rusqlite::Result<Vec<SqlValue>>>()
+            })?;
+            let limit = if first_row_only { 1 } else { usize::MAX };
+            Ok(DbResult::Rows(
+                rows.take(limit).collect::<rusqlite::Result<_>>()?,
+            ))
+        })?,
+        DbRequest::Begin { bind_to_thread } => {
+            col.begin_db_transaction(bind_to_thread)?;
             DbResult::None
         }
         DbRequest::Commit => {
-            if col.state.modified_by_dbproxy {
-                col.storage.set_modified_time(TimestampMillis::now())?;
-                col.state.modified_by_dbproxy = false;
-            }
-            col.storage.commit_trx()?;
+            col.commit_db_transaction()?;
             DbResult::None
         }
         DbRequest::Rollback => {
-            col.clear_caches();
-            col.storage.rollback_trx()?;
+            col.rollback_db_transaction()?;
             DbResult::None
         }
-        DbRequest::ExecuteMany { sql, args } => {
-            update_state_after_modification(col, &sql);
-            db_execute_many(&col.storage, &sql, &args)?
-        }
+        DbRequest::ExecuteMany { sql, args } => with_statement(col, &sql, |stmt| {
+            for params in &args {
+                stmt.execute(params_from_iter(params))?;
+            }
+            Ok(DbResult::None)
+        })?,
     };
     Ok(resp)
 }
 
-fn update_state_after_modification(col: &mut Collection, sql: &str) {
-    if !is_dql(sql) {
-        // println!("clearing undo+study due to {}", sql);
+fn with_statement(
+    col: &mut Collection,
+    sql: &str,
+    execute: impl FnOnce(&mut Statement<'_>) -> Result<DbResult>,
+) -> Result<DbResult> {
+    let mut stmt = col.storage.db.prepare_cached(sql)?;
+    let readonly = stmt.readonly();
+    let result = execute(&mut stmt);
+    drop(stmt);
+    // A batch may have already written rows even when a later row failed.
+    if !readonly {
         col.update_state_after_dbproxy_modification();
     }
-}
-
-/// Anything other than a select statement is false.
-fn is_dql(sql: &str) -> bool {
-    let head: String = sql
-        .trim_start()
-        .chars()
-        .take(10)
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    head.starts_with("select")
+    result
 }
 
 pub(crate) fn db_command_proto(col: &mut Collection, input: &[u8]) -> Result<DbResponse> {
@@ -187,58 +188,28 @@ pub(crate) fn db_command_proto(col: &mut Collection, input: &[u8]) -> Result<DbR
     Ok(trimmed)
 }
 
-pub(super) fn db_query_row(ctx: &SqliteStorage, sql: &str, args: &[SqlValue]) -> Result<DbResult> {
-    let mut stmt = ctx.db.prepare_cached(sql)?;
-    let columns = stmt.column_count();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let row = stmt
-        .query_row(params_from_iter(args), |row| {
-            let mut orow = Vec::with_capacity(columns);
-            for i in 0..columns {
-                let v: SqlValue = row.get(i)?;
-                orow.push(v);
-            }
-            Ok(orow)
-        })
-        .optional()?;
-
-    let rows = if let Some(row) = row {
-        vec![row]
-    } else {
-        vec![]
-    };
-
-    Ok(DbResult::Rows(rows))
-}
-
-pub(super) fn db_query(ctx: &SqliteStorage, sql: &str, args: &[SqlValue]) -> Result<DbResult> {
-    let mut stmt = ctx.db.prepare_cached(sql)?;
-    let columns = stmt.column_count();
-
-    let res: std::result::Result<Vec<Vec<_>>, rusqlite::Error> = stmt
-        .query_map(params_from_iter(args), |row| {
-            let mut orow = Vec::with_capacity(columns);
-            for i in 0..columns {
-                let v: SqlValue = row.get(i)?;
-                orow.push(v);
-            }
-            Ok(orow)
-        })?
-        .collect();
-
-    Ok(DbResult::Rows(res?))
-}
-
-pub(super) fn db_execute_many(
-    ctx: &SqliteStorage,
-    sql: &str,
-    args: &[Vec<SqlValue>],
-) -> Result<DbResult> {
-    let mut stmt = ctx.db.prepare_cached(sql)?;
-
-    for params in args {
-        stmt.execute(params_from_iter(params))?;
+    #[test]
+    fn read_queries_preserve_undo_but_writes_clear_it() -> Result<()> {
+        let mut col = Collection::new();
+        col.add_custom_undo_step("before query".into());
+        let mut query = |sql: &str| {
+            let input = serde_json::json!({"kind": "query", "sql": sql, "args": [], "first_row_only": true});
+            db_command_bytes(&mut col, input.to_string().as_bytes())?;
+            Ok::<_, AnkiError>(col.can_undo().is_some())
+        };
+        assert!(query(
+            "with recent as (select id from cards) select count(*) from recent"
+        )?);
+        assert!(query("/* count */ select count(*) from cards")?);
+        assert!(query("not valid sql").is_err());
+        assert!(query("select 1")?);
+        assert!(!query(
+            "with c as (select id from cards) update cards set flags=0 where id in c"
+        )?);
+        Ok(())
     }
-
-    Ok(DbResult::None)
 }

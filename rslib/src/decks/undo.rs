@@ -3,7 +3,7 @@
 
 use crate::prelude::*;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 
 pub(crate) enum UndoableDeckChange {
     Added(Box<Deck>),

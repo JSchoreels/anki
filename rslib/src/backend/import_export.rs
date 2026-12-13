@@ -13,9 +13,7 @@ impl BackendImportExportService for Backend {
         &self,
         input: anki_proto::import_export::ExportCollectionPackageRequest,
     ) -> Result<()> {
-        self.abort_media_sync_and_wait();
-
-        let mut guard = self.lock_open_collection()?;
+        let mut guard = self.lock_for_collection_close()?;
 
         let col_inner = guard.take().unwrap();
         col_inner.export_colpkg(input.out_path, input.include_media, input.legacy)
