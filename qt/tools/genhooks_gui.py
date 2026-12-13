@@ -717,6 +717,14 @@ hooks = [
         """,
     ),
     Hook(
+        name="rwkv_state_did_change",
+        args=["mw: aqt.AnkiQt", "state: str", "message: str"],
+        doc="""Called on the main thread with the initial RWKV status for a profile
+        and whenever its state or message changes. State is disabled, loading,
+        ready or error. The message is localized. Queued changes are coalesced
+        so listeners see the current status of the active collection.""",
+    ),
+    Hook(
         name="rwkv_state_did_prepare",
         args=["mw: aqt.AnkiQt"],
         doc="""Called on the main thread after RWKV state has been restored or

@@ -28,6 +28,38 @@ function updateSyncColor(state: SyncState) {
     }
 }
 
+// Add-ons can replace the link or its attributes without reloading the page.
+let rwkvStatus: { state: string; message: string } | undefined;
+
+function updateRwkvStatus(state: string, message: string) {
+    rwkvStatus = { state, message };
+    renderRwkvStatus();
+}
+
+function renderRwkvStatus() {
+    const item = document.getElementById("rwkv");
+    if (!item || !rwkvStatus) {
+        return;
+    }
+    const { state, message } = rwkvStatus;
+    const label = "RWKV · " + message;
+    if (item.dataset.state !== state) {
+        item.dataset.state = state;
+    }
+    if (item.title !== message) {
+        item.title = message;
+    }
+    if (item.getAttribute("aria-label") !== label) {
+        item.setAttribute("aria-label", label);
+    }
+}
+
+new MutationObserver(renderRwkvStatus).observe(document, {
+    subtree: true,
+    childList: true,
+    attributeFilter: ["id", "data-state", "title", "aria-label"],
+});
+
 // Dealing with legacy add-ons that used CSS to absolutely position
 // themselves at toolbar edges
 

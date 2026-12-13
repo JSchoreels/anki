@@ -10,11 +10,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import aqt
-from anki.collection import Collection, OpChanges
+from anki.collection import Collection
 from aqt import gui_hooks
 from aqt import rwkv_scheduler as scheduler
 from aqt.operations import QueryOp
-from aqt.qt import QDialog, Qt, QTimer, QVBoxLayout, qconnect
+from aqt.qt import QDialog, Qt, QVBoxLayout, qconnect
 from aqt.rwkv_metrics import ReviewMetrics, read_metrics
 from aqt.rwkv_model import (
     RWKV_MODEL_BIG,
@@ -23,75 +23,11 @@ from aqt.rwkv_model import (
     RWKV_SIZE_MODELS,
 )
 from aqt.rwkv_precision import state_precision_for_profile
+from aqt.rwkv_status import required_files, state_files
 from aqt.utils import disable_help_button, restoreGeom, saveGeom, tr
 from aqt.webview import AnkiWebView, AnkiWebViewKind
 
 logger = logging.getLogger(__name__)
-
-
-def _required_files(folder: Path) -> list[str]:
-    # Older binary snapshots use a separate snapshot file instead of the store.
-    store = scheduler._RWKV_STATE_CACHE_STORE_FILE
-    snapshot = scheduler._RWKV_STATE_CACHE_SNAPSHOT_FILE
-    if not (folder / store).exists() and (folder / snapshot).is_file():
-        store = snapshot
-    return [
-        store,
-        scheduler._RWKV_STATE_CACHE_META_FILE,
-        scheduler._RWKV_STATE_CACHE_DELTAS_FILE,
-    ]
-
-
-def state_files(folder: Path) -> list[dict[str, Any]]:
-    files: list[dict[str, Any]] = []
-    names = _required_files(folder)
-    try:
-        names.extend(
-            sorted(
-                p.name for p in folder.iterdir() if p.name not in names and p.is_file()
-            )
-        )
-    except OSError:
-        pass
-    for name in names:
-        try:
-            info = (folder / name).stat()
-        except OSError:
-            files.append({"name": name, "size": None, "modified": None})
-        else:
-            files.append(
-                {
-                    "name": name,
-                    "size": info.st_size,
-                    "modified": int(info.st_mtime * 1000),
-                }
-            )
-    return files
-
-
-def state_status(mw: aqt.AnkiQt, folder: Path, enabled: bool) -> tuple[str, str]:
-    """Only cheap resident flags and file checks, never a replay or DB query."""
-    if not enabled:
-        return "disabled", tr.statistics_rwkv_disabled()
-    if scheduler.rwkv_state_cache_loading(mw):
-        return "loading", tr.statistics_rwkv_loading()
-    if getattr(mw, "_rwkv_state_cache_recovery_failed", False):
-        return "error", tr.statistics_rwkv_failed()
-    if scheduler.rwkv_state_declined(mw):
-        return "error", tr.statistics_rwkv_declined()
-    if getattr(mw, "_rwkv_state_write_error", None):
-        return "error", tr.statistics_rwkv_write_failed()
-    try:
-        missing = any(
-            not (folder / name).stat().st_size for name in _required_files(folder)
-        )
-    except OSError:
-        missing = True
-    if missing:
-        return "error", tr.statistics_rwkv_missing()
-    if not scheduler._rwkv_resident_state_ready(mw):
-        return "error", tr.statistics_rwkv_cold()
-    return "ready", tr.statistics_rwkv_ready()
 
 
 class RwkvDashboard:
@@ -99,86 +35,46 @@ class RwkvDashboard:
 
     def __init__(self, mw: aqt.AnkiQt) -> None:
         self.mw = mw
-        self.folder: Path | None = None
-        self.enabled = False
-        self.status: tuple[str, str] | None = None
-        self.timer = QTimer(mw)
-        qconnect(self.timer.timeout, self.refresh)
-        gui_hooks.profile_did_open.append(self._profile_opened)
-        gui_hooks.profile_will_close.append(self._profile_closed)
-        gui_hooks.operation_did_execute.append(self._changed)
-        gui_hooks.sync_did_finish.append(self._refresh_config)
-        gui_hooks.rwkv_state_did_prepare.append(self._state_prepared)
+        self.monitor = mw.rwkv_status
+        gui_hooks.rwkv_state_did_change.append(self._state_changed)
         mw.rwkv_state_progress.connect(self._progress)
+        qconnect(mw.toolbarWeb.loadFinished, self._toolbar_loaded)
 
     @property
     def dialog(self) -> RwkvDashboardDialog | None:
         return aqt.dialogs.getInstance(RwkvDashboardDialog.DIALOG_KEY)
 
-    def _profile_opened(self) -> None:
-        self.folder = scheduler._rwkv_state_cache_dir(self.mw.reviewer)
-        self._refresh_config()
-        # Also notice an externally removed file and background state changes.
-        self.timer.start(1000)
-
-    def _profile_closed(self) -> None:
-        self.timer.stop()
-        self.folder = None
-        self.status = None
-
-    def _changed(self, changes: OpChanges, _initiator: object | None) -> None:
-        if changes.deck_config:
-            self._refresh_config()
-
-    def _refresh_config(self) -> None:
-        if self.folder and self.mw.col:
-            self.enabled = scheduler._rwkv_collection_config_state(
-                self.mw.reviewer
-            ).review_enabled
-            self.refresh()
-
-    def _state_prepared(self, mw: aqt.AnkiQt) -> None:
-        if mw is self.mw:
-            self.refresh()
-
     def _progress(self, label: str, value: int, maximum: int) -> None:
-        if self.enabled and (not self.status or self.status[0] != "loading"):
-            self.refresh()
         if dialog := self.dialog:
             dialog.send(
                 "progress", {"label": label, "value": value, "maximum": maximum}
             )
 
-    def refresh(self) -> None:
-        if not self.folder or not self.mw.col:
+    def _state_changed(self, mw: aqt.AnkiQt, _state: str, _message: str) -> None:
+        if mw is not self.mw:
             return
-        current = state_status(self.mw, self.folder, self.enabled)
-        if self.status == current:
-            return
-        self.status = current
         self.update_toolbar()
         if dialog := self.dialog:
             dialog.refresh()
 
+    def _toolbar_loaded(self, ok: bool) -> None:
+        # A direct webview reload bypasses Toolbar.draw().
+        if ok:
+            self.update_toolbar()
+
     def update_toolbar(self) -> None:
-        if self.status is None:
+        if not self.monitor.current:
             return
-        state, message = self.status
-        self.mw.toolbarWeb.eval(f"""
-            (() => {{
-                const item = document.getElementById("rwkv");
-                if (!item) return;
-                item.dataset.state = {json.dumps(state)};
-                item.title = {json.dumps(message)};
-                item.setAttribute("aria-label", "RWKV · " + item.title);
-            }})();
-        """)
+        state, message = self.monitor.current
+        self.mw.toolbarWeb.eval(
+            f"updateRwkvStatus({json.dumps(state)}, {json.dumps(message)})"
+        )
 
     def open(self) -> None:
-        if not self.folder or not self.mw.col:
+        if not self.monitor.folder or not self.mw.col:
             return
-        self._refresh_config()
-        aqt.dialogs.open(RwkvDashboardDialog.DIALOG_KEY, self, self.folder)
+        self.monitor.refresh_config()
+        aqt.dialogs.open(RwkvDashboardDialog.DIALOG_KEY, self, self.monitor.folder)
 
 
 class RwkvDashboardDialog(QDialog):
@@ -188,6 +84,7 @@ class RwkvDashboardDialog(QDialog):
     def __init__(self, owner: RwkvDashboard, folder: Path) -> None:
         super().__init__(owner.mw, Qt.WindowType.Window)
         self.owner = owner
+        self.monitor = owner.monitor
         self.mw = owner.mw
         self.mw.garbage_collect_on_dialog_finish(self)
         self.col = self.mw.col
@@ -228,8 +125,8 @@ class RwkvDashboardDialog(QDialog):
             )
 
     def _snapshot(self) -> dict[str, Any]:
-        assert self.owner.status
-        state, message = self.owner.status
+        assert self.monitor.current
+        state, message = self.monitor.current
         models = scheduler._rwkv_runtime_models()
         model = " + ".join(m for m in models if m)
         sizes = {
@@ -260,7 +157,7 @@ class RwkvDashboardDialog(QDialog):
         # Never include paths, raw exceptions, card content, or review IDs.
         snapshot = self._snapshot()
         names = {
-            *_required_files(self.folder),
+            *required_files(self.folder),
             scheduler._RWKV_CALIBRATION_EPOCH_FILE,
             "collection.retrievability-cache.sqlite",
         }
@@ -294,15 +191,15 @@ class RwkvDashboardDialog(QDialog):
                 self.review_window = int(raw)
                 self._send_days()
         elif command in ("rwkv:build", "rwkv:prepare"):
-            self.owner.refresh()
-            if self.preparing or not self.owner.status:
+            self.monitor.refresh()
+            if self.preparing or not self.monitor.current:
                 return
-            state = self.owner.status[0]
+            state = self.monitor.current[0]
             if command == "rwkv:build" and state == "error":
                 scheduler.build_rwkv_state_cache_with_progress(
                     self.mw, force_rebuild=True
                 )
-                self.owner.refresh()
+                self.monitor.refresh()
             elif command == "rwkv:prepare" and state == "ready":
                 self.refresh(prepare=True)
 
@@ -311,7 +208,7 @@ class RwkvDashboardDialog(QDialog):
             self.send("daily", self.metrics.daily(self.review_window))
 
     def refresh(self, *, prepare: bool = False) -> None:
-        if not self.ready:
+        if not self.ready or not self.monitor.current:
             return
         snapshot = self._snapshot()
         self.send("status", snapshot)
@@ -345,11 +242,11 @@ class RwkvDashboardDialog(QDialog):
                 return
             # A temporary calibration replay can make the context appear busy.
             # Refresh the light before allowing a change to enqueue another read.
-            self.owner.refresh()
+            self.monitor.refresh()
             if request != self.request:
                 return
             self.preparing = False
-            if not self.owner.status or self.owner.status[0] != "ready":
+            if not self.monitor.current or self.monitor.current[0] != "ready":
                 self.send("phase", "unavailable")
                 return
             self.metrics = metrics

@@ -3853,6 +3853,20 @@ class _RwkvReviewRetrievabilityCacheWriter:
             logger.exception("failed to store RWKV review retrievability cache")
 
 
+def _request_rwkv_status_refresh(
+    *, mw: object | None = None, key: tuple[int, int] | None = None
+) -> None:
+    """Queue a check, never run UI hooks under a scheduler lock or on a worker."""
+    if mw is None:
+        import aqt
+
+        mw = aqt.mw
+    if key is not None and key[1] != id(getattr(mw, "col", None)):
+        return
+    if monitor := getattr(mw, "rwkv_status", None):
+        monitor.request_refresh()
+
+
 def set_reviewer_backend(
     backend: RwkvReviewerBackend | None,
 ) -> RwkvReviewerBackend | None:
@@ -3874,6 +3888,7 @@ def set_reviewer_backend(
         _reviewer_backend_assignment_generation += 1
     _rwkv_score_prewarm_in_flight.clear()
     _clear_rwkv_stats_result_memo()
+    _request_rwkv_status_refresh()
     return previous
 
 
@@ -3944,6 +3959,14 @@ def _invalidate_reviewer_backend_runtime_state_for_profile_open() -> None:
         _rwkv_startup_prompt_shown = False
 
 
+def _mark_reviewer_backend_warmup_pending(
+    key: tuple[int, int], generation: int
+) -> None:
+    """The caller holds the state lock and has claimed this generation."""
+    _reviewer_backend_warmup_pending_generations[key] = generation
+    _request_rwkv_status_refresh(key=key)
+
+
 def _finish_reviewer_backend_warmup(
     key: tuple[int, int],
     generation: int,
@@ -3951,6 +3974,7 @@ def _finish_reviewer_backend_warmup(
     with _reviewer_backend_state_lock:
         if _reviewer_backend_warmup_pending_generations.get(key) == generation:
             _reviewer_backend_warmup_pending_generations.pop(key, None)
+            _request_rwkv_status_refresh(key=key)
 
 
 def _reviewer_backend_warmup_is_current(
@@ -4281,7 +4305,7 @@ def _claim_reviewer_backend_temporary_operation(
             previous_state_present = key in _reviewer_backend_warmup_states
             previous_identity = _reviewer_backend_warmup_states.pop(key, None)
             _rwkv_memorised_history_identity_cache.pop(key, None)
-            _reviewer_backend_warmup_pending_generations[key] = generation
+            _mark_reviewer_backend_warmup_pending(key, generation)
             _reviewer_backend_temporary_operation_keys.add(key)
 
         claimed = True
@@ -4332,11 +4356,7 @@ def _finish_reviewer_backend_temporary_operation(
             _rwkv_memorised_history_identity_cache.pop(operation.key, None)
             _clear_rwkv_review_queue_score_cache()
             discard_queue_scores = True
-        if (
-            _reviewer_backend_warmup_pending_generations.get(operation.key)
-            == operation.generation
-        ):
-            _reviewer_backend_warmup_pending_generations.pop(operation.key, None)
+        _finish_reviewer_backend_warmup(operation.key, operation.generation)
     if discard_queue_scores:
         try:
             _clear_rwkv_review_queue_scores(operation.reviewer)
@@ -7850,7 +7870,7 @@ def _prepare_reviewer_backend_from_cache(  # noqa: PLR0911
                 return False
             if key in _reviewer_backend_warmup_states:
                 return True
-            _reviewer_backend_warmup_pending_generations[key] = warmup_generation
+            _mark_reviewer_backend_warmup_pending(key, warmup_generation)
             claimed = True
 
         def is_current() -> bool:
@@ -11383,7 +11403,7 @@ def _invalidate_reviewer_backend_state(
             return
         mw = getattr(reviewer, "mw", None)
         if mw is not None:
-            setattr(mw, "_rwkv_state_cache_recovery_failed", False)
+            _set_rwkv_state_cache_recovery_failed(mw, False)
         key = _reviewer_backend_warmup_key(reviewer)
         _clear_rwkv_review_queue_score_cache()
         _clear_rwkv_forecast_replay_cache()
@@ -11422,6 +11442,8 @@ def _invalidate_reviewer_backend_state(
             _rwkv_collection_mutation_redo_entries.clear()
         elif key is not None:
             _reviewer_backend_revalidation_candidates.pop(key, None)
+    if was_warm:
+        _request_rwkv_status_refresh(key=key)
     try:
         _clear_rwkv_review_queue_scores(reviewer)
     except Exception:
@@ -11557,6 +11579,7 @@ def _invalidate_reviewer_backend_states(
             _clear_rwkv_review_queue_score_cache()
             _clear_rwkv_forecast_replay_cache()
     if matching_keys:
+        _request_rwkv_status_refresh()
         _trace_resident_state_invalidated(reason, collections=len(matching_keys))
         logger.debug(
             "RWKV resident states invalidated: reason=%s collections=%s",
@@ -11621,7 +11644,7 @@ def _begin_forced_reviewer_backend_warmup_with_execution_locked(
         _reviewer_backend_warmup_generations[key] = generation
         if key in _reviewer_backend_warmup_pending_generations:
             return _ReviewerBackendWarmupStart(None, False)
-        _reviewer_backend_warmup_pending_generations[key] = generation
+        _mark_reviewer_backend_warmup_pending(key, generation)
         return _ReviewerBackendWarmupStart(generation, False)
 
 
@@ -11647,7 +11670,7 @@ def _begin_reviewer_backend_warmup_state_with_execution_locked(
                 return _ReviewerBackendWarmupStart(None, False)
             if key not in _reviewer_backend_warmup_states:
                 generation = _reviewer_backend_warmup_generations.get(key, 0)
-                _reviewer_backend_warmup_pending_generations[key] = generation
+                _mark_reviewer_backend_warmup_pending(key, generation)
                 return _ReviewerBackendWarmupStart(generation, False)
             if not require_retrievability_cache:
                 return _ReviewerBackendWarmupStart(None, True)
@@ -11669,7 +11692,7 @@ def _begin_reviewer_backend_warmup_state_with_execution_locked(
             _reviewer_backend_warmup_states.pop(key, None)
             if key in _reviewer_backend_warmup_pending_generations:
                 return _ReviewerBackendWarmupStart(None, False)
-            _reviewer_backend_warmup_pending_generations[key] = observed_generation
+            _mark_reviewer_backend_warmup_pending(key, observed_generation)
             return _ReviewerBackendWarmupStart(observed_generation, False)
 
 
@@ -13837,7 +13860,7 @@ def rwkv_profile_models_did_change(
             return
 
         pending = object()
-        setattr(mw, "_rwkv_model_change_pending", pending)
+        _set_rwkv_status_value(mw, "_rwkv_model_change_pending", pending)
         set_reviewer_backend(None)
 
     collection = _collection(SimpleNamespace(mw=mw))
@@ -13858,7 +13881,7 @@ def rwkv_profile_models_did_change(
                 return
             decision_made = True
         if choice not in (0, 1):
-            setattr(mw, "_rwkv_model_change_pending", None)
+            _set_rwkv_status_value(mw, "_rwkv_model_change_pending", None)
             mark_rwkv_state_declined(mw, source="model change prompt")
             if not getattr(mw, "_rwkv_state_cache_loading", False):
                 _finish_rwkv_state_cache_operation(
@@ -13873,7 +13896,7 @@ def rwkv_profile_models_did_change(
             setattr(mw, "_rwkv_state_cache_completion_callbacks", callbacks)
             return
 
-        setattr(mw, "_rwkv_model_change_pending", None)
+        _set_rwkv_status_value(mw, "_rwkv_model_change_pending", None)
 
         def refresh_review(ready: bool) -> None:
             if (
@@ -13895,7 +13918,7 @@ def rwkv_profile_models_did_change(
     def prompt() -> None:
         if not is_current():
             if getattr(mw, "_rwkv_model_change_pending", None) is pending:
-                setattr(mw, "_rwkv_model_change_pending", None)
+                _set_rwkv_status_value(mw, "_rwkv_model_change_pending", None)
             return
         from aqt.utils import ask_user_dialog
 
@@ -13931,8 +13954,8 @@ def begin_rwkv_state_cache_startup(mw: object) -> None:
     """Invalidate resident state before startup sync can change the collection."""
 
     _invalidate_reviewer_backend_runtime_state_for_profile_open()
-    setattr(mw, "_rwkv_state_write_error", None)
-    setattr(mw, "_rwkv_model_change_pending", None)
+    _set_rwkv_status_value(mw, "_rwkv_state_write_error", None)
+    _set_rwkv_status_value(mw, "_rwkv_model_change_pending", None)
     from aqt.rwkv_precision import state_precision_for_profile
     from aqt.rwkv_srs_benchmark import EmbeddedRwkvReviewerBackend
 
@@ -13947,7 +13970,7 @@ def begin_rwkv_state_cache_startup(mw: object) -> None:
     ):
         set_reviewer_backend(None)
     _set_rwkv_state_cache_recovery_failed(mw, False)
-    setattr(mw, "_rwkv_state_declined", False)
+    _set_rwkv_status_value(mw, "_rwkv_state_declined", False)
     _set_rwkv_state_cache_loading(mw, True)
 
 
@@ -14077,16 +14100,23 @@ def rwkv_state_cache_loading(mw: object) -> bool:
     return _reviewer_backend_warmup_pending(SimpleNamespace(mw=mw))
 
 
+def _set_rwkv_status_value(mw: object, name: str, value: object) -> None:
+    previous = getattr(mw, name, None)
+    setattr(mw, name, value)
+    if previous != value:
+        _request_rwkv_status_refresh(mw=mw)
+
+
 def _set_rwkv_state_cache_loading(mw: object, loading: bool) -> None:
-    setattr(mw, "_rwkv_state_cache_loading", loading)
+    _set_rwkv_status_value(mw, "_rwkv_state_cache_loading", loading)
 
 
 def _set_rwkv_state_cache_recovery_scheduled(mw: object, scheduled: bool) -> None:
-    setattr(mw, "_rwkv_state_cache_recovery_scheduled", scheduled)
+    _set_rwkv_status_value(mw, "_rwkv_state_cache_recovery_scheduled", scheduled)
 
 
 def _set_rwkv_state_cache_recovery_failed(mw: object, failed: bool) -> None:
-    setattr(mw, "_rwkv_state_cache_recovery_failed", failed)
+    _set_rwkv_status_value(mw, "_rwkv_state_cache_recovery_failed", failed)
 
 
 def rwkv_state_declined(mw: object) -> bool:
@@ -14095,14 +14125,14 @@ def rwkv_state_declined(mw: object) -> bool:
 
 def mark_rwkv_state_declined(mw: object, *, source: str) -> None:
     was_declined = rwkv_state_declined(mw)
-    setattr(mw, "_rwkv_state_declined", True)
+    _set_rwkv_status_value(mw, "_rwkv_state_declined", True)
     if not was_declined:
         logger.info("RWKV state declined for this session: source=%s", source)
 
 
 def _clear_rwkv_state_declined(mw: object) -> None:
     was_declined = rwkv_state_declined(mw)
-    setattr(mw, "_rwkv_state_declined", False)
+    _set_rwkv_status_value(mw, "_rwkv_state_declined", False)
     if was_declined:
         logger.info("RWKV state decline cleared: explicit build requested")
 
@@ -14755,7 +14785,7 @@ def build_rwkv_state_cache_with_progress(
         parent: QWidget | None,
         elapsed_ms: float,
     ) -> None:
-        setattr(
+        _set_rwkv_status_value(
             mw,
             "_rwkv_state_write_error",
             type(result.persistence_error).__name__

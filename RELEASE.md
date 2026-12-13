@@ -46,7 +46,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 
 #### Fixes
 
-- The RWKV status dot updates as the model loads and keeps its color and tooltip when an add-on refreshes the toolbar, including after **Recalc** in AnkiMorphs.
+- The RWKV status dot stays in sync with the dashboard during loading, recovery and failures. It keeps its color and tooltip when an add-on refreshes the toolbar, including after **Recalc** in AnkiMorphs.
 - Anki closes faster after reviews and writes less temporary data when a backup is due. It also skips duplicate automatic backups after reopening an unchanged collection.
 - With the Big model, RWKV-Curve now schedules on the forgetting curve as it was trained and benchmarked, instead of a simplified version that was about 0.2% less accurate; the curve still never rises after 1 day. Intervals, Card Info and the workload forecast follow. Thanks to @mcgrizzz ([anki-rwkv #5](https://github.com/JSchoreels/anki-rwkv/issues/5)).
 - Desktop downloads are smaller, by about 93 MB on macOS: they no longer hold two copies of the RWKV models, or model files the app never reads.
@@ -59,6 +59,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 
 - The reviewer, deck counts, session preview and Instant forecasts use the minimum for the current study day first, then the deck override, then the shared preset. A temporary override preserves the deck’s regular target.
 - The RWKV dashboard reads the profile-local prediction caches shared with Search Stats Extended. Calibration and UM+ compare matched reviews, and hiding UM+ groups below 200 reviews leaves both scores unchanged. The daily chart covers 30 study days and reports the number of predictions available alongside the graded review count.
+- The new `rwkv_state_did_change(mw, state, message)` GUI hook publishes the initial RWKV status and changes on the main thread. The same monitor handles scheduler events and checks for external state file changes after one second of inactivity.
 
 - Automatic backups compare BLAKE3 fingerprints of the checkpointed collection and the latest verified archive after reopening. New backups reuse the snapshot for a read-only SQLite integrity check and verify the decoded archive against its original contents before publication. For collections over 10 MiB, the integrity check can run alongside compression and archive verification. The existing file-based check remains available when SQLite cannot open the buffer. Cleanup reuses validation for byte-identical archives. The disposable `.anki-backup-cache-v1.json` file stays in the backups folder and the `.colpkg` format is unchanged.
 - In an offscreen macOS test on a 181 MB collection after 100 reviews, median logical writes during collection close and backup completion fell from 296 MB to 22 MB across five runs per variant. Both produced standalone 20.65 MB archives. In a separate 17.3 MB synthetic test with RWKV enabled, skipping an unchanged backup after reopening reduced logical writes from 27.8 MB to zero.

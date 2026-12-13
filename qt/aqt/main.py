@@ -1158,12 +1158,14 @@ title="{}" {}>{}</button>""".format(
 
     def setupMainWindow(self) -> None:
         from aqt.rwkv_dashboard import RwkvDashboard
+        from aqt.rwkv_status import RwkvStatusMonitor
 
         # main window
         self.form = aqt.forms.main.Ui_MainWindow()
         self.form.setupUi(self)
         # toolbar
         tweb = self.toolbarWeb = TopWebView(self)
+        self.rwkv_status = RwkvStatusMonitor(self)
         self.rwkv_dashboard = RwkvDashboard(self)
         self.toolbar = Toolbar(self, tweb)
         # main area

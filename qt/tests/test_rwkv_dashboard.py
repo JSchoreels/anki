@@ -2,8 +2,10 @@
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from threading import current_thread, main_thread
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -17,6 +19,7 @@ from anki.decks import DeckId
 from aqt import gui_hooks
 from aqt import rwkv_dashboard as dashboard
 from aqt import rwkv_scheduler as scheduler
+from aqt import rwkv_status as status
 from aqt.qt import QApplication, Qt, QWidget, pyqtSignal
 from aqt.rwkv_metrics import ReviewMetrics, read_metrics
 from aqt.toolbar import Toolbar
@@ -24,6 +27,7 @@ from aqt.toolbar import Toolbar
 
 class DashboardWindow(QWidget):
     rwkv_state_progress = pyqtSignal(str, int, int)
+    toolbar_loaded = pyqtSignal(bool)
 
 
 @pytest.fixture
@@ -37,20 +41,36 @@ def dashboard_window(
         gui_hooks.operation_did_execute,
         gui_hooks.sync_did_finish,
         gui_hooks.rwkv_state_did_prepare,
+        gui_hooks.rwkv_state_did_change,
     ):
         monkeypatch.setattr(hook, "_hooks", [])
     mw: Any = DashboardWindow()
+    monkeypatch.setattr(aqt, "mw", mw)
     mw.col = object()
     mw.toolbarWeb = Mock()
+    mw.toolbarWeb.loadFinished = mw.toolbar_loaded
+    mw.rwkv_status = status.RwkvStatusMonitor(mw)
+    mw.rwkv_status.timer.setInterval(60_000)
     mw.rwkv_dashboard = dashboard.RwkvDashboard(mw)
     mw.toolbar = Toolbar(mw, mw.toolbarWeb)
     yield mw
+    gui_hooks.profile_will_close()
     mw.deleteLater()
+
+
+@pytest.fixture
+def enabled_window(dashboard_window: Any, tmp_path: Path) -> Any:
+    mw = dashboard_window
+    mw.rwkv_status.folder = tmp_path
+    mw.rwkv_status.enabled = True
+    for name in status.required_files(tmp_path):
+        (tmp_path / name).write_bytes(b"test")
+    return mw
 
 
 def test_toolbar_draw_restores_unchanged_rwkv_status(dashboard_window: Any) -> None:
     mw = dashboard_window
-    mw.rwkv_dashboard.status = ("ready", "Context loaded")
+    mw.rwkv_status.current = ("ready", "Context loaded")
 
     # AnkiMorphs Recalc replaces the toolbar page without changing RWKV state.
     mw.toolbar.draw()
@@ -59,17 +79,16 @@ def test_toolbar_draw_restores_unchanged_rwkv_status(dashboard_window: Any) -> N
     assert '"ready"' in update
     assert "Context loaded" in update
 
+    mw.toolbarWeb.reset_mock()
+    mw.toolbarWeb.loadFinished.emit(True)
+    mw.toolbarWeb.eval.assert_called_once_with(update)
+
 
 def test_toolbar_tracks_rwkv_progress_and_completion_without_polling(
-    dashboard_window: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    enabled_window: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mw = dashboard_window
-    controller = mw.rwkv_dashboard
-    controller.folder = tmp_path
-    controller.enabled = True
+    mw = enabled_window
     monkeypatch.setattr(scheduler, "_rwkv_resident_state_ready", lambda mw: True)
-    for row in dashboard.state_files(tmp_path):
-        (tmp_path / row["name"]).write_bytes(b"test")
 
     mw._rwkv_state_cache_loading = True
     mw.rwkv_state_progress.emit("Building", 1, 2)
@@ -81,6 +100,109 @@ def test_toolbar_tracks_rwkv_progress_and_completion_without_polling(
     mw.toolbarWeb.eval.assert_not_called()
     gui_hooks.rwkv_state_did_prepare(mw)
     assert '"ready"' in mw.toolbarWeb.eval.call_args.args[0]
+
+
+def test_worker_recovery_publishes_latest_status_once_on_main_thread(
+    enabled_window: Any, qapp: QApplication
+) -> None:
+    mw = enabled_window
+    changes = []
+    gui_hooks.rwkv_state_did_change.append(
+        lambda window, state, message: changes.append(
+            (state, message, current_thread())
+        )
+    )
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        worker.submit(
+            scheduler._set_rwkv_state_cache_recovery_scheduled, mw, True
+        ).result()
+        assert changes == []
+        qapp.processEvents()
+        assert changes == [("loading", "Preparing RWKV state…", main_thread())]
+
+        def finish_recovery() -> None:
+            scheduler._set_rwkv_state_cache_recovery_scheduled(mw, False)
+            scheduler._set_rwkv_state_cache_recovery_failed(mw, True)
+
+        worker.submit(finish_recovery).result()
+        qapp.processEvents()
+    assert changes[1:] == [("error", "RWKV state could not be built.", main_thread())]
+
+    scheduler._set_rwkv_state_cache_recovery_failed(mw, False)
+    scheduler.mark_rwkv_state_declined(mw, source="startup prompt")
+    qapp.processEvents()
+    assert changes[2:] == [("error", "The state build was postponed.", main_thread())]
+
+
+def test_resident_state_and_file_changes_share_one_status_hook(
+    enabled_window: Any, qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mw = enabled_window
+    mw.col = SimpleNamespace(db=object())
+    reviewer = SimpleNamespace(mw=mw)
+    backend = Mock()
+    key = (id(backend), id(mw.col))
+    monkeypatch.setattr(scheduler, "_reviewer_backend", backend)
+    monkeypatch.setattr(scheduler, "_reviewer_backend_warmup_states", {key: None})
+    changes = []
+    gui_hooks.rwkv_state_did_change.append(
+        lambda window, state, message: changes.append(state)
+    )
+    monitor = mw.rwkv_status
+    monitor.refresh()
+    with scheduler._temporary_reviewer_backend_operation(
+        reviewer,
+        backend,
+        cache_snapshot=lambda: b"state",
+        restore_cache_snapshot=Mock(),
+    ):
+        qapp.processEvents()
+        assert changes == ["ready", "loading"]
+    qapp.processEvents()
+    assert changes == ["ready", "loading", "ready"]
+
+    gui_hooks.rwkv_state_did_prepare(mw)
+    monitor.timer.timeout.emit()
+    assert changes == ["ready", "loading", "ready"]
+    store = monitor.folder / scheduler._RWKV_STATE_CACHE_STORE_FILE
+    store.write_bytes(b"")
+    monitor.timer.timeout.emit()
+    store.write_bytes(b"restored")
+    monitor.timer.timeout.emit()
+    assert changes[3:] == ["error", "ready"]
+
+
+def test_queued_status_check_does_not_follow_a_profile_switch(
+    enabled_window: Any, qapp: QApplication
+) -> None:
+    mw = enabled_window
+    scheduler._set_rwkv_state_cache_loading(mw, True)
+    gui_hooks.profile_will_close()
+    mw.col = object()
+    qapp.processEvents()
+    mw.toolbarWeb.eval.assert_not_called()
+    assert mw.rwkv_status.current is None
+
+
+def test_warmup_start_during_status_check_does_not_publish_a_cold_error(
+    enabled_window: Any, qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mw = enabled_window
+    changes = []
+    gui_hooks.rwkv_state_did_change.append(
+        lambda window, state, message: changes.append(state)
+    )
+
+    def started_during_file_check(window: Any) -> bool:
+        scheduler._set_rwkv_state_cache_loading(window, True)
+        return False
+
+    monkeypatch.setattr(
+        scheduler, "_rwkv_resident_state_ready", started_during_file_check
+    )
+    mw.rwkv_status.refresh()
+    qapp.processEvents()
+    assert changes == ["loading"]
 
 
 def test_toolbar_tracks_rwkv_presets_on_profile_open_edit_and_sync(
@@ -102,8 +224,8 @@ def test_toolbar_tracks_rwkv_presets_on_profile_open_edit_and_sync(
     gui_hooks.sync_did_finish()
     assert '"disabled"' in mw.toolbarWeb.eval.call_args.args[0]
     gui_hooks.profile_will_close()
-    assert mw.rwkv_dashboard.status is None
-    assert not mw.rwkv_dashboard.timer.isActive()
+    assert mw.rwkv_status.current is None
+    assert not mw.rwkv_status.timer.isActive()
 
 
 def test_dashboard_opens_one_nonmodal_window_with_native_controls(
@@ -112,7 +234,6 @@ def test_dashboard_opens_one_nonmodal_window_with_native_controls(
     mw = dashboard_window
     mw.pm = SimpleNamespace(profile={})
     mw.garbage_collect_on_dialog_finish = Mock()
-    monkeypatch.setattr(aqt, "mw", mw)
     web: Any = QWidget()
     web.set_bridge_command = Mock()
     web.hide_while_preserving_layout = web.hide
@@ -120,8 +241,8 @@ def test_dashboard_opens_one_nonmodal_window_with_native_controls(
     web.cleanup = Mock()
     monkeypatch.setattr(dashboard, "AnkiWebView", Mock(return_value=web))
     controller = mw.rwkv_dashboard
-    controller.folder = tmp_path
-    monkeypatch.setattr(controller, "_refresh_config", Mock())
+    mw.rwkv_status.folder = tmp_path
+    monkeypatch.setattr(mw.rwkv_status, "refresh_config", Mock())
 
     try:
         controller.open()
@@ -257,17 +378,17 @@ def test_status_tracks_build_missing_files_and_write_failures(
     monkeypatch.setattr(scheduler, "rwkv_state_cache_loading", lambda mw: mw.loading)
     monkeypatch.setattr(scheduler, "_rwkv_resident_state_ready", lambda mw: True)
     monkeypatch.setattr(scheduler, "rwkv_state_declined", lambda mw: False)
-    assert dashboard.state_status(mw, tmp_path, False)[0] == "disabled"
-    assert dashboard.state_status(mw, tmp_path, True)[0] == "error"
+    assert status.state_status(mw, tmp_path, False)[0] == "disabled"
+    assert status.state_status(mw, tmp_path, True)[0] == "error"
     mw.loading = True
-    assert dashboard.state_status(mw, tmp_path, True)[0] == "loading"
-    for row in dashboard.state_files(tmp_path):
+    assert status.state_status(mw, tmp_path, True)[0] == "loading"
+    for row in status.state_files(tmp_path):
         assert row["size"] is None
         (tmp_path / row["name"]).write_bytes(b"test")
     mw.loading = False
-    assert dashboard.state_status(mw, tmp_path, True)[0] == "ready"
+    assert status.state_status(mw, tmp_path, True)[0] == "ready"
     assert all(
-        row["size"] == 4 and row["modified"] for row in dashboard.state_files(tmp_path)
+        row["size"] == 4 and row["modified"] for row in status.state_files(tmp_path)
     )
     mw._rwkv_state_write_error = "OSError"
-    assert dashboard.state_status(mw, tmp_path, True)[0] == "error"
+    assert status.state_status(mw, tmp_path, True)[0] == "error"

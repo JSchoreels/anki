@@ -2501,6 +2501,22 @@ times. In the red state, **Rebuild state** runs the same state-only build as Dec
 Options. **Export diagnostics** previews a report you can copy to the clipboard.
 It omits paths, review IDs and card content.
 
+The toolbar and dashboard share one status monitor. Scheduler transitions,
+build progress, successful preparation, preset edits and sync all feed the same
+evaluation. The monitor combines queued requests for the active collection
+and ignores pending work from a closed profile. While RWKV is enabled, it
+checks again one second after each evaluation to catch external file changes.
+This check reads runtime flags and file metadata without replaying reviews or
+querying the collection.
+
+The desktop GUI hook `rwkv_state_did_change(mw, state, message)` publishes the
+initial status and subsequent changes on the main thread. The state is
+`disabled`, `loading`, `ready` or `error`. A change to the localized message
+also triggers the hook, even when the color stays the same. Add-ons that need
+to know when preparation succeeds can continue using `rwkv_state_did_prepare`.
+Rebuilding the toolbar restores the current indicator without publishing another
+change or reloading the dashboard graphs.
+
 The graphs use the same local prediction tables as Search Stats Extended and
 work without the add-on. Opening the dashboard does not trigger a replay.
 **Daily recall** plots the last 30 study days, using the collection's day boundary.
