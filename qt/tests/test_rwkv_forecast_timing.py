@@ -14,6 +14,16 @@ import pytest
 
 from anki import deck_config_pb2, decks_pb2, scheduler_pb2
 from aqt import rwkv_history, rwkv_scheduler
+from aqt.rwkv import (
+    backend_access,
+    common,
+    input_batches,
+    models,
+    queue_context,
+    runtime_state,
+    temporary_backend,
+    workload_forecast,
+)
 from aqt.rwkv_forecast_timing import review_timing_patterns
 from aqt.rwkv_srs_benchmark import _RustRwkvRuntime
 
@@ -215,7 +225,7 @@ def test_partial_forecast_job_reports_days_while_still_running(
         assert release.wait(timeout=5)
         return {"version": 1, "daily": []}
 
-    monkeypatch.setattr(rwkv_scheduler, "forecast_rwkv_workload", forecast)
+    monkeypatch.setattr(workload_forecast, "forecast_rwkv_workload", forecast)
     job_id = rwkv_scheduler.start_rwkv_workload_forecast(SimpleNamespace())["job_id"]
     try:
         assert reported.wait(timeout=5)
@@ -271,14 +281,14 @@ def test_forecast_uses_canonical_history_timing(
         rwkv_historical_review_inputs=lambda request: SimpleNamespace(reviews=rows)
     )
     monkeypatch.setattr(
-        rwkv_scheduler,
+        common,
         "_timing_today",
         lambda reviewer: SimpleNamespace(
             days_elapsed=100, next_day_at=today_start + 86_400
         ),
     )
     monkeypatch.setattr(
-        rwkv_scheduler,
+        common,
         "_collection",
         lambda reviewer: SimpleNamespace(_backend=backend),
     )
@@ -345,14 +355,14 @@ def _history_from_days(
         rwkv_historical_review_inputs=lambda request: SimpleNamespace(reviews=rows)
     )
     monkeypatch.setattr(
-        rwkv_scheduler,
+        common,
         "_timing_today",
         lambda reviewer: SimpleNamespace(
             days_elapsed=100, next_day_at=today_start + 86_400
         ),
     )
     monkeypatch.setattr(
-        rwkv_scheduler,
+        common,
         "_collection",
         lambda reviewer: SimpleNamespace(_backend=backend),
     )
@@ -476,13 +486,11 @@ def test_forecast_reports_missing_real_timing_history(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        rwkv_scheduler,
+        common,
         "_timing_today",
         lambda reviewer: SimpleNamespace(days_elapsed=100, next_day_at=2_000_086_400),
     )
-    monkeypatch.setattr(
-        rwkv_scheduler, "_collection", lambda reviewer: SimpleNamespace()
-    )
+    monkeypatch.setattr(common, "_collection", lambda reviewer: SimpleNamespace())
     with pytest.raises(ValueError, match="review history is unavailable"):
         rwkv_scheduler._rwkv_forecast_review_history(
             object(), deck_ids={1}, recent_count=5
@@ -685,18 +693,18 @@ def test_forecast_dispatches_instant_with_history_and_scheduler_settings(
         inputs_by_batch_size={64: [(7, review), (8, learning)]},
         elapsed_since_secs_by_card_id={7: day_start - 86_400 + 200, 8: day_start + 100},
     )
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", backend)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", backend)
     monkeypatch.setattr(
-        rwkv_scheduler, "configure_reviewer_backend_from_environment", lambda: True
+        models, "configure_reviewer_backend_from_environment", lambda: True
     )
     monkeypatch.setattr(
-        rwkv_scheduler, "_reviewer_backend_warmed_up", lambda _reviewer: True
+        backend_access, "_reviewer_backend_warmed_up", lambda _reviewer: True
     )
     monkeypatch.setattr(
-        rwkv_scheduler, "_rwkv_review_input_batches_for_search", lambda **_: build
+        input_batches, "_rwkv_review_input_batches_for_search", lambda **_: build
     )
     monkeypatch.setattr(
-        rwkv_scheduler,
+        queue_context,
         "_resolve_dynamic_desired_retentions_for_input_build",
         lambda _reviewer, value: value,
     )
@@ -712,7 +720,7 @@ def test_forecast_dispatches_instant_with_history_and_scheduler_settings(
         yield (SimpleNamespace(require_current=lambda: None), None)
 
     monkeypatch.setattr(
-        rwkv_scheduler, "_temporary_reviewer_backend_operation", operation
+        temporary_backend, "_temporary_reviewer_backend_operation", operation
     )
     result = rwkv_scheduler.forecast_rwkv_workload(
         mw=SimpleNamespace(col=col), days=1, paths=1
@@ -756,7 +764,7 @@ def test_forecast_dispatches_instant_with_history_and_scheduler_settings(
         0.8, 40, 0.04, 0.05, 0.03, 0.2
     )
     monkeypatch.setattr(
-        rwkv_scheduler, "_rwkv_forecast_calibration", lambda *_: calibration
+        workload_forecast, "_rwkv_forecast_calibration", lambda *_: calibration
     )
     stratified = rwkv_scheduler.forecast_rwkv_workload(
         mw=SimpleNamespace(col=col),
@@ -805,7 +813,9 @@ def test_forecast_dispatches_instant_with_history_and_scheduler_settings(
         yield (SimpleNamespace(require_current=require_current_until_forecast), None)
 
     monkeypatch.setattr(
-        rwkv_scheduler, "_temporary_reviewer_backend_operation", invalidated_operation
+        temporary_backend,
+        "_temporary_reviewer_backend_operation",
+        invalidated_operation,
     )
     with pytest.raises(InterruptedError, match="invalidated by state change"):
         rwkv_scheduler.forecast_rwkv_workload(
@@ -886,13 +896,13 @@ def _replay_history(
         col = _REPLAY_COLLECTION
         _replay_current_rows[:] = [rows]
     monkeypatch.setattr(
-        rwkv_scheduler,
+        common,
         "_timing_today",
         lambda reviewer: SimpleNamespace(
             days_elapsed=today, next_day_at=_REPLAY_TODAY_START + 86_400
         ),
     )
-    monkeypatch.setattr(rwkv_scheduler, "_collection", lambda reviewer: col)
+    monkeypatch.setattr(common, "_collection", lambda reviewer: col)
     monkeypatch.setattr(
         rwkv_history,
         "history_fingerprint_request",
@@ -1072,7 +1082,7 @@ def test_forecast_calibration_replay_cache_follows_resident_state_epoch(
 ) -> None:
     rows = _replay_rows()
     backend = _ReplayBackend()
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", backend)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", backend)
     col = SimpleNamespace(
         path="/profiles/a/collection.anki2",
         _backend=SimpleNamespace(
@@ -1082,7 +1092,7 @@ def test_forecast_calibration_replay_cache_follows_resident_state_epoch(
     key = (id(backend), id(col))
     generations = dict(rwkv_scheduler._reviewer_backend_warmup_generations)
     monkeypatch.setattr(
-        rwkv_scheduler, "_reviewer_backend_warmup_generations", generations
+        runtime_state, "_reviewer_backend_warmup_generations", generations
     )
     _calibrate(_replay_history(monkeypatch, rows, col=col), backend)
     assert backend.calls == 1

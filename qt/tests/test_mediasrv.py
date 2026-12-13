@@ -742,8 +742,7 @@ class TestCardStats:
                     yield None
 
                 monkeypatch.setattr(
-                    aqt.rwkv_scheduler,
-                    "_try_reviewer_backend_prediction_access",
+                    "aqt.rwkv.backend_access._try_reviewer_backend_prediction_access",
                     busy_access,
                 )
             with app.test_request_context(data=b""):
@@ -793,7 +792,7 @@ class TestCardStats:
 
         monkeypatch.delenv("ANKI_RWKV_BENCHMARK_PATH", raising=False)
         monkeypatch.delenv("ANKI_RWKV_MODEL_PATH", raising=False)
-        monkeypatch.setattr("aqt.rwkv_scheduler.embedded_rwkv_model_path", lambda: None)
+        monkeypatch.setattr("aqt.rwkv.models.embedded_rwkv_model_path", lambda: None)
         monkeypatch.setattr(aqt, "mw", SimpleNamespace(col=Collection()))
         previous = set_reviewer_backend(None)
         try:

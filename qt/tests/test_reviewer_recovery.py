@@ -8,6 +8,7 @@ import pytest
 
 from aqt import rwkv_scheduler
 from aqt.reviewer import Reviewer
+from aqt.rwkv import deck_counts, review_queue, runtime_state, state_cache, warmup
 
 
 @pytest.fixture
@@ -55,20 +56,21 @@ def cold_reviewer(monkeypatch: pytest.MonkeyPatch) -> tuple[Reviewer, SimpleName
     reviewer._get_next_v3_card = fetch
     reviewer._showQuestion = show_question
     reviewer._cancel_qa_transition = lambda: None
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", object())
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", object())
     monkeypatch.setattr(rwkv_scheduler, "reviewer_queue_order_enabled", lambda _: True)
+    monkeypatch.setattr(review_queue, "reviewer_queue_order_enabled", lambda _: True)
     monkeypatch.setattr(
-        rwkv_scheduler, "_rwkv_resident_state_ready", lambda _: state.ready
+        state_cache, "_rwkv_resident_state_ready", lambda _: state.ready
     )
     monkeypatch.setattr(
-        rwkv_scheduler, "warm_up_rwkv_state", lambda *args, **kwargs: state.ready
+        warmup, "warm_up_rwkv_state", lambda *args, **kwargs: state.ready
     )
 
     def warmup_steps(*args, **kwargs):
         yield from ()
         return state.ready
 
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend_warmup_steps", warmup_steps)
+    monkeypatch.setattr(warmup, "_reviewer_backend_warmup_steps", warmup_steps)
     monkeypatch.setattr(
         rwkv_scheduler,
         "prepare_reviewer_queue_order_async_work",
@@ -83,7 +85,7 @@ def cold_reviewer(monkeypatch: pytest.MonkeyPatch) -> tuple[Reviewer, SimpleName
         rwkv_scheduler, "install_reviewer_queue_order_async_result", install
     )
     monkeypatch.setattr(
-        rwkv_scheduler,
+        deck_counts,
         "prewarm_reviewer_queue_score_cache",
         lambda *args, **kwargs: None,
     )
@@ -139,11 +141,11 @@ def test_next_card_waits_for_rebuild_after_existing_cache_misses(
 ) -> None:
     reviewer, state = cold_reviewer
     monkeypatch.setattr(
-        rwkv_scheduler, "load_rwkv_state_cache", lambda *args, **kwargs: False
+        state_cache, "load_rwkv_state_cache", lambda *args, **kwargs: False
     )
     prompts = []
     monkeypatch.setattr(
-        rwkv_scheduler,
+        state_cache,
         "_show_rwkv_state_cache_prompt",
         lambda _mw: prompts.append(True),
     )
@@ -282,7 +284,7 @@ def test_next_card_recovers_through_qt_background_tasks(
         yield recover
         return state.ready
 
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend_warmup_steps", warmup_steps)
+    monkeypatch.setattr(warmup, "_reviewer_backend_warmup_steps", warmup_steps)
     show_question = reviewer._showQuestion
 
     def show_and_finish() -> None:

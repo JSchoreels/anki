@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from aqt.rwkv import card_info, runtime_state, settings
 from aqt.rwkv_answer_time import (
     RwkvAnswerTimePrediction,
     answer_time_card_info_rows,
@@ -167,21 +168,21 @@ def test_card_info_graph_uses_the_active_rwkv_button_probabilities(
         button_probabilities=(0.4, 0.1, 0.4, 0.1),
     )
     reviewer = object()
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", object())
-    monkeypatch.setattr(rwkv_scheduler, "rwkv_review_active", lambda *_args: True)
-    monkeypatch.setattr(rwkv_scheduler, "rwkv_review_enabled", lambda *_args: False)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", object())
+    monkeypatch.setattr(settings, "rwkv_review_active", lambda *_args: True)
+    monkeypatch.setattr(settings, "rwkv_review_enabled", lambda *_args: False)
     monkeypatch.setattr(
-        rwkv_scheduler,
+        card_info,
         "_card_info_review_candidate",
         lambda *_args: SimpleNamespace(reviewer=reviewer),
     )
     monkeypatch.setattr(
-        rwkv_scheduler,
+        card_info,
         "_queried_card_info_diagnostics",
         lambda *_args, **_kw: diagnostics,
     )
     monkeypatch.setattr(
-        rwkv_scheduler,
+        card_info,
         "_rwkv_card_info_answer_time_prediction",
         lambda *_args, **_kw: prediction,
     )

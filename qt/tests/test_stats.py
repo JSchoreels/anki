@@ -66,7 +66,7 @@ def test_new_stats_refresh_url_changes_with_selected_deck() -> None:
 
 
 def test_new_stats_refresh_starts_one_prewarm_before_loading_page(monkeypatch) -> None:
-    import aqt.rwkv_scheduler
+    from aqt.rwkv import statistics
 
     events: list[str] = []
     calls: list[tuple[object, str, bool]] = []
@@ -75,9 +75,7 @@ def test_new_stats_refresh_starts_one_prewarm_before_loading_page(monkeypatch) -
         calls.append((reviewer, search, wait_for_warmup))
         return "ready"
 
-    monkeypatch.setattr(
-        aqt.rwkv_scheduler, "prepare_stats_retrievability_scores", fake_prepare
-    )
+    monkeypatch.setattr(statistics, "prepare_stats_retrievability_scores", fake_prepare)
     stats = cast(Any, NewDeckStats.__new__(NewDeckStats))
     stats.deck_chooser = DeckChooser(123)
     stats.form = Form()

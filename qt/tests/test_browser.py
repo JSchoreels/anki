@@ -123,7 +123,7 @@ def test_is_due_browser_search_prepares_scores_with_instant_presets(
     prepared: list[str] = []
 
     monkeypatch.setattr(browser_module, "QueryOp", ImmediateQueryOp)
-    monkeypatch.setattr(aqt.rwkv_scheduler, "rwkv_instant_due_enabled", lambda _r: True)
+    monkeypatch.setattr("aqt.rwkv.statistics.rwkv_instant_due_enabled", lambda _r: True)
     monkeypatch.setattr(
         aqt.rwkv_scheduler,
         "prepare_browser_retrievability_scores",

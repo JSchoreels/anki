@@ -11,6 +11,15 @@ import pytest
 
 from aqt import rwkv_scheduler
 from aqt.profiles import ProfileManager, profileConf
+from aqt.rwkv import (
+    backend_access,
+    cache_metadata,
+    runtime_state,
+    state_cache,
+)
+from aqt.rwkv import (
+    settings as settings_module,
+)
 from aqt.rwkv_model import (
     RWKV_BIG_INSTANT_MODEL,
     RWKV_CHOICE_MODEL_ALIASES,
@@ -181,7 +190,7 @@ def test_deck_options_applies_local_choices_only_after_a_successful_save(
     )
     monkeypatch.setattr("aqt.mw", owner)
     active_backend = object()
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", active_backend)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", active_backend)
     request = UpdateDeckConfigsRequest(mode=mode)
     if has_settings:
         request.rwkv_profile_settings.model = "legacy"
@@ -296,13 +305,13 @@ def test_model_choice_waits_for_profile_reopen_and_keeps_precision_independent(
     profile = {"rwkvModel": saved_model, "rwkvStatePrecision": "int8"}
     monkeypatch.setattr(aqt, "mw", SimpleNamespace(pm=SimpleNamespace(profile=profile)))
     monkeypatch.setattr(
-        rwkv_scheduler,
+        runtime_state,
         "_reviewer_backend",
         SimpleNamespace(model_name=active_model, state_precision="f32"),
     )
     assert rwkv_scheduler._rwkv_model() == active_model
     assert rwkv_scheduler._rwkv_state_precision() == "f32"
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", None)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", None)
     assert rwkv_scheduler._rwkv_model() == curve_model_for_choice(saved_model)
     assert rwkv_scheduler._rwkv_state_precision() == "int8"
     root = Path(rwkv_scheduler.__file__).parent / "rwkv_inference"
@@ -354,14 +363,14 @@ def test_profile_open_reuses_only_matching_model_and_precision(
     backend = EmbeddedRwkvReviewerBackend.__new__(EmbeddedRwkvReviewerBackend)
     backend.model_name = active_model
     backend.state_precision = "int8"
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", backend)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", backend)
     monkeypatch.setattr(
-        rwkv_scheduler,
+        backend_access,
         "_invalidate_reviewer_backend_runtime_state_for_profile_open",
         lambda: None,
     )
     replace = MagicMock()
-    monkeypatch.setattr(rwkv_scheduler, "set_reviewer_backend", replace)
+    monkeypatch.setattr(backend_access, "set_reviewer_backend", replace)
     owner = SimpleNamespace(
         pm=SimpleNamespace(
             profile={
@@ -411,11 +420,11 @@ def test_profile_model_and_precision_reach_the_native_backend(
             )
         ),
     )
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", None)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", None)
     monkeypatch.setattr(
-        rwkv_scheduler,
+        backend_access,
         "set_reviewer_backend",
-        lambda backend: setattr(rwkv_scheduler, "_reviewer_backend", backend),
+        lambda backend: setattr(runtime_state, "_reviewer_backend", backend),
     )
     assert rwkv_scheduler.configure_reviewer_backend_from_environment()
     backend = rwkv_scheduler._reviewer_backend
@@ -444,9 +453,9 @@ def test_cache_replay_identity_tracks_active_model_until_profile_reopen(
 
     profile = {"rwkvModel": active_model, "rwkvStatePrecision": "int8"}
     monkeypatch.setattr(aqt, "mw", SimpleNamespace(pm=SimpleNamespace(profile=profile)))
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", None)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", None)
     monkeypatch.setattr(
-        rwkv_scheduler,
+        settings_module,
         "_rwkv_dynamic_preset_replay_enabled_for_collection",
         lambda _: False,
     )
@@ -459,7 +468,7 @@ def test_cache_replay_identity_tracks_active_model_until_profile_reopen(
 
     active_key = key()
     monkeypatch.setattr(
-        rwkv_scheduler,
+        runtime_state,
         "_reviewer_backend",
         SimpleNamespace(
             model_name=curve_model_for_choice(active_model), state_precision="int8"
@@ -467,7 +476,7 @@ def test_cache_replay_identity_tracks_active_model_until_profile_reopen(
     )
     profile["rwkvModel"] = saved_model
     assert key() == active_key
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", None)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", None)
     assert (key() == active_key) == (saved_model == active_model)
 
 
@@ -1035,11 +1044,11 @@ def test_profile_presets_and_opt_out_reach_the_native_backend(
             created.update(kwargs)
 
     monkeypatch.setattr(rwkv_srs_benchmark, "_RustRwkvRuntime", Runtime)
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", None)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", None)
     monkeypatch.setattr(
-        rwkv_scheduler,
+        backend_access,
         "set_reviewer_backend",
-        lambda backend: setattr(rwkv_scheduler, "_reviewer_backend", backend),
+        lambda backend: setattr(runtime_state, "_reviewer_backend", backend),
     )
     assert rwkv_scheduler.configure_reviewer_backend_from_environment()
     backend = rwkv_scheduler._reviewer_backend
@@ -1074,7 +1083,7 @@ def test_paired_runtime_gets_its_own_replay_identity(monkeypatch):
         aqt, "mw", SimpleNamespace(pm=SimpleNamespace(profile={"rwkvModel": "sm72e25"}))
     )
     monkeypatch.setattr(
-        rwkv_scheduler,
+        settings_module,
         "_rwkv_dynamic_preset_replay_enabled_for_collection",
         lambda reviewer: False,
     )
@@ -1121,7 +1130,7 @@ def test_paired_runtime_gets_its_own_replay_identity(monkeypatch):
         ("sm99", None),
     ):
         monkeypatch.setattr(
-            rwkv_scheduler,
+            runtime_state,
             "_reviewer_backend",
             SimpleNamespace(
                 model_name=model,
@@ -1146,7 +1155,7 @@ def test_paired_runtime_gets_its_own_replay_identity(monkeypatch):
 def _resident_identity(monkeypatch, models):
     """The replay key and the model cache key of a backend running `models`."""
     monkeypatch.setattr(
-        rwkv_scheduler,
+        runtime_state,
         "_reviewer_backend",
         SimpleNamespace(
             model_name=models.model,
@@ -1154,8 +1163,8 @@ def _resident_identity(monkeypatch, models):
             state_precision="int8",
         ),
     )
-    monkeypatch.setattr(rwkv_scheduler, "_rwkv_model_cache_signature", None)
-    monkeypatch.setattr(rwkv_scheduler, "_rwkv_model_cache_value", None)
+    monkeypatch.setattr(runtime_state, "_rwkv_model_cache_signature", None)
+    monkeypatch.setattr(runtime_state, "_rwkv_model_cache_value", None)
     replay_key = rwkv_scheduler._rwkv_replay_semantics_key(
         SimpleNamespace(),
         first_review_elapsed_source=(
@@ -1173,7 +1182,7 @@ def test_switching_sizes_and_schedulers_rebuilds_or_reuses_state(monkeypatch):
     monkeypatch.delenv("ANKI_RWKV_MODEL_PATH", raising=False)
     monkeypatch.delenv("ANKI_RWKV_BENCHMARK_PATH", raising=False)
     monkeypatch.setattr(
-        rwkv_scheduler,
+        settings_module,
         "_rwkv_dynamic_preset_replay_enabled_for_collection",
         lambda reviewer: False,
     )
@@ -1223,7 +1232,7 @@ def test_family_wiring_rebuilds_each_changed_combination_once(monkeypatch):
     monkeypatch.delenv("ANKI_RWKV_MODEL_PATH", raising=False)
     monkeypatch.delenv("ANKI_RWKV_BENCHMARK_PATH", raising=False)
     monkeypatch.setattr(
-        rwkv_scheduler,
+        settings_module,
         "_rwkv_dynamic_preset_replay_enabled_for_collection",
         lambda reviewer: False,
     )
@@ -1333,11 +1342,11 @@ def test_states_built_on_the_previous_model_rebuild_once(
     monkeypatch.delenv("ANKI_RWKV_MODEL_PATH", raising=False)
     monkeypatch.delenv("ANKI_RWKV_BENCHMARK_PATH", raising=False)
     monkeypatch.setattr(
-        rwkv_scheduler,
+        settings_module,
         "_rwkv_dynamic_preset_replay_enabled_for_collection",
         lambda reviewer: False,
     )
-    monkeypatch.setattr(rwkv_scheduler, "_rwkv_collection_modified", lambda r: 7)
+    monkeypatch.setattr(cache_metadata, "_rwkv_collection_modified", lambda r: 7)
     assert (
         rwkv_scheduler._rwkv_runtime_models_for_profile(_config_owner(configs, profile))
         == after
@@ -1428,9 +1437,9 @@ def test_instant_only_runtime_reopens_once_a_preset_uses_curve(
 ):
     monkeypatch.delenv("ANKI_RWKV_MODEL_PATH", raising=False)
     backend = _embedded_backend(*resident)
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", backend)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", backend)
     replace = MagicMock()
-    monkeypatch.setattr(rwkv_scheduler, "set_reviewer_backend", replace)
+    monkeypatch.setattr(backend_access, "set_reviewer_backend", replace)
     size = next(size for size, models in FAMILY.items() if resident[0] in models)
     owner = _config_owner(configs, {"rwkvModel": size, "rwkvSingleModel": single})
     assert (
@@ -1450,9 +1459,9 @@ def test_instant_alone_reopens_once_a_preset_uses_curve(monkeypatch, size, singl
     # runtime (its pair, or its two-head model alone with the opt-out).
     monkeypatch.delenv("ANKI_RWKV_MODEL_PATH", raising=False)
     two_head, instant = FAMILY[size]
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", _embedded_backend(instant))
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", _embedded_backend(instant))
     replace = MagicMock()
-    monkeypatch.setattr(rwkv_scheduler, "set_reviewer_backend", replace)
+    monkeypatch.setattr(backend_access, "set_reviewer_backend", replace)
     profile = {"rwkvModel": size, "rwkvSingleModel": single}
     assert rwkv_scheduler._rwkv_runtime_models_for_profile(
         _config_owner(_deck_configs(curve=False, instant=True), profile)
@@ -1463,7 +1472,7 @@ def test_instant_alone_reopens_once_a_preset_uses_curve(monkeypatch, size, singl
     owner = _config_owner(_deck_configs(curve=True, instant=True), profile)
     assert rwkv_scheduler.refresh_rwkv_runtime_models_after_preset_change(owner)
     replace.assert_called_once_with(None)
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", None)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", None)
     assert rwkv_scheduler._rwkv_runtime_models_for_profile(owner) == (
         RwkvRuntimeModels(two_head) if single else RwkvRuntimeModels(two_head, instant)
     )
@@ -1471,15 +1480,15 @@ def test_instant_alone_reopens_once_a_preset_uses_curve(monkeypatch, size, singl
 
 def test_runtime_refresh_ignores_other_backends(monkeypatch):
     monkeypatch.setattr(
-        rwkv_scheduler,
+        runtime_state,
         "_reviewer_backend",
         SimpleNamespace(model_name="sm98", instant_model_name=None),
     )
     replace = MagicMock()
-    monkeypatch.setattr(rwkv_scheduler, "set_reviewer_backend", replace)
+    monkeypatch.setattr(backend_access, "set_reviewer_backend", replace)
     owner = _config_owner(_deck_configs(curve=True, instant=True))
     assert not rwkv_scheduler.refresh_rwkv_runtime_models_after_preset_change(owner)
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", None)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", None)
     assert not rwkv_scheduler.refresh_rwkv_runtime_models_after_preset_change(owner)
     replace.assert_not_called()
 
@@ -1495,9 +1504,9 @@ def test_workload_simulation_without_curve_model_explains_itself(monkeypatch, co
     from anki import scheduler_pb2
 
     _set_english()
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", _embedded_backend("sm98"))
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", _embedded_backend("sm98"))
     load = MagicMock()
-    monkeypatch.setattr(rwkv_scheduler, "load_rwkv_state_cache", load)
+    monkeypatch.setattr(state_cache, "load_rwkv_state_cache", load)
     request = scheduler_pb2.SimulateFsrsReviewRequest()
     if compare:
         request.rwkv_comparison.SetInParent()
@@ -1521,7 +1530,7 @@ def test_workload_simulation_without_curve_model_explains_itself(monkeypatch, co
 
 def test_workload_start_reports_missing_curve_model_before_starting(monkeypatch):
     _set_english()
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", _embedded_backend("sm98"))
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", _embedded_backend("sm98"))
     started = MagicMock()
     monkeypatch.setattr(rwkv_scheduler.threading, "Thread", started)
     with pytest.raises(
@@ -1565,7 +1574,7 @@ def test_deck_options_learns_workload_availability(monkeypatch, resident, availa
     from aqt import mediasrv
 
     monkeypatch.setattr(
-        rwkv_scheduler, "_reviewer_backend", _embedded_backend(*resident)
+        runtime_state, "_reviewer_backend", _embedded_backend(*resident)
     )
     assert "rwkvWorkloadAvailable" in mediasrv.post_handlers
     with Flask(__name__).test_request_context(data=b""):

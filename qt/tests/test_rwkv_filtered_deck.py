@@ -22,6 +22,17 @@ from aqt.filtered_deck import FilteredDeckConfigDialog
 from aqt.operations import scheduling
 from aqt.operations.scheduling import FilteredDeckRwkvPolicy, RwkvFilteredDeckStateCold
 from aqt.qt import QApplication, QEventLoop, QMessageBox, QTimer, QWidget
+from aqt.rwkv import (
+    backend_access,
+    cache_metadata,
+    models,
+    queue_publish,
+    runtime_state,
+    settings,
+    state_cache,
+    statistics,
+    warmup,
+)
 from aqt.rwkv_scheduler import FilteredDeckRwkvNeed, RwkvStatsPreparationStatus
 
 Order = FilteredDeckConfig.SearchTerm.Order
@@ -31,7 +42,7 @@ Order = FilteredDeckConfig.SearchTerm.Order
 def isolate_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     # These tests patch backend boundaries, so no resident state is published.
     # Monkeypatch restores the backend and leaves the suite's runtime maps intact.
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", None)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", None)
 
 
 def config_for(
@@ -116,10 +127,10 @@ def test_is_due_filter_prepares_instant_scores_only_with_instant_presets(
         )
     )
     monkeypatch.setattr(
-        rwkv_scheduler, "rwkv_instant_due_enabled", lambda _r: instant_presets
+        statistics, "rwkv_instant_due_enabled", lambda _r: instant_presets
     )
     prepare = MagicMock(return_value=RwkvStatsPreparationStatus.READY)
-    monkeypatch.setattr(rwkv_scheduler, "prepare_stats_retrievability_scores", prepare)
+    monkeypatch.setattr(statistics, "prepare_stats_retrievability_scores", prepare)
 
     status = rwkv_scheduler.prepare_filtered_deck_retrievability_scores(
         reviewer, config_for("deck:Default is:due", Order.DUE)
@@ -159,27 +170,25 @@ def test_state_cold_uses_only_cheap_readiness_checks(
 ) -> None:
     mw = SimpleNamespace()
     monkeypatch.setattr(
-        rwkv_scheduler, "configure_reviewer_backend_from_environment", lambda: backend
+        models, "configure_reviewer_backend_from_environment", lambda: backend
+    )
+    monkeypatch.setattr(state_cache, "_rwkv_resident_state_ready", lambda mw: resident)
+    monkeypatch.setattr(warmup, "rwkv_state_cache_loading", lambda mw: loading)
+    monkeypatch.setattr(
+        cache_metadata, "_read_rwkv_state_cache_metadata", lambda reviewer: metadata
     )
     monkeypatch.setattr(
-        rwkv_scheduler, "_rwkv_resident_state_ready", lambda mw: resident
-    )
-    monkeypatch.setattr(rwkv_scheduler, "rwkv_state_cache_loading", lambda mw: loading)
-    monkeypatch.setattr(
-        rwkv_scheduler, "_read_rwkv_state_cache_metadata", lambda reviewer: metadata
-    )
-    monkeypatch.setattr(
-        rwkv_scheduler,
+        cache_metadata,
         "_rwkv_state_cache_metadata_compatible",
         lambda reviewer, metadata: compatible,
     )
-    for name in (
-        "rwkv_state_cache_usable",
-        "_warm_up_reviewer_backend",
-        "_rwkv_collection_config_state",
+    for module, name in (
+        (state_cache, "rwkv_state_cache_usable"),
+        (warmup, "_warm_up_reviewer_backend"),
+        (settings, "_rwkv_collection_config_state"),
     ):
         monkeypatch.setattr(
-            rwkv_scheduler,
+            module,
             name,
             lambda *args, **kwargs: pytest.fail("expensive or review-enabled check"),
         )
@@ -199,19 +208,19 @@ def test_filtered_preparation_refuses_full_replay_but_default_still_warms(
             )
         )
     )
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", object())
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", object())
     monkeypatch.setattr(
-        rwkv_scheduler, "_reviewer_backend_warmed_up", lambda reviewer: False
+        backend_access, "_reviewer_backend_warmed_up", lambda reviewer: False
     )
     monkeypatch.setattr(
-        rwkv_scheduler, "_reviewer_backend_warmup_pending", lambda reviewer: False
+        warmup, "_reviewer_backend_warmup_pending", lambda reviewer: False
     )
     restore = MagicMock(return_value=False)
     clear_scores = MagicMock()
-    monkeypatch.setattr(rwkv_scheduler, "_prepare_reviewer_backend_from_cache", restore)
-    monkeypatch.setattr(rwkv_scheduler, "_set_rwkv_stats_graph_scores", clear_scores)
+    monkeypatch.setattr(warmup, "_prepare_reviewer_backend_from_cache", restore)
+    monkeypatch.setattr(queue_publish, "_set_rwkv_stats_graph_scores", clear_scores)
     warm_up = MagicMock(side_effect=AssertionError("full replay must not run"))
-    monkeypatch.setattr(rwkv_scheduler, "_warm_up_reviewer_backend", warm_up)
+    monkeypatch.setattr(warmup, "_warm_up_reviewer_backend", warm_up)
 
     assert (
         rwkv_scheduler.prepare_filtered_deck_retrievability_scores(
@@ -241,7 +250,7 @@ def test_no_replay_preparation_waits_for_existing_warmup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reviewer = SimpleNamespace()
-    monkeypatch.setattr(rwkv_scheduler, "_reviewer_backend", object())
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", object())
     ready = False
 
     def wait(*args: Any, **kwargs: Any) -> bool:
@@ -250,19 +259,19 @@ def test_no_replay_preparation_waits_for_existing_warmup(
         return True
 
     monkeypatch.setattr(
-        rwkv_scheduler, "_reviewer_backend_warmed_up", lambda reviewer: ready
+        backend_access, "_reviewer_backend_warmed_up", lambda reviewer: ready
     )
     monkeypatch.setattr(
-        rwkv_scheduler, "_reviewer_backend_warmup_pending", lambda reviewer: not ready
+        warmup, "_reviewer_backend_warmup_pending", lambda reviewer: not ready
     )
-    monkeypatch.setattr(rwkv_scheduler, "_wait_for_reviewer_backend_warmup", wait)
+    monkeypatch.setattr(warmup, "_wait_for_reviewer_backend_warmup", wait)
     monkeypatch.setattr(
-        rwkv_scheduler,
+        warmup,
         "_warm_up_reviewer_backend",
         lambda *args: pytest.fail("full replay"),
     )
     monkeypatch.setattr(
-        rwkv_scheduler,
+        backend_access,
         "_capture_reviewer_backend_prediction_state_token",
         lambda reviewer: None,
     )
@@ -658,15 +667,15 @@ def test_real_qt_prompt_and_background_filtered_deck_flow(
     monkeypatch.setattr(operations, "on_op_finished", lambda *args: None)
     ready = False
     monkeypatch.setattr(
-        rwkv_scheduler, "configure_reviewer_backend_from_environment", lambda: True
+        models, "configure_reviewer_backend_from_environment", lambda: True
     )
-    monkeypatch.setattr(rwkv_scheduler, "_rwkv_resident_state_ready", lambda mw: ready)
-    monkeypatch.setattr(rwkv_scheduler, "rwkv_state_cache_loading", lambda mw: False)
+    monkeypatch.setattr(state_cache, "_rwkv_resident_state_ready", lambda mw: ready)
+    monkeypatch.setattr(warmup, "rwkv_state_cache_loading", lambda mw: False)
     monkeypatch.setattr(
-        rwkv_scheduler, "_read_rwkv_state_cache_metadata", lambda reviewer: None
+        cache_metadata, "_read_rwkv_state_cache_metadata", lambda reviewer: None
     )
     monkeypatch.setattr(
-        rwkv_scheduler, "_refresh_active_rwkv_count_view", lambda mw: False
+        state_cache, "_refresh_active_rwkv_count_view", lambda mw: False
     )
     monkeypatch.setattr("aqt.utils.tooltip", lambda *args, **kwargs: None)
     builds: list[bool] = []
@@ -677,7 +686,7 @@ def test_real_qt_prompt_and_background_filtered_deck_flow(
         ready = True
         return True
 
-    monkeypatch.setattr(rwkv_scheduler, "warm_up_rwkv_state", warm_up)
+    monkeypatch.setattr(warmup, "warm_up_rwkv_state", warm_up)
     prepare = MagicMock(return_value=RwkvStatsPreparationStatus.READY)
     monkeypatch.setattr(
         rwkv_scheduler, "prepare_filtered_deck_retrievability_scores", prepare

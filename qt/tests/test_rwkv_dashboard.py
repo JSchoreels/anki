@@ -21,6 +21,7 @@ from aqt import rwkv_dashboard as dashboard
 from aqt import rwkv_scheduler as scheduler
 from aqt import rwkv_status as status
 from aqt.qt import QApplication, Qt, QWidget, pyqtSignal
+from aqt.rwkv import runtime_state
 from aqt.rwkv_metrics import ReviewMetrics, read_metrics
 from aqt.toolbar import Toolbar
 
@@ -142,8 +143,8 @@ def test_resident_state_and_file_changes_share_one_status_hook(
     reviewer = SimpleNamespace(mw=mw)
     backend = Mock()
     key = (id(backend), id(mw.col))
-    monkeypatch.setattr(scheduler, "_reviewer_backend", backend)
-    monkeypatch.setattr(scheduler, "_reviewer_backend_warmup_states", {key: None})
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", backend)
+    monkeypatch.setattr(runtime_state, "_reviewer_backend_warmup_states", {key: None})
     changes = []
     gui_hooks.rwkv_state_did_change.append(
         lambda window, state, message: changes.append(state)
