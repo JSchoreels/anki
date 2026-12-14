@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import threading
 import wave
 from collections.abc import Callable
 from pathlib import Path
+from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -17,7 +19,15 @@ import aqt
 import aqt.sound
 from anki.sound import SoundOrVideoTag
 from anki.utils import is_lin, is_mac, is_win
-from aqt.sound import MpvManager, SimpleProcessPlayer, _packagedCmd, is_audio_file
+from aqt.qt import QEventLoop, QTimer
+from aqt.sound import (
+    AVPlayer,
+    MpvManager,
+    SimpleProcessPlayer,
+    _packagedCmd,
+    is_audio_file,
+)
+from aqt.taskman import TaskManager
 
 
 class _ProcessPlayer(SimpleProcessPlayer):
@@ -255,17 +265,103 @@ def test_mpv_can_play_generated_wav(generated_wav: Path):
     assert result.returncode == 0, result.stderr.decode()
 
 
-@pytest.mark.skipif(is_lin, reason="mpv is not bundled for Linux")
-def test_mpvmanager_can_play_generated_wav(
-    monkeypatch, tmp_path: Path, generated_wav: Path
-):
+@pytest.fixture
+def silent_mpv(monkeypatch):
+    if is_lin:
+        _resolved_mpv_command(["mpv"])
     monkeypatch.setattr(
         MpvManager, "default_argv", MpvManager.default_argv + ["--ao=null", "--vo=null"]
     )
-    mock_mw = MagicMock()
-    mock_mw.taskman.run_in_background.side_effect = (
-        lambda task, on_done=None, **kwargs: task()
-    )
-    monkeypatch.setattr(aqt, "mw", mock_mw)
-    manager = MpvManager(tmp_path, tmp_path)
-    manager.play(SoundOrVideoTag(filename=str(generated_wav.name)), lambda _: None)
+
+
+def test_mpvmanager_can_play_generated_wav(
+    monkeypatch, qapp, silent_mpv, tmp_path: Path, generated_wav: Path
+) -> None:
+    window = SimpleNamespace(weakref=lambda: None)
+    window.taskman = TaskManager(window)
+    monkeypatch.setattr(aqt, "mw", window)
+    loop = QEventLoop()
+    timeout = QTimer()
+    timeout.setSingleShot(True)
+    timeout.timeout.connect(loop.quit)
+    completions = []
+
+    def finished() -> None:
+        completions.append(threading.current_thread())
+        loop.quit()
+
+    manager = MpvManager(str(tmp_path), str(tmp_path))
+    try:
+        # A late event must use the original dispatcher, even if the global
+        # main window has already gone away.
+        monkeypatch.setattr(aqt, "mw", None)
+        for attempt in range(2):
+            if attempt:
+                # The event reader must also handle a replacement mpv process.
+                manager._stop_process()
+            manager.play(SoundOrVideoTag(filename=generated_wav.name), finished)
+            timeout.start(5_000)
+            loop.exec()
+            assert completions == [threading.main_thread()] * (attempt + 1)
+    finally:
+        timeout.stop()
+        manager.shutdown()
+        window.taskman._no_collection_executor.shutdown()
+        window.taskman._collection_executor.shutdown()
+        qapp.processEvents()
+    assert not manager.is_running()
+    assert not manager._thread.is_alive()
+    assert not manager._event_thread.is_alive()
+
+
+def test_mpv_discards_completions_queued_before_shutdown(
+    silent_mpv, tmp_path: Path, generated_wav: Path
+) -> None:
+    posted: Queue[Callable[[], None]] = Queue()
+    taskman = MagicMock()
+    taskman.run_on_main.side_effect = posted.put
+    taskman.run_in_background.side_effect = lambda task, *args, **kwargs: task()
+    manager = MpvManager(str(tmp_path), str(tmp_path), taskman=taskman)
+    finished = MagicMock()
+    try:
+        tag = SoundOrVideoTag(filename=generated_wav.name)
+        manager.play(tag, finished)
+        first = posted.get(timeout=5)
+        first()
+        manager.play(tag, finished)
+        first()  # a duplicate notification for the first file
+        second = posted.get(timeout=5)
+    finally:
+        manager.shutdown()
+    second()
+    finished.assert_called_once_with()
+
+
+def test_delayed_registration_cannot_restart_a_closed_player(
+    silent_mpv, tmp_path: Path
+) -> None:
+    taskman = MagicMock()
+    manager = MpvManager(str(tmp_path), str(tmp_path), taskman=taskman)
+    register = taskman.run_in_background.call_args.args[0]
+    manager.shutdown()
+    manager.shutdown()
+    register()
+    assert not manager.is_running()
+    assert not manager._event_thread.is_alive()
+
+
+def test_previous_profile_completion_cannot_interrupt_new_audio() -> None:
+    audio = AVPlayer()
+    first = MagicMock()
+    second = MagicMock()
+    audio.players = [first]
+    audio.play_file_with_caller("first.wav", "old caller")
+    finish_previous = first.play.call_args.args[1]
+    audio.shutdown()
+    assert audio.current_caller is None
+    assert audio.current_player is None
+    audio.players.append(second)
+    audio.play_file_with_caller("second.wav", "new caller")
+    finish_previous()
+    assert audio.current_player is second
+    assert audio.current_caller == "new caller"

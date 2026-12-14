@@ -100,6 +100,7 @@ class MPVBase:
     def __init__(self, window_id=None, debug=False):
         self.window_id = window_id
         self.debug = debug
+        self._closing = threading.Event()
 
         self._prepare_socket()
         self._prepare_process()
@@ -230,7 +231,9 @@ class MPVBase:
         """Set up the queues for the communication threads."""
         self._request_queue = Queue(1)
         self._response_queues = {}
-        self._event_queue = Queue()
+        # The event reader belongs to the player and survives process restarts.
+        if not hasattr(self, "_event_queue"):
+            self._event_queue = Queue()
         self._stop_event = threading.Event()
         self._request_sent = threading.Event()
 
@@ -425,6 +428,8 @@ class MPVBase:
 
     def ensure_running(self):
         if not self.is_running():
+            if self._closing.is_set():
+                raise MPVProcessError("mpv player is closed")
             self._stop_thread()
             self._stop_process()
             self._stop_socket()
@@ -438,12 +443,14 @@ class MPVBase:
 
     def close(self):
         """Shutdown the mpv process and our communication setup."""
-        if self.is_running():
-            self._send_request({"command": ["quit"]}, timeout=1)
+        self._closing.set()
+        try:
+            if self.is_running():
+                self._send_request({"command": ["quit"]}, timeout=1, _retry=0)
+        finally:
             self._stop_process()
-        self._stop_thread()
-        self._stop_socket()
-        self._stop_process()
+            self._stop_thread()
+            self._stop_socket()
 
 
 class MPV(MPVBase):
@@ -466,13 +473,36 @@ class MPV(MPVBase):
     threads to the same MPV instance are synchronized.
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, taskman=None, **kwargs):
+        self._taskman = taskman if taskman is not None else aqt.mw.taskman
+        self._registration_lock = threading.RLock()
         self._callbacks_queue = Queue()
         self._callbacks_initialized = False
 
         super().__init__(*args, **kwargs)
 
-        aqt.mw.taskman.run_in_background(self._register_callbacks, None)
+        self._taskman.run_in_background(
+            self._ensure_callbacks_registered, None, uses_collection=False
+        )
+
+    def _ensure_callbacks_registered(self):
+        # First playback can beat the background task. Whichever arrives
+        # first registers the callbacks. A delayed task cannot reopen mpv.
+        with self._registration_lock:
+            if not self._callbacks_initialized and not self._closing.is_set():
+                self._register_callbacks()
+
+    def close(self):
+        if self._closing.is_set():
+            return
+        self._closing.set()
+        # Wake the event reader even if mpv is idle. No callbacks may still be
+        # issuing commands when the transport is shut down.
+        self._event_queue.put(None)
+        if self._event_thread is not threading.current_thread():
+            self._event_thread.join()
+        with self._registration_lock:
+            super().close()
 
     def _register_callbacks(self):
         self._callbacks = {}
@@ -529,14 +559,15 @@ class MPV(MPVBase):
     def _event_reader(self):
         """Collect incoming event messages and call the event handler."""
         while True:
-            message = self._get_event(timeout=1)
-            if message is None:
-                continue
-
+            message = self._event_queue.get()
+            if self._closing.is_set():
+                return
             self._handle_event(message)
 
     def _handle_event(self, message):
         """Lookup and call the callbacks for a particular event message."""
+        if self._closing.is_set():
+            return
         if not self._callbacks_initialized:
             self._callbacks_queue.put(message)
             return

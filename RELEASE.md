@@ -46,6 +46,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 
 #### Fixes
 
+- Closing a profile now stops its audio event listener. A delayed playback notification can no longer interrupt audio in the next profile.
 - Undoing a review now keeps that answer out of the restored RWKV state even when the collection timestamp stays the same.
 - RWKV now falls back to the preset’s direct settings if it can’t read older settings stored as JSON.
 - Delayed custom scheduling results can no longer change the next card. If an answer fails, the reviewer reloads the queue. If an RWKV update fails after the answer was saved, the review still counts once.

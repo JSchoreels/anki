@@ -212,6 +212,9 @@ class AVPlayer:
 
     def shutdown(self) -> None:
         self.stop_and_clear_queue()
+        self.current_player = None
+        self.current_caller = None
+        self.current_caller_interrupted = False
         for player in self.players:
             player.shutdown()
         self.players.clear()
@@ -246,7 +249,13 @@ class AVPlayer:
         if best_player:
             self.current_player = best_player
             gui_hooks.av_player_will_play(tag)
-            self.current_player.play(tag, self._on_play_finished)
+
+            def finished() -> None:
+                # The profile may have closed while completion was queued.
+                if self.current_player is best_player:
+                    self._on_play_finished()
+
+            best_player.play(tag, finished)
         else:
             tooltip(f"no players found for {tag}")
 
@@ -452,19 +461,20 @@ class MpvManager(MPV, SoundOrVideoPlayer):
             "--input-media-keys=no",
         ]
 
-    def __init__(self, base_path: str, media_folder: str) -> None:
+    def __init__(
+        self, base_path: str, media_folder: str, *, taskman: TaskManager | None = None
+    ) -> None:
         self.media_folder = media_folder
         mpvPath, self.popenEnv = _packagedCmd(["mpv"])
         self.executable = mpvPath[0]
         self._on_done: OnDoneCallback | None = None
-        self.default_argv += [f"--config-dir={base_path}"]
-        super().__init__(window_id=None, debug=False)
+        self.default_argv = [*self.default_argv, f"--config-dir={base_path}"]
+        super().__init__(window_id=None, debug=False, taskman=taskman)
 
     def on_init(self) -> None:
         # if mpv dies and is restarted, tell Anki the
         # current file is done
-        if self._on_done:
-            self._on_done()
+        self.on_property_idle_active(True)
 
         m = re.search(r"(\d+)\.(\d+)\.(\d+)", self.get_property("mpv-version"))
         if m:
@@ -483,7 +493,18 @@ class MpvManager(MPV, SoundOrVideoPlayer):
 
     def play(self, tag: AVTag, on_done: OnDoneCallback) -> None:
         assert isinstance(tag, SoundOrVideoTag)
-        self._on_done = on_done
+        # Startup is asynchronous. Let registration and any restart finish
+        # before assigning a callback to the new file.
+        self.ensure_running()
+        self._ensure_callbacks_registered()
+
+        def finish() -> None:
+            # A queued idle notification can outlive its file or its profile.
+            if self._on_done is finish:
+                self._on_done = None
+                on_done()
+
+        self._on_done = finish
         path = tag.path(self.media_folder)
 
         if self.mpv_version is None or self.mpv_version >= (0, 38, 0):
@@ -502,10 +523,12 @@ class MpvManager(MPV, SoundOrVideoPlayer):
         self.command("seek", secs, "relative")
 
     def on_property_idle_active(self, value: bool) -> None:
-        if value and self._on_done:
-            from aqt import mw
+        if value and (finish := self._on_done) is not None:
+            self._taskman.run_on_main(finish)
 
-            mw.taskman.run_on_main(self._on_done)
+    def close(self) -> None:
+        self._on_done = None
+        super().close()
 
     def shutdown(self) -> None:
         self.close()
@@ -946,7 +969,7 @@ def setup_audio(taskman: TaskManager, base_folder: str, media_folder: str) -> No
     global mpvManager
 
     try:
-        mpvManager = MpvManager(base_folder, media_folder)
+        mpvManager = MpvManager(base_folder, media_folder, taskman=taskman)
     except FileNotFoundError:
         print("mpv not found, reverting to mplayer")
     except aqt.mpv.MPVProcessError:
@@ -984,4 +1007,6 @@ def setup_audio(taskman: TaskManager, base_folder: str, media_folder: str) -> No
 
 
 def cleanup_audio() -> None:
+    global mpvManager
+    mpvManager = None
     av_player.shutdown()
