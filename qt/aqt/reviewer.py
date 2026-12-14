@@ -1454,6 +1454,13 @@ class Reviewer:
         trace_start = time.perf_counter()
         finished = False
         stale_retry_available = request.wait_for_backend
+        # Required work already waits for the backend. A speculative refresh
+        # gets one bounded wait across its three consecutive worker jobs.
+        wait_budget = (
+            None
+            if request.wait_for_backend
+            else aqt.rwkv_scheduler.reviewer_queue_order_wait_budget()
+        )
         logger.debug(
             "reviewer RWKV queue order async refresh starting: reason=%s "
             "answered_card_id=%s waiters=%s main_delay_ms=%.1f",
@@ -1527,7 +1534,10 @@ class Reviewer:
                 answered_card_id=answered_card_id,
             ) as trace:
                 work = aqt.rwkv_scheduler.prepare_reviewer_queue_order_async_work(
-                    self, reason=reason, wait_for_backend=request.wait_for_backend
+                    self,
+                    reason=reason,
+                    wait_for_backend=request.wait_for_backend,
+                    wait_budget=wait_budget,
                 )
                 trace["work"] = work is not None
                 if work is not None:
@@ -1562,7 +1572,9 @@ class Reviewer:
                     **_queue_work_trace_fields(work, deck=False),
                 ):
                     return aqt.rwkv_scheduler.score_reviewer_queue_order_async_work(
-                        work, wait_for_backend=request.wait_for_backend
+                        work,
+                        wait_for_backend=request.wait_for_backend,
+                        wait_budget=wait_budget,
                     )
 
             def score_done(
@@ -1586,7 +1598,10 @@ class Reviewer:
                         ),
                     ) as trace:
                         installed = aqt.rwkv_scheduler.install_reviewer_queue_order_async_result(
-                            self, result, wait_for_backend=request.wait_for_backend
+                            self,
+                            result,
+                            wait_for_backend=request.wait_for_backend,
+                            wait_budget=wait_budget,
                         )
                         trace["installed"] = installed
                     if not installed or remaining_count_card_id is None:

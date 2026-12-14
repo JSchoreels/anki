@@ -377,6 +377,18 @@ hooks = [
         doc="""Allow to update the deck browser window. E.g. change its title.""",
     ),
     Hook(
+        name="deck_browser_did_update_counts",
+        args=[
+            "deck_browser: aqt.deckbrowser.DeckBrowser",
+            "new_count: int",
+            "learn_count: int",
+            "review_count: int",
+        ],
+        doc="""The deck list has rendered or its background count refresh has
+        completed. These are the root deck tree totals for the current page.
+        Use them instead of requesting the deck tree on the main thread.""",
+    ),
+    Hook(
         name="deck_browser_will_render_content",
         args=[
             "deck_browser: aqt.deckbrowser.DeckBrowser",

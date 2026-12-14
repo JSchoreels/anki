@@ -44,12 +44,14 @@ class OverviewContent:
         shareLink {str} -- HTML of the share link section
         desc {str} -- HTML of the deck description section
         table {str} -- HTML of the deck stats table section
+        deck_id {int} -- ID of the deck displayed by this page
     """
 
     deck: str
     shareLink: str
     desc: str
     table: str
+    deck_id: int | None = None
 
 
 class Overview:
@@ -256,6 +258,7 @@ class Overview:
             return
         content = OverviewContent(
             deck=deck["name"],
+            deck_id=deck["id"],
             shareLink=shareLink,
             desc=self._desc(deck),
             table=self._table(),

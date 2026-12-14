@@ -774,6 +774,7 @@ from aqt.rwkv.review_queue import (
     reviewer_queue_order_refresh_due,
     reviewer_queue_order_refresh_on_exit_enabled,
     reviewer_queue_order_refresh_required,
+    reviewer_queue_order_wait_budget,
     score_reviewer_queue_order_async_work,
 )
 from aqt.rwkv.reviewer_backend import (

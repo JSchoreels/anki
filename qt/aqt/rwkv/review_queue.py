@@ -27,6 +27,7 @@ from aqt.rwkv.common import logger
 from aqt.rwkv.contracts import (
     RwkvReviewQueueOrderAsyncResult,
     RwkvReviewQueueOrderAsyncWork,
+    _ReviewerBackendPredictionBusy,
 )
 from aqt.rwkv_types import RwkvReviewerBackend
 
@@ -91,11 +92,19 @@ def prepare_reviewer_queue_order(reviewer: object) -> None:
         )
 
 
+def reviewer_queue_order_wait_budget() -> backend_access._BackendWaitBudget:
+    """Share the existing install timeout across all stages of a background refresh."""
+    return backend_access._BackendWaitBudget(
+        constants._RWKV_REVIEW_QUEUE_INSTALL_WAIT_SECONDS
+    )
+
+
 def prepare_reviewer_queue_order_async_work(
     reviewer: object,
     *,
     reason: str = "review queue",
     wait_for_backend: bool = False,
+    wait_budget: backend_access._BackendWaitBudget | None = None,
 ) -> RwkvReviewQueueOrderAsyncWork | None:
     """Build immutable RWKV queue scoring work while holding collection access.
 
@@ -123,6 +132,7 @@ def prepare_reviewer_queue_order_async_work(
         reason=reason,
         exact_order=not settings._rwkv_review_precompute_next_card(deck_config),
         wait_for_backend=wait_for_backend,
+        wait_budget=wait_budget,
     )
 
 
@@ -134,6 +144,7 @@ def _prepare_rwkv_queue_order_work_for_deck(
     reason: str,
     exact_order: bool,
     wait_for_backend: bool,
+    wait_budget: backend_access._BackendWaitBudget | None = None,
 ) -> RwkvReviewQueueOrderAsyncWork | None:
     start = time.monotonic()
     rwkv_trace.annotate(deck_id=deck_id, exact_order=exact_order)
@@ -204,7 +215,6 @@ def _prepare_rwkv_queue_order_work_for_deck(
             candidate_work = (
                 queue_scores._candidate_refreshed_rwkv_review_queue_async_work(
                     reviewer=reviewer,
-                    deck_id=deck_id,
                     deck_config=deck_config,
                     reason=reason,
                     batch_size=batch_size,
@@ -215,6 +225,7 @@ def _prepare_rwkv_queue_order_work_for_deck(
                     start=start,
                     expected_backend=backend,
                     wait_for_backend=wait_for_backend,
+                    wait_budget=wait_budget,
                 )
             )
             if candidate_work is not None:
@@ -250,7 +261,12 @@ def _prepare_rwkv_queue_order_work_for_deck(
             fresh_for_backend_state=True,
             expected_backend=backend,
             wait_for_backend=wait_for_backend,
+            wait_budget=wait_budget,
         )
+    except _ReviewerBackendPredictionBusy:
+        # A full scan cannot resolve a busy backend. Keep the existing scores.
+        rwkv_trace.annotate(reject_reason="backend wait expired")
+        return None
     except Exception:
         logger.exception("RWKV async %s scoring preparation failed", reason)
         queue_publish._clear_rwkv_review_queue_scores(reviewer, deck_id)
@@ -261,6 +277,7 @@ def score_reviewer_queue_order_async_work(
     work: RwkvReviewQueueOrderAsyncWork,
     *,
     wait_for_backend: bool = False,
+    wait_budget: backend_access._BackendWaitBudget | None = None,
     raise_on_busy: bool = False,
 ) -> RwkvReviewQueueOrderAsyncResult:
     if not _rwkv_review_queue_async_collection_is_current(work):
@@ -272,6 +289,7 @@ def score_reviewer_queue_order_async_work(
         expected_resident_state_key=work.resident_state_key,
         expected_resident_state_generation=work.resident_state_generation,
         wait_for_access=wait_for_backend,
+        wait_budget=wait_budget,
         raise_on_busy=raise_on_busy,
     ) as backend:
         if backend is None:
@@ -555,6 +573,7 @@ def install_reviewer_queue_order_async_result(
     result: RwkvReviewQueueOrderAsyncResult,
     *,
     wait_for_backend: bool = False,
+    wait_budget: backend_access._BackendWaitBudget | None = None,
 ) -> bool:
     if not _rwkv_review_queue_async_collection_is_current(result):
         rwkv_trace.annotate(reject_reason="collection changed")
@@ -566,9 +585,10 @@ def install_reviewer_queue_order_async_result(
         expected_resident_state_key=result.resident_state_key,
         expected_resident_state_generation=result.resident_state_generation,
         wait_for_access=wait_for_backend,
+        wait_budget=wait_budget,
         wait_timeout_seconds=(
             None
-            if wait_for_backend
+            if wait_for_backend or wait_budget is not None
             else constants._RWKV_REVIEW_QUEUE_INSTALL_WAIT_SECONDS
         ),
     ) as backend:

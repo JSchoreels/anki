@@ -144,18 +144,20 @@ def test_deck_browser_scores_due_totals_after_reviewer_refresh(browser, monkeypa
 
     deck_id = 10
     stored_counts = DeckTreeNode(
+        review_count=1,
         children=[
             DeckTreeNode(
                 deck_id=deck_id, review_count=1, review_uncapped_including_children=1
             )
-        ]
+        ],
     )
     rwkv_counts = DeckTreeNode(
+        review_count=2,
         children=[
             DeckTreeNode(
-                deck_id=deck_id, review_count=1, review_uncapped_including_children=3
+                deck_id=deck_id, review_count=2, review_uncapped_including_children=3
             )
-        ]
+        ],
     )
     published = []
 
@@ -210,8 +212,14 @@ def test_deck_browser_scores_due_totals_after_reviewer_refresh(browser, monkeypa
     )
     reviewer.mw = browser.mw = mw
     browser._rwkv_count_generation = 0
-    browser._DeckBrowser__renderPage = lambda _: None
-    browser.web = SimpleNamespace(eval=lambda _: None)
+    browser._drawButtons = lambda: None
+    browser.web = SimpleNamespace(eval=lambda _: None, stdHtml=lambda *a, **kw: None)
+    totals = []
+    monkeypatch.setattr(
+        aqt.gui_hooks,
+        "deck_browser_did_update_counts",
+        lambda view, new, learn, review: totals.append((view, new, learn, review)),
+    )
     monkeypatch.setattr(aqt, "mw", mw)
 
     reviewer._prepare_rwkv_queue_order_on_exit()
@@ -221,11 +229,13 @@ def test_deck_browser_scores_due_totals_after_reviewer_refresh(browser, monkeypa
     complete_job(1)  # Render the deck list while reviewer scoring is in flight.
 
     assert published == []
+    assert totals == [(browser, 0, 0, 1)]
     assert browser._review_limit_labels(browser._render_data.tree)[deck_id][0] == ""
     while jobs:
         complete_job()
 
     assert published == ["reviewer scores", "deck counts"]
+    assert totals == [(browser, 0, 0, 1), (browser, 0, 0, 2)]
     assert (
         browser._review_limit_labels(browser._render_data.tree)[deck_id][0] == " (/3)"
     )

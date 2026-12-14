@@ -818,22 +818,35 @@ def test_deck_browser_renders_unavailable_rwkv_counts_as_question_mark(
     assert '{"10": ["", ""], "11": ["", ""]}' in scripts[-1]
 
 
-def test_deck_browser_keeps_pending_counts_when_cache_load_is_deferred() -> None:
+def test_deck_browser_keeps_pending_counts_when_cache_load_is_deferred(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from aqt import gui_hooks
     from aqt.deckbrowser import DeckBrowser
 
+    totals = []
+    monkeypatch.setattr(
+        gui_hooks, "deck_browser_did_update_counts", lambda *args: totals.append(args)
+    )
     renders: list[set[int]] = []
     browser = DeckBrowser.__new__(DeckBrowser)
     browser.mw = SimpleNamespace(state="deckBrowser")
+    browser._render_data = SimpleNamespace(
+        tree=SimpleNamespace(new_count=3, learn_count=4, review_count=20)
+    )
     browser._rwkv_count_generation = 2
     browser._rwkv_pending_deck_ids = {10, 11}
     browser._render_rwkv_deck_counts = lambda: renders.append(
         set(browser._rwkv_pending_deck_ids)
     )
 
+    browser._finish_rwkv_count_refresh(1, clear_pending=True)
     browser._finish_rwkv_count_refresh(2, clear_pending=False)
+    assert not totals
     browser._finish_rwkv_count_refresh(2, clear_pending=True)
 
     assert renders == [{10, 11}, set()]
+    assert totals == [(browser, 3, 4, 20)]
 
 
 def test_deck_browser_reschedule_all_decks_uses_global_scope(

@@ -53,6 +53,30 @@ def overview_table(
     return overview._table()
 
 
+def test_overview_hook_identifies_the_displayed_deck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from aqt import gui_hooks
+    from aqt.overview import Overview
+
+    deck = {"id": 123, "name": "Languages::Japanese", "dyn": False}
+    overview = Overview.__new__(Overview)
+    overview.mw = SimpleNamespace(
+        col=SimpleNamespace(decks=SimpleNamespace(current=lambda: deck))
+    )
+    overview._rwkv_counts_pending = True
+    overview._table = lambda: ""
+    overview.web = SimpleNamespace(stdHtml=lambda *args, **kwargs: None)
+    pages = []
+    monkeypatch.setattr(
+        gui_hooks,
+        "overview_will_render_content",
+        lambda _, content: pages.append((content.deck_id, content.deck)),
+    )
+    overview._renderPage()
+    assert pages == [(123, "Languages::Japanese")]
+
+
 def test_overview_shows_rwkv_review_potential_with_tooltip() -> None:
     table = overview_table(
         QueuedCards(

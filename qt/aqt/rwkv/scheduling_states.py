@@ -635,9 +635,11 @@ def rwkv_curve_scheduling_states(
         interval = getattr(overrides, rating)
         if interval is not None:
             setattr(request, rating, _validated_unrounded_interval(interval))
-    rebuilt = SchedulingStates()
-    rebuilt.CopyFrom(build(request))
-    return apply_review_s90_overrides(rebuilt, overrides, s90_overrides)
+    rebuilt = apply_review_s90_overrides(build(request), overrides, s90_overrides)
+    # Only the choices may change. The new snapshot lacks the reviewer's
+    # custom data and can have a later elapsed time on relearning cards.
+    rebuilt.current.CopyFrom(states.current)
+    return rebuilt
 
 
 def apply_review_s90_overrides(

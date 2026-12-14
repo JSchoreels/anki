@@ -47,6 +47,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 #### Fixes
 
 - Closing a profile now stops its audio event listener. A delayed playback notification can no longer interrupt audio in the next profile.
+- RWKV keeps the current card’s scheduling data intact when calculating answer choices. Brief Card Info calculations are less likely to interrupt background queue updates.
 - Undoing a review now keeps that answer out of the restored RWKV state even when the collection timestamp stays the same.
 - RWKV now falls back to the preset’s direct settings if it can’t read older settings stored as JSON.
 - Delayed custom scheduling results can no longer change the next card. If an answer fails, the reviewer reloads the queue. If an RWKV update fails after the answer was saved, the review still counts once.
@@ -64,6 +65,8 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 <details>
 <summary><strong>Technical details</strong></summary>
 
+- The reviewer shares its 250 ms backend wait across preparation, scoring and installation of a background queue refresh. Required updates still wait for the backend and reject stale results.
+- Add-ons can use `deck_browser_did_update_counts` for the deck list’s initial and final totals and `OverviewContent.deck_id` for the displayed deck without querying the collection on the UI thread.
 - Collection handles and Qt operations are scoped to one open. During a Python `col.db.transact()` callback, nested transactions and conflicting collection calls from other threads now raise `DBError`. A rollback restores the previous Undo and Redo history.
 - SQLite classifies prepared statements for raw SQL invalidation. The Rust scheduler now supplies typed calibration folds, historical review counts and scoped replay rows. Full and incremental replay share the Rust history filters. The RWKV module split preserves Python entry points and cache formats.
 - Each reviewer scheduling transform uses a fresh key for reading and updating the answer choices. The desktop Deck Options endpoints acknowledge queued work with HTTP 202 and run dependent actions in the save completion handler.

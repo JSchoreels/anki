@@ -791,6 +791,46 @@ def test_background_install_gives_up_after_wait_timeout(
     assert reached == []
 
 
+def test_expired_candidate_refresh_keeps_scores_without_reloading_the_deck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rpc = _RwkvQueueScoreRpc()
+    reviewer = _rwkv_queue_reviewer(
+        rpc=rpc,
+        review_order=7,
+        batch_size=64,
+        card_count=65,
+        rwkv_candidate_refresh_enabled=True,
+        precompute_next_card=True,
+    )
+    backend = SimpleNamespace(
+        state_generation=lambda: 0,
+        cached_review_input_predictions=lambda _: pytest.fail("busy backend used"),
+    )
+    set_reviewer_backend(cast(Any, backend))
+    scores = [(cid, 0.7) for cid in range(1, 66)]
+    assert rwkv_scheduler._set_rwkv_review_queue_scores(reviewer, 100, scores)
+    rpc.calls.clear()
+    budget = rwkv_scheduler.reviewer_queue_order_wait_budget()
+    monkeypatch.setattr(budget, "acquire_execution_lock", lambda: False)
+    monkeypatch.setattr(
+        input_batches,
+        "_rwkv_review_input_batches_for_deck_review_queue",
+        lambda **kwargs: pytest.fail("contention triggered a full deck reload"),
+    )
+
+    assert (
+        rwkv_scheduler.prepare_reviewer_queue_order_async_work(
+            reviewer, wait_budget=budget
+        )
+        is None
+    )
+    assert rpc.calls == []
+    assert rwkv_scheduler._rwkv_review_queue_score_map_for_deck(reviewer, 100) == dict(
+        scores
+    )
+
+
 def test_async_scoring_skips_runtime_while_backend_execution_is_busy() -> None:
     class Backend:
         def __init__(self) -> None:
@@ -832,7 +872,8 @@ def test_async_scoring_skips_runtime_while_backend_execution_is_busy() -> None:
     assert backend.runtime_calls == []
 
 
-def test_required_async_scoring_waits_for_backend_execution() -> None:
+@pytest.mark.parametrize("required", [True, False])
+def test_async_scoring_waits_for_brief_card_info_access(required: bool) -> None:
     class Backend:
         def __init__(self) -> None:
             self.runtime_calls: list[list[RwkvReviewInput]] = []
@@ -866,7 +907,12 @@ def test_required_async_scoring_waits_for_backend_execution() -> None:
             result.set_result(
                 rwkv_scheduler.score_reviewer_queue_order_async_work(
                     work,
-                    wait_for_backend=True,
+                    wait_for_backend=required,
+                    wait_budget=(
+                        None
+                        if required
+                        else rwkv_scheduler.reviewer_queue_order_wait_budget()
+                    ),
                 )
             )
         except BaseException as exc:

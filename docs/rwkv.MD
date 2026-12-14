@@ -1429,6 +1429,9 @@ rejected when it tries to install.
 If a new presentation of a card cannot obtain an RWKV prediction, it does not
 attach metadata from an earlier presentation. A redraw of the same answer can
 retain metadata matching the scheduling states already shown.
+RWKV-Curve rebuilds only the four answer choices. Add-ons receive the current
+state captured when Anki fetched the card, including its custom data and the
+original elapsed time for a relearning step.
 
 RWKV always uses the time since a new card was created only when predicting
 retrievability before its first Learning review. The corresponding answer is
@@ -1474,6 +1477,11 @@ This accelerates frequent review-time refreshes while preserving the full
 installed score map for cards outside the refreshed window. Those cards keep their
 scores until they are answered or rescored by a later queue update. If the scoring
 backend is busy, a synchronous refresh preserves the installed scores and targets.
+Background reviewer updates share up to 250 ms of waiting for the model across
+preparation, scoring and installation. This lets a short Card Info calculation
+finish. If time runs out, the reviewer keeps the installed scores. A timed-out
+candidate refresh also skips the full-deck fallback. Refreshes required before
+showing the next card still wait for the model and check for stale results.
 
 Deck tree review counts use the same eligibility rules when a current-day RWKV
 queue score map is installed. Scored normal-deck review cards above target
@@ -1516,6 +1524,14 @@ preparation and later UI updates, and preparing a reviewer queue clears the
 count-only cache. This keeps startup responsive while allowing every displayed
 RWKV scope to converge to its RWKV eligibility counts before the reviewer is
 opened.
+
+For deck list summaries, the GUI hook
+`deck_browser_did_update_counts(deck_browser, new_count, learn_count, review_count)`
+publishes root totals on the main thread after the initial render and when the
+background count refresh finishes for that page. Add-ons can use these values
+directly. On the overview, `OverviewContent.deck_id` identifies the displayed
+deck. Run any additional collection reads in a `QueryOp` and discard the result
+if the user has left the page.
 
 RWKV-Instant review counts also show how many reviews the daily limit still
 allows today, for example `50 (≤100)`. The grey `(≤N)` label appears beside the

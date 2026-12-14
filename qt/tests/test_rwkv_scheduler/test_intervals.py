@@ -229,8 +229,15 @@ def test_apply_review_interval_overrides_rejects_invalid_interval() -> None:
         )
 
 
-def test_rwkv_curve_scheduling_states_passes_fractional_intervals_to_backend() -> None:
+@pytest.mark.parametrize("custom_data", ["", '{"v":"reschedule"}'])
+def test_rwkv_curve_rebuilds_only_the_answer_choices(custom_data: str) -> None:
+    original = SchedulingStates()
+    original.current.CopyFrom(_relearning_state())
+    original.current.custom_data = custom_data
+    original.current.normal.relearning.learning.elapsed_secs = 32
     rebuilt = SchedulingStates()
+    rebuilt.current.CopyFrom(_relearning_state())
+    rebuilt.current.normal.relearning.learning.elapsed_secs = 35
     rebuilt.again.CopyFrom(_learning_state())
     rebuilt.hard.CopyFrom(_learning_state())
     rebuilt.again.normal.learning.scheduled_secs = 900
@@ -257,11 +264,14 @@ def test_rwkv_curve_scheduling_states_passes_fractional_intervals_to_backend() -
     updated = rwkv_curve_scheduling_states(
         reviewer,
         card,
-        SchedulingStates(),
+        original,
         RwkvIntervalOverride(again=0.125, hard=0.5, good=2.25, easy=4.75),
         RwkvIntervalOverride(again=0.2, hard=0.4, good=2.2, easy=4.4),
     )
 
+    assert updated.current == original.current
+    assert updated.current.HasField("custom_data")
+    assert updated.current.normal.relearning.learning.elapsed_secs == 32
     assert backend.request is not None
     assert backend.request.card_id == 123
     assert backend.request.again == pytest.approx(0.125)

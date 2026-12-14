@@ -259,7 +259,14 @@ class DeckBrowser:
         self._drawButtons()
         if offset is not None:
             self._scrollToOffset(offset)
+        self._notify_deck_counts()
         gui_hooks.deck_browser_did_render(self)
+
+    def _notify_deck_counts(self) -> None:
+        tree = self._render_data.tree
+        gui_hooks.deck_browser_did_update_counts(
+            self, tree.new_count, tree.learn_count, tree.review_count
+        )
 
     def _rwkv_count_refresh_active(self, generation: int) -> bool:
         return (
@@ -330,6 +337,8 @@ class DeckBrowser:
         if clear_pending:
             self._rwkv_pending_deck_ids.clear()
         self._render_rwkv_deck_counts()
+        if not self._rwkv_pending_deck_ids:
+            self._notify_deck_counts()
 
     def _review_limit_labels(self, tree: DeckTreeNode) -> dict[int, tuple[str, str]]:
         labels: dict[int, tuple[str, str]] = {}

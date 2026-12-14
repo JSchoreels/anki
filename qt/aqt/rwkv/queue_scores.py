@@ -169,7 +169,6 @@ def _rwkv_reviewer_refresh_card_ids(
 def _candidate_refreshed_rwkv_review_queue_async_work(
     *,
     reviewer: object,
-    deck_id: int,
     deck_config: dict[str, object],
     reason: str,
     batch_size: int,
@@ -180,10 +179,12 @@ def _candidate_refreshed_rwkv_review_queue_async_work(
     start: float,
     expected_backend: RwkvReviewerBackend,
     wait_for_backend: bool = False,
+    wait_budget: backend_access._BackendWaitBudget | None = None,
 ) -> RwkvReviewQueueOrderAsyncWork | None:
     if not settings._rwkv_review_candidate_refresh_enabled(deck_config):
         return None
 
+    deck_id = context.deck_id
     existing_scores = _rwkv_review_queue_score_map_for_deck(reviewer, deck_id)
     if not existing_scores:
         return None
@@ -241,6 +242,8 @@ def _candidate_refreshed_rwkv_review_queue_async_work(
         fresh_for_backend_state=False,
         expected_backend=expected_backend,
         wait_for_backend=wait_for_backend,
+        wait_budget=wait_budget,
+        raise_on_busy=wait_budget is not None,
     )
 
 
@@ -260,6 +263,7 @@ def _rwkv_review_queue_async_work_from_input_build(  # noqa: PLR0913
     fresh_for_backend_state: bool,
     expected_backend: RwkvReviewerBackend | None = None,
     wait_for_backend: bool = False,
+    wait_budget: backend_access._BackendWaitBudget | None = None,
     raise_on_busy: bool = False,
 ) -> RwkvReviewQueueOrderAsyncWork | None:
     collection_owner = getattr(reviewer, "mw", None)
@@ -286,6 +290,7 @@ def _rwkv_review_queue_async_work_from_input_build(  # noqa: PLR0913
         expected_backend_assignment_generation=backend_assignment_generation,
         expected_state_generation=state_generation,
         wait_for_access=wait_for_backend,
+        wait_budget=wait_budget,
         raise_on_busy=raise_on_busy,
     ) as backend:
         if backend is None:
