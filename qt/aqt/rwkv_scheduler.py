@@ -105,6 +105,7 @@ from aqt.rwkv.backend_access import (
     _set_rwkv_state_cache_recovery_failed,
     _set_rwkv_status_value,
     _try_reviewer_backend_prediction_access,
+    end_rwkv_profile_session,
     set_reviewer_backend,
 )
 from aqt.rwkv.cache_files import (

@@ -67,7 +67,7 @@ def _set_rwkv_review_queue_scores(
         return False
 
     target_retentions_by_card_id = target_retentions_by_card_id or {}
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         if (
             not common._rwkv_collection_identity_is_current(
                 collection_owner=collection_owner,
@@ -292,7 +292,7 @@ def _set_rwkv_deck_count_scores(
     ):
         return False
 
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         if (
             not common._rwkv_collection_identity_is_current(
                 collection_owner=collection_owner,
@@ -501,7 +501,7 @@ def _set_rwkv_stats_graph_scores_if_current(
     ) as backend:
         if backend is None:
             return None
-        with runtime_state._reviewer_backend_state_lock:
+        with runtime_state.lifecycle.lock:
             if not backend_access._reviewer_backend_prediction_access_is_current(
                 backend,
                 expected_state_token=state_token,

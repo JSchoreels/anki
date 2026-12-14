@@ -137,7 +137,7 @@ def _rwkv_review_queue_context(
     ):
         return None
 
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         dynamic_desired_retention_generation = (
             runtime_state._dynamic_desired_retention_generation
         )

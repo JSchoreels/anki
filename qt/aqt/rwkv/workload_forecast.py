@@ -91,11 +91,9 @@ def _rwkv_forecast_review_history(
     if not callable(build):
         raise ValueError("RWKV review history is unavailable for the forecast")
     # Read before the history so that a later state change is never missed.
-    state_key = (id(runtime_state._reviewer_backend), id(col))
-    with runtime_state._reviewer_backend_state_lock:
-        state_generation = runtime_state._reviewer_backend_warmup_generations.get(
-            state_key, 0
-        )
+    with runtime_state.lifecycle.lock:
+        state_key = (id(runtime_state._reviewer_backend), id(col))
+        state_generation = runtime_state.lifecycle.observe_generation(state_key)
     history_request = history_fingerprint_request(reviewer, frozenset())
     history = build(
         scheduler_pb2.RwkvHistoricalReviewInputsRequest(history=history_request)
@@ -175,14 +173,10 @@ def _rwkv_forecast_replay_cache_key(
     runtime = _rwkv_forecast_runtime_identity(backend)
     if runtime is None or source.history_key is None:
         return None
-    with runtime_state._reviewer_backend_state_lock:
-        # A state change since the history was read (template edit, sync,
-        # history edit, profile switch, model change) bumps the generation.
-        if (
-            runtime_state._reviewer_backend_warmup_generations.get(source.state_key, 0)
-            != source.state_generation
-        ):
-            return None
+    # A change since the history was read (template edit, sync, history
+    # edit, profile switch, model change) retires the captured generation.
+    if runtime_state.lifecycle.generation(source.state_key) != source.state_generation:
+        return None
     return (
         source.profile,
         source.state_key,
@@ -241,24 +235,22 @@ def _rwkv_forecast_replay_predictions(
     )
     stored = False
     if key is not None:
-        with runtime_state._reviewer_backend_state_lock:
+        with runtime_state.lifecycle.lock:
             # Skip the store if the state changed while the replay ran.
             current = (
-                runtime_state._reviewer_backend_warmup_generations.get(
-                    source.state_key, 0
-                )
+                runtime_state.lifecycle.generation(source.state_key)
                 == source.state_generation
             )
-        if current:
-            with runtime_state._rwkv_forecast_replay_cache_lock:
-                runtime_state._rwkv_forecast_replay_cache[key] = result
-                runtime_state._rwkv_forecast_replay_cache.move_to_end(key)
-                while (
-                    len(runtime_state._rwkv_forecast_replay_cache)
-                    > runtime_state._RWKV_FORECAST_REPLAY_CACHE_SIZE
-                ):
-                    runtime_state._rwkv_forecast_replay_cache.popitem(last=False)
-            stored = True
+            if current:
+                with runtime_state._rwkv_forecast_replay_cache_lock:
+                    runtime_state._rwkv_forecast_replay_cache[key] = result
+                    runtime_state._rwkv_forecast_replay_cache.move_to_end(key)
+                    while (
+                        len(runtime_state._rwkv_forecast_replay_cache)
+                        > runtime_state._RWKV_FORECAST_REPLAY_CACHE_SIZE
+                    ):
+                        runtime_state._rwkv_forecast_replay_cache.popitem(last=False)
+                stored = True
     logger.debug(
         "RWKV Instant forecast replay cache miss: reviews=%s kept=%s stored=%s "
         "spent_ms=%.1f",

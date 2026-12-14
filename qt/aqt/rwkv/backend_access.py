@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import NoReturn
 
-from aqt.rwkv import common, constants, input_rows, runtime_state
+from aqt.rwkv import common, constants, input_rows, queue_context, runtime_state
 from aqt.rwkv.common import logger
 from aqt.rwkv.contracts import (
     RwkvReviewQueueContext,
@@ -62,21 +62,11 @@ def _request_rwkv_status_refresh(
 def set_reviewer_backend(
     backend: RwkvReviewerBackend | None,
 ) -> RwkvReviewerBackend | None:
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         previous = runtime_state._reviewer_backend
         _invalidate_all_reviewer_backend_runtime_state_locked()
-        runtime_state._resolved_preset_id_cache.clear()
-        runtime_state._rwkv_review_queue_score_maps.clear()
-        runtime_state._rwkv_review_queue_target_maps.clear()
-        runtime_state._rwkv_review_queue_score_generations.clear()
-        runtime_state._rwkv_review_queue_score_config_keys.clear()
-        input_rows._rwkv_review_input_batch_module_cache.clear()
-        input_rows._cached_rwkv_queue_input.cache_clear()
-        runtime_state._rwkv_review_queue_collection_key = None
         runtime_state._reviewer_backend = backend
-        runtime_state._reviewer_backend_assignment_generation += 1
-    runtime_state._rwkv_score_prewarm_in_flight.clear()
-    runtime_state._clear_rwkv_stats_result_memo()
+
     _request_rwkv_status_refresh()
     return previous
 
@@ -86,7 +76,7 @@ def _capture_reviewer_backend_mutation_context(
 ) -> _ReviewerBackendMutationContext | None:
     collection_owner = getattr(reviewer, "mw", None)
     collection = common._collection(reviewer)
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         backend = runtime_state._reviewer_backend
         if backend is None:
             return None
@@ -103,7 +93,7 @@ def _reviewer_backend_mutation_context_is_current(
     context: _ReviewerBackendMutationContext,
     reviewer: object,
 ) -> bool:
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         return (
             runtime_state._reviewer_backend is context.backend
             and runtime_state._reviewer_backend_assignment_generation
@@ -116,32 +106,29 @@ def _reviewer_backend_mutation_context_is_current(
 
 
 def _invalidate_all_reviewer_backend_runtime_state_locked() -> None:
-    keys = (
-        runtime_state._reviewer_backend_warmup_states.keys()
-        | runtime_state._reviewer_backend_warmup_generations.keys()
-        | runtime_state._reviewer_backend_warmup_pending_generations.keys()
-        | runtime_state._reviewer_backend_cold_fallback_generations.keys()
-        | runtime_state._reviewer_backend_revalidation_candidates.keys()
-        | runtime_state._rwkv_memorised_history_identity_cache.keys()
-    )
-    for key in keys:
-        runtime_state._reviewer_backend_warmup_generations[key] = (
-            runtime_state._reviewer_backend_warmup_generations.get(key, 0) + 1
-        )
-    runtime_state._reviewer_backend_warmup_states.clear()
-    runtime_state._reviewer_backend_prepared_learning_restarts.clear()
-    runtime_state._reviewer_backend_revalidation_candidates.clear()
-    runtime_state._reviewer_backend_warmup_pending_generations.clear()
-    runtime_state._reviewer_backend_cold_fallback_generations.clear()
-    runtime_state._rwkv_memorised_history_identity_cache.clear()
+    count = runtime_state.lifecycle.reset()
+    runtime_state._reviewer_backend_assignment_generation += 1
+    runtime_state._resolved_preset_id_cache.clear()
+    queue_context._clear_rwkv_review_queue_score_cache()
+    input_rows._rwkv_review_input_batch_module_cache.clear()
+    input_rows._cached_rwkv_queue_input.cache_clear()
+    runtime_state._rwkv_review_queue_collection_key = None
+    with runtime_state._rwkv_score_prewarm_lock:
+        runtime_state._rwkv_score_prewarm_in_flight.clear()
     runtime_state._rwkv_collection_mutation_undo_entries.clear()
     runtime_state._rwkv_collection_mutation_redo_entries.clear()
     runtime_state._clear_rwkv_forecast_replay_cache()
-    _trace_resident_state_invalidated("all runtime state", keys=len(keys))
+    _trace_resident_state_invalidated("all runtime state", keys=count)
+
+
+def end_rwkv_profile_session() -> None:
+    """Retire the closed collection while keeping its model reusable."""
+    with runtime_state.lifecycle.lock:
+        _invalidate_all_reviewer_backend_runtime_state_locked()
 
 
 def _invalidate_reviewer_backend_runtime_state_for_profile_open() -> None:
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         _invalidate_all_reviewer_backend_runtime_state_locked()
         runtime_state._rwkv_startup_prompt_shown = False
 
@@ -150,7 +137,7 @@ def _mark_reviewer_backend_warmup_pending(
     key: tuple[int, int], generation: int
 ) -> None:
     """The caller holds the state lock and has claimed this generation."""
-    runtime_state._reviewer_backend_warmup_pending_generations[key] = generation
+    runtime_state.lifecycle.begin(key, generation)
     _request_rwkv_status_refresh(key=key)
 
 
@@ -158,13 +145,8 @@ def _finish_reviewer_backend_warmup(
     key: tuple[int, int],
     generation: int,
 ) -> None:
-    with runtime_state._reviewer_backend_state_lock:
-        if (
-            runtime_state._reviewer_backend_warmup_pending_generations.get(key)
-            == generation
-        ):
-            runtime_state._reviewer_backend_warmup_pending_generations.pop(key, None)
-            _request_rwkv_status_refresh(key=key)
+    if runtime_state.lifecycle.finish(key, generation):
+        _request_rwkv_status_refresh(key=key)
 
 
 def _reviewer_backend_warmup_is_current(
@@ -173,17 +155,14 @@ def _reviewer_backend_warmup_is_current(
     key: tuple[int, int],
     generation: int,
 ) -> bool:
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         col = common._collection(reviewer)
         return (
             runtime_state._reviewer_backend is backend
             and col is not None
             and getattr(col, "db", None) is not None
             and key == (id(backend), id(col))
-            and runtime_state._reviewer_backend_warmup_generations.get(key, 0)
-            == generation
-            and runtime_state._reviewer_backend_warmup_pending_generations.get(key)
-            == generation
+            and runtime_state.lifecycle.owns_claim(key, generation)
         )
 
 
@@ -201,7 +180,7 @@ class _BackendWaitBudget:
     remaining_seconds: float
 
     def acquire_execution_lock(self) -> bool:
-        lock = runtime_state._reviewer_backend_execution_lock
+        lock = runtime_state.lifecycle.execution_lock
         if lock.acquire(blocking=False):
             return True
         if self.remaining_seconds <= 0:
@@ -239,7 +218,7 @@ def _try_reviewer_backend_prediction_access(
     requested_backend = (
         expected_backend if expected_backend is not None else inherited_backend
     )
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         backend = runtime_state._reviewer_backend
     if backend is None or (
         requested_backend is not None and backend is not requested_backend
@@ -249,11 +228,11 @@ def _try_reviewer_backend_prediction_access(
     if wait_budget is not None:
         acquired = wait_budget.acquire_execution_lock()
     elif wait_timeout_seconds is not None:
-        acquired = runtime_state._reviewer_backend_execution_lock.acquire(
+        acquired = runtime_state.lifecycle.execution_lock.acquire(
             timeout=wait_timeout_seconds
         )
     else:
-        acquired = runtime_state._reviewer_backend_execution_lock.acquire(
+        acquired = runtime_state.lifecycle.execution_lock.acquire(
             blocking=wait_for_access
         )
     if not acquired:
@@ -287,7 +266,7 @@ def _try_reviewer_backend_prediction_access(
                     previous_backend
                 )
     finally:
-        runtime_state._reviewer_backend_execution_lock.release()
+        runtime_state.lifecycle.execution_lock.release()
 
 
 def _reviewer_backend_prediction_access_is_current(
@@ -311,7 +290,7 @@ def _reviewer_backend_prediction_access_is_current(
             expected_state_token.resident_state_generation
         )
 
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         backend_is_current = runtime_state._reviewer_backend is backend and (
             expected_state_generation is None
             or _reviewer_backend_state_generation(backend) == expected_state_generation
@@ -357,10 +336,8 @@ def _reviewer_backend_prediction_access_is_current(
             or expected_resident_state_generation is None
         ):
             return True
-        resident_state_ready = (
-            expected_resident_state_key in runtime_state._reviewer_backend_warmup_states
-            and expected_resident_state_key
-            not in runtime_state._reviewer_backend_warmup_pending_generations
+        resident_state_ready = runtime_state.lifecycle.is_ready(
+            expected_resident_state_key
         )
         expected_resident_state_ready = (
             expected_state_token.resident_state_ready
@@ -369,10 +346,7 @@ def _reviewer_backend_prediction_access_is_current(
         )
         return (
             resident_state_ready == expected_resident_state_ready
-            and runtime_state._reviewer_backend_warmup_generations.get(
-                expected_resident_state_key,
-                0,
-            )
+            and runtime_state.lifecycle.generation(expected_resident_state_key)
             == expected_resident_state_generation
         )
 
@@ -386,7 +360,7 @@ def _capture_reviewer_backend_prediction_state_token(
 
     collection_owner = getattr(reviewer, "mw", None)
     col = common._collection(reviewer)
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         backend = runtime_state._reviewer_backend
         if backend is None or (
             expected_backend is not None and backend is not expected_backend
@@ -403,17 +377,13 @@ def _capture_reviewer_backend_prediction_state_token(
             else None
         )
         resident_state_generation = (
-            runtime_state._reviewer_backend_warmup_generations.get(
-                resident_state_key,
-                0,
-            )
+            runtime_state.lifecycle.generation(resident_state_key)
             if resident_state_key is not None
             else None
         )
-        resident_state_ready = resident_state_key is None or (
-            resident_state_key in runtime_state._reviewer_backend_warmup_states
-            and resident_state_key
-            not in runtime_state._reviewer_backend_warmup_pending_generations
+        resident_state_ready = (
+            resident_state_key is None
+            or runtime_state.lifecycle.is_ready(resident_state_key)
         )
         if not resident_state_ready:
             return None
@@ -459,14 +429,13 @@ def _reviewer_backend_resident_state_token(
     if col is None or getattr(col, "db", None) is None:
         return None
     key = (id(backend), id(col))
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         if (
             runtime_state._reviewer_backend is not backend
-            or key not in runtime_state._reviewer_backend_warmup_states
-            or key in runtime_state._reviewer_backend_warmup_pending_generations
+            or not runtime_state.lifecycle.is_ready(key)
         ):
             return None
-        return key, runtime_state._reviewer_backend_warmup_generations.get(key, 0)
+        return key, runtime_state.lifecycle.generation(key)
 
 
 def _defer_rwkv_state_recovery_while_held(
@@ -482,12 +451,9 @@ def _defer_rwkv_state_recovery_while_held(
     restored. The operation re-issues the request when it ends instead.
     """
 
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         key = _reviewer_backend_warmup_key(SimpleNamespace(mw=mw))
-        if (
-            key is None
-            or key not in runtime_state._reviewer_backend_temporary_operation_keys
-        ):
+        if key is None or not runtime_state.lifecycle.is_borrowed(key):
             return False
         previous = getattr(mw, constants._RWKV_STATE_CACHE_RECOVERY_DEFERRED_ATTR, None)
         if previous is not None:
@@ -534,7 +500,7 @@ def _reviewer_backend_cacheable(
     backend: RwkvReviewerBackend | None = None,
 ) -> bool:
     if backend is None:
-        with runtime_state._reviewer_backend_state_lock:
+        with runtime_state.lifecycle.lock:
             backend = runtime_state._reviewer_backend
     return callable(getattr(backend, "cache_snapshot", None)) and callable(
         getattr(backend, "restore_cache_snapshot", None)
@@ -545,18 +511,11 @@ def _reviewer_backend_warmed_up(reviewer: object) -> bool:
     key = _reviewer_backend_warmup_key(reviewer)
     if key is None:
         return True
-    with runtime_state._reviewer_backend_state_lock:
-        return (
-            key in runtime_state._reviewer_backend_warmup_states
-            and key not in runtime_state._reviewer_backend_warmup_pending_generations
-        )
+    return runtime_state.lifecycle.is_ready(key)
 
 
 def _drop_reviewer_backend_revalidation_candidates(backend: object) -> None:
-    with runtime_state._reviewer_backend_state_lock:
-        for key in list(runtime_state._reviewer_backend_revalidation_candidates):
-            if key[0] == id(backend):
-                runtime_state._reviewer_backend_revalidation_candidates.pop(key, None)
+    runtime_state.lifecycle.drop_backend_candidates(backend)
 
 
 def _reviewer_backend_warmup_context(
@@ -565,7 +524,7 @@ def _reviewer_backend_warmup_context(
     col = common._collection(reviewer)
     if col is None or getattr(col, "db", None) is None:
         return None
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         backend = runtime_state._reviewer_backend
         if backend is None:
             return None
@@ -595,10 +554,7 @@ def _rwkv_ready_state_cache_history_identity(
     if warmup_key is None:
         return None
 
-    with runtime_state._reviewer_backend_state_lock:
-        if warmup_key in runtime_state._reviewer_backend_warmup_pending_generations:
-            return None
-        return runtime_state._reviewer_backend_warmup_states.get(warmup_key)
+    return runtime_state.lifecycle.ready_identity(warmup_key)
 
 
 def _rwkv_review_queue_context_epochs_are_current(

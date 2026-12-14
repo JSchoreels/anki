@@ -151,7 +151,7 @@ def reschedule_rwkv_review_cards(
         return RwkvReviewRescheduleResult(built=False, changes=None)
 
     reviewer = SimpleNamespace(mw=mw)
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         backend = runtime_state._reviewer_backend
     state_token = backend_access._capture_reviewer_backend_prediction_state_token(
         reviewer,
@@ -633,7 +633,7 @@ def _apply_rwkv_review_reschedule_if_current(
     ) as backend:
         if backend is None:
             return None
-        with runtime_state._reviewer_backend_state_lock:
+        with runtime_state.lifecycle.lock:
             if not backend_access._reviewer_backend_prediction_access_is_current(
                 backend,
                 expected_state_token=state_token,

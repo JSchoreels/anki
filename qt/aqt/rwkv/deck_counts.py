@@ -785,7 +785,7 @@ def _rwkv_score_prewarm_work_for_deck(
 
     if runtime_state._reviewer_backend is None:
         models.configure_reviewer_backend_from_environment()
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         backend = runtime_state._reviewer_backend
         backend_assignment_generation = (
             runtime_state._reviewer_backend_assignment_generation
@@ -801,7 +801,7 @@ def _rwkv_score_prewarm_work_for_deck(
             deck_id,
         )
         return None
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         if (
             runtime_state._reviewer_backend is not backend
             or runtime_state._reviewer_backend_assignment_generation

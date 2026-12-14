@@ -213,6 +213,7 @@ jobs:
           ONLINE_TESTS: "1"
         run: |
           just lint
+          just test-scheduler-lint
           just test --coverage
 
       - name: Run complexipy diff

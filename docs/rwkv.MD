@@ -948,7 +948,13 @@ ambiguous. Other collection mutations that can change replay inputs invalidate
 the resident state entirely. Each restore or rebuild is tied to the
 collection generation at which it started, so a result that finishes after a
 review, undo, redo, deck move, preset change, or similar mutation cannot be
-published as ready. Memorised history reuses the resident identity while it is
+published as ready. The desktop scheduler's `ResidentStateLifecycle` tracks
+these generations, warm-up claims, temporary holds and cached identities
+per backend and collection. Replacing the backend or closing the profile
+retires outstanding claims. A worker finishing late cannot release a newer
+claim or discard a newer revalidation candidate.
+
+Memorised history reuses the resident identity while it is
 known; otherwise it derives the identity once for the current mutation generation
 and reuses that canonical result. A failed disk-cache write therefore cannot make
 stale on-disk metadata authoritative for the in-memory runtime.

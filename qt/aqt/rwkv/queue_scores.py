@@ -749,7 +749,7 @@ def _rwkv_review_queue_target_map_for_deck(
 
 
 def _fresh_rwkv_review_queue_score_map(reviewer: object) -> dict[int, float]:
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         queue_context._ensure_rwkv_review_collection_scope(reviewer)
         state_generation = backend_access._reviewer_backend_state_generation()
         scores: dict[int, float] = {}

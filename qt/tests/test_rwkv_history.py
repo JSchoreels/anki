@@ -2,6 +2,9 @@
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
 import json
+import random
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -175,6 +178,133 @@ def test_scoped_history_matches_sql_fallback(tmp_path: Path) -> None:
             assert rows == [tuple(row) for row in fallback]
     finally:
         col.close()
+
+
+def _mixed_history(col: Collection, seed: int) -> tuple[DeckId, set[int]]:
+    """Interleave answers across decks, including cards with discarded history."""
+    rng = random.Random(seed)
+    home = col.decks.id("Language")
+    child = col.decks.id("Language::Grammar")
+    assert home and child
+    start = 1_700_000_000_000
+    day = 86_400_000
+    card_ids = [start + i for i in range(12)]
+    for i, card_id in enumerate(card_ids):
+        deck_id = (home, child, 1)[i % 3]
+        # Some cards are temporarily in another deck. One is new again.
+        did, odid = (99, deck_id) if i % 4 == 0 else (deck_id, 0)
+        card_type = 0 if i == 11 else 2
+        data = {}
+        if i % 4 == 1:
+            data["rwkv_reset_after"] = start + rng.randint(8, 15) * day
+        if i % 3 == 1:
+            col.set_config(
+                f"rwkvHistoryReset_{card_id}",
+                {"after": start + rng.randint(2, 7) * day},
+            )
+        col.db.execute(
+            """insert into cards (id, nid, did, odid, ord, mod, usn, type, queue,
+                    due, ivl, factor, reps, lapses, left, odue, flags, data)
+               values (?, ?, ?, ?, 0, 0, 0, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?)""",
+            card_id,
+            card_id - 1_000,
+            did,
+            odid,
+            card_type,
+            card_type,
+            json.dumps(data),
+        )
+
+    rows = []
+    for i in range(160):
+        review_id = start + (i + 1) * day // 5 + rng.randrange(60_000)
+        cid = rng.choice(card_ids)
+        kind = rng.choice((0, 0, 1, 1, 1, 2, 3, 4, 5))
+        ease = rng.randint(1, 4)
+        factor = rng.choice((0, 2_500)) if kind == 3 else 2_500
+        interval = rng.choice((-600, -60, 1, 5, 30))
+        if i % 17 == 0:
+            kind, ease, factor, interval = 4, 0, 0, 0  # Forget
+        rows.append(
+            (review_id, cid, ease, interval, factor, rng.randrange(60_000), kind)
+        )
+    col.db.executemany(
+        """insert into revlog (id, cid, usn, ease, ivl, lastIvl, factor, time, type)
+           values (?, ?, 0, ?, ?, 0, ?, ?, ?)""",
+        rows,
+    )
+    return home, {row[0] for row in rng.sample(rows, 16)}
+
+
+@pytest.mark.parametrize("seed", [7, 42, 71, 103])
+def test_mixed_history_replays_identically_from_rust_sql_and_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
+    with closing(Collection(str(tmp_path / "collection.anki2"))) as col:
+        deck_id, ignored = _mixed_history(col, seed)
+        reviewer = SimpleNamespace(mw=SimpleNamespace(col=col))
+        history = scheduler._historical_rwkv_review_inputs
+        native = history(
+            reviewer,
+            ignored_review_ids=ignored,
+            prepare_recovery_checkpoint=True,
+            native_replay=True,
+        )
+        # A silent fallback would compare the Python builder with itself.
+        assert isinstance(native.reviews, NativeReviewInputs)
+        assert native.ignored_review_ids
+        assert ignored.isdisjoint(native.review_ids)
+        native = replace(native, reviews=list(native.reviews))
+        (prefix,) = native.prepared_checkpoint_histories.values()
+        assert 1 < prefix.review_count < native.review_count
+        fingerprint = scheduler._rwkv_historical_review_fingerprint(
+            reviewer,
+            ignored_review_ids=prefix.ignored_review_ids,
+            expected_identity=scheduler._RwkvHistoryPrefixIdentity(
+                prefix.last_review_id, prefix.review_count, prefix.history_hash
+            ),
+        )
+        assert fingerprint is not None and fingerprint.history_prefix_is_valid
+        assert fingerprint.identity.history_hash == native.history_hash
+
+        def resume() -> scheduler.RwkvHistoricalReviewInputs:
+            return history(
+                reviewer,
+                after_review_id=prefix.last_review_id,
+                previous_review_id_by_card=prefix.previous_review_id_by_card,
+                previous_interval_days_by_card=prefix.previous_interval_days_by_card,
+                review_count_by_card=prefix.review_count_by_card,
+                previous_history_hash=prefix.history_hash,
+                previous_replay_key=prefix.replay_key,
+                ignored_review_ids=frozenset(prefix.ignored_review_ids),
+            )
+
+        suffix = resume()
+        scoped = history(reviewer, deck_id=deck_id, ignored_review_ids=ignored)
+        # Both home and child cards are in scope, including filtered cards.
+        assert scoped.reviews == [
+            review for review in native.reviews if review.identity.deck_id != 1
+        ]
+        assert suffix == replace(
+            native,
+            reviews=native.reviews[prefix.review_count :],
+            review_ids=native.review_ids[prefix.review_count :],
+        )
+        with monkeypatch.context() as legacy:
+            legacy.setattr(col._backend, "rwkv_historical_review_inputs", None)
+            legacy.setattr(col._backend, "rwkv_historical_review_rows", None)
+            fallback = history(
+                reviewer, ignored_review_ids=ignored, prepare_recovery_checkpoint=True
+            )
+            assert fallback == native
+            assert (
+                fallback.prepared_checkpoint_histories
+                == native.prepared_checkpoint_histories
+            )
+            assert resume() == suffix
+            assert (
+                history(reviewer, deck_id=deck_id, ignored_review_ids=ignored) == scoped
+            )
 
 
 def test_native_full_history_handles_empty_collection(tmp_path: Path) -> None:

@@ -23,37 +23,29 @@ from aqt.rwkv.contracts import (
     _RwkvStatsMemoEntry,
     _RwkvWorkloadForecastJob,
 )
+from aqt.rwkv.lifecycle import ResidentStateLifecycle
 from aqt.rwkv_forecast import _RwkvForecastReplayPredictions
-from aqt.rwkv_types import RwkvResidentStateIdentity, RwkvReviewerBackend
+from aqt.rwkv_types import RwkvReviewerBackend
 
-_reviewer_backend_state_lock = threading.RLock()
-_reviewer_backend_execution_lock = threading.RLock()
+lifecycle = ResidentStateLifecycle()
+_reviewer_backend_state_lock = lifecycle.lock
+_reviewer_backend_execution_lock = lifecycle.execution_lock
 _reviewer_backend_prediction_local = threading.local()
 
 _reviewer_backend: RwkvReviewerBackend | None = None
 _reviewer_backend_assignment_generation = 0
 
-_reviewer_backend_warmup_states: dict[
-    tuple[int, int],
-    RwkvResidentStateIdentity | None,
-] = {}
-_reviewer_backend_warmup_generations: dict[tuple[int, int], int] = {}
-_reviewer_backend_revalidation_candidates: dict[
-    tuple[int, int], tuple[int, RwkvResidentStateIdentity]
-] = {}
-_reviewer_backend_prepared_learning_restarts: dict[tuple[int, int], dict[int, int]] = {}
-_reviewer_backend_warmup_pending_generations: dict[tuple[int, int], int] = {}
+# Existing scheduler imports refer to these same objects. Implementation
+# modules go through the lifecycle so transitions cannot update only one map.
+_reviewer_backend_warmup_states = lifecycle._states
+_reviewer_backend_warmup_generations = lifecycle._generations
+_reviewer_backend_revalidation_candidates = lifecycle._candidates
+_reviewer_backend_prepared_learning_restarts = lifecycle._restarts
+_reviewer_backend_warmup_pending_generations = lifecycle._pending
+_reviewer_backend_temporary_operation_keys = lifecycle._temporary
+_reviewer_backend_cold_fallback_generations = lifecycle._deferred
+_rwkv_memorised_history_identity_cache = lifecycle._history
 
-# Keys whose resident state a temporary operation (forecast, simulation,
-# calibration) has taken out. Each operation removes its own key when it ends,
-# so runtime resets leave this set alone.
-_reviewer_backend_temporary_operation_keys: set[tuple[int, int]] = set()
-_reviewer_backend_cold_fallback_generations: dict[tuple[int, int], int] = {}
-
-_rwkv_memorised_history_identity_cache: dict[
-    tuple[int, int],
-    tuple[int, RwkvResidentStateIdentity],
-] = {}
 _resolved_preset_id_cache: dict[tuple[int, str | None], dict[int, str]] = {}
 
 _rwkv_review_queue_score_maps: dict[int, dict[int, float]] = {}

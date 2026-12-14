@@ -111,7 +111,7 @@ def _record_reviewer_answer(
             return
 
         lock_wait_start = time.perf_counter()
-        with runtime_state._reviewer_backend_execution_lock:
+        with runtime_state.lifecycle.execution_lock:
             rwkv_trace.annotate(lock_wait_ms=rwkv_trace.ms_since(lock_wait_start))
             if not backend_access._reviewer_backend_mutation_context_is_current(
                 mutation_context,
@@ -338,12 +338,10 @@ def _rwkv_live_answer_canonical_recovery_reason(
             return "review answer history cannot be verified"
         rows = review_history._historical_rwkv_review_rows(reviewer, card_ids=[card_id])
         if len(rows) > 1:
-            key = backend_access._reviewer_backend_warmup_key(reviewer)
-            with runtime_state._reviewer_backend_state_lock:
+            with runtime_state.lifecycle.lock:
+                key = backend_access._reviewer_backend_warmup_key(reviewer)
                 prepared_after = (
-                    runtime_state._reviewer_backend_prepared_learning_restarts.get(
-                        key, {}
-                    ).get(card_id)
+                    runtime_state.lifecycle.prepared_restart(key, card_id)
                     if key is not None
                     else None
                 )

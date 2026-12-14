@@ -693,8 +693,17 @@ def test_profile_unload_cancels_rwkv_background_work_before_closing_collection(
     mw.deckBrowser = SimpleNamespace(
         cancel_rwkv_count_refresh=lambda: calls.append("cancel rwkv counts")
     )
-    mw.unloadCollection = lambda _callback: calls.append(  # type: ignore[method-assign]
-        "unload collection"
+
+    def unload_collection(callback: Callable[[], None]) -> None:
+        calls.append("unload collection")
+        callback()
+
+    mw.unloadCollection = unload_collection  # type: ignore[method-assign]
+    mw._unloadProfile = lambda: calls.append("unload profile")  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        aqt.rwkv_scheduler,
+        "end_rwkv_profile_session",
+        lambda: calls.append("retire rwkv state"),
     )
     monkeypatch.setattr(
         aqt.rwkv_scheduler,
@@ -720,6 +729,9 @@ def test_profile_unload_cancels_rwkv_background_work_before_closing_collection(
         "cancel rwkv workload",
         "profile will close",
         "unload collection",
+        "retire rwkv state",
+        "unload profile",
+        "done",
     ]
 
 

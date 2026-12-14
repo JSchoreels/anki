@@ -52,36 +52,31 @@ def _claim_reviewer_backend_temporary_operation(
         return None
     key = context[1]
 
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         if (
             runtime_state._reviewer_backend is not backend
-            or key in runtime_state._reviewer_backend_warmup_pending_generations
+            or runtime_state.lifecycle.is_pending(key)
         ):
             return None
 
-    runtime_state._reviewer_backend_execution_lock.acquire()
+    runtime_state.lifecycle.execution_lock.acquire()
     claimed = False
     try:
-        with runtime_state._reviewer_backend_state_lock:
+        with runtime_state.lifecycle.lock:
             col = common._collection(reviewer)
             if (
                 runtime_state._reviewer_backend is not backend
                 or col is None
                 or getattr(col, "db", None) is None
                 or key != (id(backend), id(col))
-                or key in runtime_state._reviewer_backend_warmup_pending_generations
+                or runtime_state.lifecycle.is_pending(key)
             ):
                 return None
-            generation = runtime_state._reviewer_backend_warmup_generations.get(key, 0)
-            previous_state_present = (
-                key in runtime_state._reviewer_backend_warmup_states
+            generation = runtime_state.lifecycle.generation(key)
+            previous_state_present, previous_identity = runtime_state.lifecycle.borrow(
+                key
             )
-            previous_identity = runtime_state._reviewer_backend_warmup_states.pop(
-                key, None
-            )
-            runtime_state._rwkv_memorised_history_identity_cache.pop(key, None)
             backend_access._mark_reviewer_backend_warmup_pending(key, generation)
-            runtime_state._reviewer_backend_temporary_operation_keys.add(key)
 
         claimed = True
         return _ReviewerBackendTemporaryOperation(
@@ -94,7 +89,7 @@ def _claim_reviewer_backend_temporary_operation(
         )
     finally:
         if not claimed:
-            runtime_state._reviewer_backend_execution_lock.release()
+            runtime_state.lifecycle.execution_lock.release()
 
 
 def _finish_reviewer_backend_temporary_operation(
@@ -103,42 +98,18 @@ def _finish_reviewer_backend_temporary_operation(
     restored: bool,
 ) -> None:
     discard_queue_scores = False
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         if not restored:
             backend_access._drop_reviewer_backend_revalidation_candidates(
                 operation.backend
             )
-        col = common._collection(operation.reviewer)
-        current = (
-            runtime_state._reviewer_backend is operation.backend
-            and col is not None
-            and getattr(col, "db", None) is not None
-            and operation.key == (id(operation.backend), id(col))
-            and runtime_state._reviewer_backend_warmup_generations.get(operation.key, 0)
-            == operation.generation
-            and runtime_state._reviewer_backend_warmup_pending_generations.get(
-                operation.key
-            )
-            == operation.generation
-        )
+        current = operation.is_current()
         if current and restored and operation.previous_state_present:
-            runtime_state._reviewer_backend_warmup_states[operation.key] = (
-                operation.previous_identity
+            runtime_state.lifecycle.restore_borrowed(
+                operation.key, operation.generation, operation.previous_identity
             )
-            if operation.previous_identity is not None:
-                runtime_state._rwkv_memorised_history_identity_cache[operation.key] = (
-                    operation.generation,
-                    operation.previous_identity,
-                )
-            else:
-                runtime_state._rwkv_memorised_history_identity_cache.pop(
-                    operation.key, None
-                )
         elif current:
-            runtime_state._reviewer_backend_warmup_states.pop(operation.key, None)
-            runtime_state._rwkv_memorised_history_identity_cache.pop(
-                operation.key, None
-            )
+            runtime_state.lifecycle.withdraw(operation.key)
             queue_context._clear_rwkv_review_queue_score_cache()
             discard_queue_scores = True
         backend_access._finish_reviewer_backend_warmup(
@@ -159,8 +130,8 @@ def _end_reviewer_backend_temporary_operation_hold(
     """Release the operation's key; return a recovery deferred meanwhile."""
 
     mw = getattr(operation.reviewer, "mw", None)
-    with runtime_state._reviewer_backend_state_lock:
-        runtime_state._reviewer_backend_temporary_operation_keys.discard(operation.key)
+    with runtime_state.lifecycle.lock:
+        runtime_state.lifecycle.release(operation.key)
         deferred = getattr(mw, constants._RWKV_STATE_CACHE_RECOVERY_DEFERRED_ATTR, None)
         if deferred is None:
             return None
@@ -243,7 +214,7 @@ def _temporary_reviewer_backend_operation(
                     )
                 finally:
                     try:
-                        runtime_state._reviewer_backend_execution_lock.release()
+                        runtime_state.lifecycle.execution_lock.release()
                     finally:
                         if previous_prediction_backend is None:
                             delattr(

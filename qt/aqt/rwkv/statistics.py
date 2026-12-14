@@ -202,13 +202,12 @@ def _stats_status_after_warmup_miss(
 ) -> RwkvStatsPreparationStatus:
     # A prewarm can finish after the initial readiness check. Decide whether
     # to clear and retry under the lock used by warmup completion and publication.
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         if warmup._reviewer_backend_warmup_pending(reviewer):
             status = RwkvStatsPreparationStatus.PENDING
         elif (
-            backend_access._reviewer_backend_warmup_key(reviewer)
-            in runtime_state._reviewer_backend_warmup_states
-        ):
+            key := backend_access._reviewer_backend_warmup_key(reviewer)
+        ) is not None and runtime_state.lifecycle.is_ready(key):
             # Deleting a reviewer card defers cache restore, but the reviewer
             # and Statistics can still use the state already in memory.
             return RwkvStatsPreparationStatus.READY

@@ -34,7 +34,7 @@ from aqt.rwkv_backend import _trace_resident_state_invalidated
 
 
 def _invalidate_rwkv_review_input_caches(mw: object) -> int:
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         runtime_state._dynamic_desired_retention_generation += 1
         generation = runtime_state._dynamic_desired_retention_generation
     queue_context._clear_rwkv_review_queue_score_cache()
@@ -213,7 +213,7 @@ def _prune_removed_cards_from_review_queue_scores(
     )
     removed = set(removed_card_ids)
 
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         fresh_for_backend_state = (
             runtime_state._rwkv_review_queue_score_generations.get(deck_id)
             == backend_access._reviewer_backend_state_generation()
@@ -340,7 +340,7 @@ def study_queues_did_change(
             reason="study queue mutation",
             keep_revalidation_candidate=True,
         )
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         runtime_state._rwkv_study_queue_generation += 1
         generation = runtime_state._rwkv_study_queue_generation
     queue_context._clear_rwkv_review_queue_score_cache()

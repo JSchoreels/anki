@@ -490,15 +490,15 @@ def ensure_rwkv_calibration_data(
     """
 
     reviewer = SimpleNamespace(mw=mw)
-    context = backend_access._reviewer_backend_warmup_context(reviewer)
     history_context = None
-    if context is not None:
-        backend, key = context
-        with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
+        context = backend_access._reviewer_backend_warmup_context(reviewer)
+        if context is not None:
+            backend, key = context
             history_context = (
                 backend,
                 key,
-                runtime_state._reviewer_backend_warmup_generations.get(key, 0),
+                runtime_state.lifecycle.observe_generation(key),
             )
     try:
         history = review_history._historical_rwkv_review_inputs(

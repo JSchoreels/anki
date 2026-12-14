@@ -177,7 +177,7 @@ def rwkv_state_cache_usable(
         return False
 
     if metadata.get("version") == constants._RWKV_STATE_CACHE_VERSION:
-        with runtime_state._reviewer_backend_state_lock:
+        with runtime_state.lifecycle.lock:
             backend = runtime_state._reviewer_backend
         return (
             cache_read._read_rwkv_state_cache_binary(
@@ -209,7 +209,7 @@ def rwkv_profile_models_did_change(
 
     target = models._rwkv_runtime_models_for_profile(mw)
     config_state = settings._rwkv_collection_config_state(SimpleNamespace(mw=mw))
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         backend = runtime_state._reviewer_backend
         if backend is not None and not isinstance(backend, EmbeddedRwkvReviewerBackend):
             return
@@ -792,8 +792,7 @@ def revalidate_rwkv_state_after_legacy_reset(mw: object) -> None:
             or warmup.rwkv_state_cache_loading(mw)
         ):
             return False
-        with runtime_state._reviewer_backend_state_lock:
-            return key in runtime_state._reviewer_backend_revalidation_candidates
+        return runtime_state.lifecycle.candidate(key) is not None
 
     if not can_revalidate() or getattr(
         mw, "_rwkv_legacy_reset_revalidation_scheduled", False

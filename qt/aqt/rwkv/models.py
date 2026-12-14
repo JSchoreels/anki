@@ -23,14 +23,14 @@ from aqt.rwkv_types import RwkvReviewerBackend
 def configure_reviewer_backend_from_environment() -> bool:
     import aqt
 
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         pending = getattr(aqt.mw, "_rwkv_model_change_pending", None) is not None
         if pending or runtime_state._reviewer_backend is not None:
             return not pending and runtime_state._reviewer_backend is not None
         assignment_generation = runtime_state._reviewer_backend_assignment_generation
 
     def install_backend(backend: RwkvReviewerBackend) -> bool:
-        with runtime_state._reviewer_backend_state_lock:
+        with runtime_state.lifecycle.lock:
             if getattr(aqt.mw, "_rwkv_model_change_pending", None) is not None:
                 return False
             if (
@@ -235,7 +235,7 @@ def refresh_rwkv_runtime_models_after_preset_change(mw: object) -> bool:
     """
     from aqt.rwkv_srs_benchmark import EmbeddedRwkvReviewerBackend
 
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         backend = runtime_state._reviewer_backend
     if not isinstance(backend, EmbeddedRwkvReviewerBackend):
         return False
@@ -250,7 +250,7 @@ def refresh_rwkv_runtime_models_after_preset_change(mw: object) -> bool:
         return False
     if _rwkv_runtime_models_for_profile(mw).curve_model is None:
         return False
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         if runtime_state._reviewer_backend is not backend:
             return False
         backend_access.set_reviewer_backend(None)

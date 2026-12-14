@@ -150,7 +150,7 @@ def _prepare_rwkv_queue_order_work_for_deck(
             else None,
             (time.monotonic() - configure_start) * 1000,
         )
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         backend = runtime_state._reviewer_backend
         backend_assignment_generation = (
             runtime_state._reviewer_backend_assignment_generation
@@ -171,7 +171,7 @@ def _prepare_rwkv_queue_order_work_for_deck(
         warmup_start = time.monotonic()
         warmed_up = warmup._prepare_reviewer_backend_for_review(reviewer)
         warmup_elapsed_ms = (time.monotonic() - warmup_start) * 1000
-        with runtime_state._reviewer_backend_state_lock:
+        with runtime_state.lifecycle.lock:
             backend_is_current = (
                 runtime_state._reviewer_backend is backend
                 and runtime_state._reviewer_backend_assignment_generation

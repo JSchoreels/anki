@@ -342,7 +342,7 @@ def _save_reviewer_backend_cache(
         return None
 
     if backend is None:
-        with runtime_state._reviewer_backend_state_lock:
+        with runtime_state.lifecycle.lock:
             backend = runtime_state._reviewer_backend
     cache_snapshot = getattr(backend, "cache_snapshot", None)
     append_snapshot = getattr(backend, "append_cache_snapshot_binary", None)

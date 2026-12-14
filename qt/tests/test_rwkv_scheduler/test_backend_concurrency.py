@@ -203,11 +203,7 @@ def test_cache_publish_and_invalidation_are_atomic(
             super().__setitem__(key, value)
 
     states = BlockingWarmupStates()
-    monkeypatch.setattr(
-        runtime_state,
-        "_reviewer_backend_warmup_states",
-        states,
-    )
+    monkeypatch.setattr(runtime_state.lifecycle, "_states", states)
     publish_result: Future[bool] = Future()
     invalidation_result: Future[None] = Future()
 

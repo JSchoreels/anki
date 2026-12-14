@@ -80,11 +80,8 @@ def _record_collection_undo_or_redo_with_backend(
         rwkv_trace.event("rewind_fallback", counter=None, reason="no undo counter")
         return []
 
-    with runtime_state._reviewer_backend_state_lock:
-        pending = any(
-            key[0] == id(backend)
-            for key in runtime_state._reviewer_backend_warmup_pending_generations
-        )
+    with runtime_state.lifecycle.lock:
+        pending = runtime_state.lifecycle.backend_busy(backend)
         backend_changed = runtime_state._reviewer_backend is not backend
     if pending or backend_changed:
         warmup._invalidate_reviewer_backend_states(
@@ -106,12 +103,9 @@ def _record_collection_undo_or_redo_with_backend(
         return []
 
     next_counter = _undo_result_next_counter(changes)
-    with runtime_state._reviewer_backend_execution_lock:
-        with runtime_state._reviewer_backend_state_lock:
-            pending = any(
-                key[0] == id(backend)
-                for key in runtime_state._reviewer_backend_warmup_pending_generations
-            )
+    with runtime_state.lifecycle.execution_lock:
+        with runtime_state.lifecycle.lock:
+            pending = runtime_state.lifecycle.backend_busy(backend)
             backend_changed = runtime_state._reviewer_backend is not backend
         if pending or backend_changed:
             warmup._invalidate_reviewer_backend_states(

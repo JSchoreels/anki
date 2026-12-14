@@ -1090,16 +1090,13 @@ def test_forecast_calibration_replay_cache_follows_resident_state_epoch(
         ),
     )
     key = (id(backend), id(col))
-    generations = dict(rwkv_scheduler._reviewer_backend_warmup_generations)
-    monkeypatch.setattr(
-        runtime_state, "_reviewer_backend_warmup_generations", generations
-    )
+    monkeypatch.setitem(runtime_state._reviewer_backend_warmup_generations, key, 0)
     _calibrate(_replay_history(monkeypatch, rows, col=col), backend)
     assert backend.calls == 1
 
     # The state changed after the history was read: neither read nor stored.
     stale = _replay_history(monkeypatch, rows, col=col)
-    generations[key] = 1
+    runtime_state.lifecycle.invalidate(key)
     _calibrate(stale, backend)
     assert backend.calls == 2
     assert len(rwkv_scheduler._rwkv_forecast_replay_cache) == 1
@@ -1114,6 +1111,23 @@ def test_forecast_calibration_replay_cache_follows_resident_state_epoch(
     rwkv_scheduler._invalidate_reviewer_backend_state(
         SimpleNamespace(mw=SimpleNamespace(col=col)), reason="test"
     )
+    assert not rwkv_scheduler._rwkv_forecast_replay_cache
+
+
+def test_profile_close_during_cold_forecast_retires_cache_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = _ReplayBackend()
+    monkeypatch.setattr(runtime_state, "_reviewer_backend", backend)
+    history = _replay_history(monkeypatch, _replay_rows())
+
+    def close_during_replay(_current: int, _total: int) -> None:
+        if backend.calls:
+            rwkv_scheduler.end_rwkv_profile_session()
+
+    rwkv_scheduler._rwkv_forecast_calibration(backend, history, close_during_replay, 3)
+
+    assert backend.calls == 1
     assert not rwkv_scheduler._rwkv_forecast_replay_cache
 
 

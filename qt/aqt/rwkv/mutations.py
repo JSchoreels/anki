@@ -61,7 +61,7 @@ def _mark_collection_change_reconciled(
         card_ids=card_ids,
         removed_card_ids=removed_card_ids,
     )
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         pending = getattr(
             owner, constants._RWKV_RECONCILED_COLLECTION_CHANGE_PENDING_ATTR, ()
         )
@@ -85,7 +85,7 @@ def _take_reconciled_collection_change(
         return None
     # Read the collection outside the lock shared with prediction access.
     current_mod = cache_metadata._rwkv_collection_modified(reviewer)
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         pending = getattr(
             owner, constants._RWKV_RECONCILED_COLLECTION_CHANGE_PENDING_ATTR, ()
         )
@@ -196,19 +196,13 @@ def prepare_collection_mutation_reconciliation(
     warmup_key = backend_access._reviewer_backend_warmup_key(reviewer)
     if warmup_key is None:
         return None
-    with runtime_state._reviewer_backend_state_lock:
-        if (
-            not backend_access._reviewer_backend_mutation_context_is_current(
-                mutation_context,
-                reviewer,
-            )
-            or warmup_key in runtime_state._reviewer_backend_warmup_pending_generations
-            or warmup_key not in runtime_state._reviewer_backend_warmup_states
-        ):
+    with runtime_state.lifecycle.lock:
+        if not backend_access._reviewer_backend_mutation_context_is_current(
+            mutation_context,
+            reviewer,
+        ) or not runtime_state.lifecycle.is_ready(warmup_key):
             return None
-        warmup_generation = runtime_state._reviewer_backend_warmup_generations.get(
-            warmup_key, 0
-        )
+        warmup_generation = runtime_state.lifecycle.generation(warmup_key)
 
     historical_card_ids = review_history._historical_rwkv_card_ids(
         reviewer, valid_card_ids
@@ -372,7 +366,7 @@ def _require_collection_mutation_reconciliation_current(
             )
         return removed_historical_card_ids
 
-    with runtime_state._reviewer_backend_execution_lock:
+    with runtime_state.lifecycle.execution_lock:
         if not _rwkv_collection_mutation_reconciliation_is_current(reconciliation):
             raise _RwkvGradeNowReconciliationUnavailable(
                 "resident state changed during collection mutation"
@@ -399,11 +393,7 @@ def _retain_resident_state_after_historical_removal(
         reason="historical cards removed",
         expected_mutation_context=reconciliation.mutation_context,
     )
-    with runtime_state._reviewer_backend_state_lock:
-        warmup_generation = runtime_state._reviewer_backend_warmup_generations.get(
-            reconciliation.warmup_key,
-            0,
-        )
+    warmup_generation = runtime_state.lifecycle.generation(reconciliation.warmup_key)
     logger.info(
         "RWKV resident state kept after removing cards with review history: "
         "cards=%s generation=%s",
@@ -445,7 +435,7 @@ def _rwkv_collection_mutation_reconciliation_is_current(
     reconciliation: RwkvCollectionMutationReconciliation,
 ) -> bool:
     reviewer = reconciliation.reviewer
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         return (
             backend_access._reviewer_backend_mutation_context_is_current(
                 reconciliation.mutation_context,
@@ -453,15 +443,9 @@ def _rwkv_collection_mutation_reconciliation_is_current(
             )
             and backend_access._reviewer_backend_warmup_key(reviewer)
             == reconciliation.warmup_key
-            and runtime_state._reviewer_backend_warmup_generations.get(
-                reconciliation.warmup_key,
-                0,
-            )
+            and runtime_state.lifecycle.generation(reconciliation.warmup_key)
             == reconciliation.warmup_generation
-            and reconciliation.warmup_key
-            not in runtime_state._reviewer_backend_warmup_pending_generations
-            and reconciliation.warmup_key
-            in runtime_state._reviewer_backend_warmup_states
+            and runtime_state.lifecycle.is_ready(reconciliation.warmup_key)
         )
 
 
@@ -591,19 +575,13 @@ def prepare_grade_now_reconciliation(
     warmup_key = backend_access._reviewer_backend_warmup_key(reviewer)
     if warmup_key is None:
         return None
-    with runtime_state._reviewer_backend_state_lock:
-        if (
-            not backend_access._reviewer_backend_mutation_context_is_current(
-                mutation_context,
-                reviewer,
-            )
-            or warmup_key in runtime_state._reviewer_backend_warmup_pending_generations
-            or warmup_key not in runtime_state._reviewer_backend_warmup_states
-        ):
+    with runtime_state.lifecycle.lock:
+        if not backend_access._reviewer_backend_mutation_context_is_current(
+            mutation_context,
+            reviewer,
+        ) or not runtime_state.lifecycle.is_ready(warmup_key):
             return None
-        warmup_generation = runtime_state._reviewer_backend_warmup_generations.get(
-            warmup_key, 0
-        )
+        warmup_generation = runtime_state.lifecycle.generation(warmup_key)
 
     col = common._collection(reviewer)
     db = getattr(col, "db", None)
@@ -671,7 +649,7 @@ def record_grade_now_answers(
     collection_backend = mutation_context.collection_backend
     try:
         review_inputs = _rwkv_grade_now_review_inputs(reconciliation)
-        with runtime_state._reviewer_backend_execution_lock:
+        with runtime_state.lifecycle.execution_lock:
             if not _rwkv_grade_now_reconciliation_is_current(reconciliation):
                 raise _RwkvGradeNowReconciliationUnavailable(
                     "resident state changed while grading"
@@ -774,7 +752,7 @@ def _rwkv_grade_now_reconciliation_is_current(
     reconciliation: RwkvGradeNowReconciliation,
 ) -> bool:
     reviewer = reconciliation.reviewer
-    with runtime_state._reviewer_backend_state_lock:
+    with runtime_state.lifecycle.lock:
         return (
             backend_access._reviewer_backend_mutation_context_is_current(
                 reconciliation.mutation_context,
@@ -782,15 +760,9 @@ def _rwkv_grade_now_reconciliation_is_current(
             )
             and backend_access._reviewer_backend_warmup_key(reviewer)
             == reconciliation.warmup_key
-            and runtime_state._reviewer_backend_warmup_generations.get(
-                reconciliation.warmup_key,
-                0,
-            )
+            and runtime_state.lifecycle.generation(reconciliation.warmup_key)
             == reconciliation.warmup_generation
-            and reconciliation.warmup_key
-            not in runtime_state._reviewer_backend_warmup_pending_generations
-            and reconciliation.warmup_key
-            in runtime_state._reviewer_backend_warmup_states
+            and runtime_state.lifecycle.is_ready(reconciliation.warmup_key)
         )
 
 

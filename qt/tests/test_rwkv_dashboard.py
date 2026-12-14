@@ -144,7 +144,7 @@ def test_resident_state_and_file_changes_share_one_status_hook(
     backend = Mock()
     key = (id(backend), id(mw.col))
     monkeypatch.setattr(runtime_state, "_reviewer_backend", backend)
-    monkeypatch.setattr(runtime_state, "_reviewer_backend_warmup_states", {key: None})
+    monkeypatch.setitem(runtime_state._reviewer_backend_warmup_states, key, None)
     changes = []
     gui_hooks.rwkv_state_did_change.append(
         lambda window, state, message: changes.append(state)

@@ -809,7 +809,7 @@ def _queried_card_info_diagnostics(
                 button_probabilities=reviewer_prediction.button_probabilities,
                 s90_overrides=reviewer_prediction.s90_overrides,
             )
-            with runtime_state._reviewer_backend_state_lock:
+            with runtime_state.lifecycle.lock:
                 if not backend_access._reviewer_backend_prediction_access_is_current(
                     current_backend,
                     expected_state_token=state_token,

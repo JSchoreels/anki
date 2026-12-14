@@ -1,8 +1,15 @@
-default_install_hook_types: [pre-push]
+default_install_hook_types: [pre-commit, pre-push]
 
 repos:
     - repo: local
       hooks:
+          - id: scheduler-architecture
+            name: Check scheduler module sizes and imports
+            entry: just lint-scheduler --staged
+            language: system
+            pass_filenames: false
+            always_run: true
+            stages: [pre-commit]
           - id: ninja-check
             name: ninja check
             entry: bash -c 'if [ "$OS" = "Windows_NT" ]; then ./tools/ninja.bat check; else ./ninja check; fi'

@@ -104,41 +104,19 @@ def rwkv_memorised_history_identity(mw: object) -> str:
     if ready_identity is None:
         warmup_key = backend_access._reviewer_backend_warmup_key(reviewer)
         if warmup_key is not None:
-            with runtime_state._reviewer_backend_state_lock:
+            with runtime_state.lifecycle.lock:
                 if backend_access._reviewer_backend_warmup_key(reviewer) == warmup_key:
-                    observed_generation = (
-                        runtime_state._reviewer_backend_warmup_generations.setdefault(
-                            warmup_key,
-                            0,
-                        )
+                    observed_generation, ready_identity = (
+                        runtime_state.lifecycle.history_snapshot(warmup_key)
                     )
-                    cached = runtime_state._rwkv_memorised_history_identity_cache.get(
-                        warmup_key
-                    )
-                    if cached is not None:
-                        cached_generation, cached_identity = cached
-                        if cached_generation == observed_generation:
-                            ready_identity = cached_identity
-                        else:
-                            runtime_state._rwkv_memorised_history_identity_cache.pop(
-                                warmup_key,
-                                None,
-                            )
     if ready_identity is None:
         history = review_history._historical_rwkv_review_inputs(reviewer)
         ready_identity = replay._resident_state_identity(history)
         if warmup_key is not None and observed_generation is not None:
-            with runtime_state._reviewer_backend_state_lock:
-                if (
-                    backend_access._reviewer_backend_warmup_key(reviewer) == warmup_key
-                    and runtime_state._reviewer_backend_warmup_generations.get(
-                        warmup_key, 0
-                    )
-                    == observed_generation
-                ):
-                    runtime_state._rwkv_memorised_history_identity_cache[warmup_key] = (
-                        observed_generation,
-                        ready_identity,
+            with runtime_state.lifecycle.lock:
+                if backend_access._reviewer_backend_warmup_key(reviewer) == warmup_key:
+                    runtime_state.lifecycle.remember_history(
+                        warmup_key, observed_generation, ready_identity
                     )
     return _rwkv_memorised_history_identity(
         reviewer,

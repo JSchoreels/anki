@@ -136,29 +136,40 @@ For information on translating the documentation, please see
 
 ## Tests Must Pass
 
-Please make sure 'ninja check' completes successfully before submitting code.
+Run `just check-local` before committing and `just check` before submitting code.
+The full check includes the installer tests.
 
-[pre-commit](https://pre-commit.com/) is used to run that check from a Git hook.
-It is configured in `.pre-commit-config.yaml` at the repository root. After
-installing the dev dependencies (for example `uv sync --group dev`), run one of:
-
-```
-uv run pre-commit install --hook-type pre-push
-```
+[pre-commit](https://pre-commit.com/) manages the two Git hooks in
+`.pre-commit-config.yaml`. After installing the dev dependencies (for example
+`uv sync --group dev`), install both hooks with either command below.
 
 ```
-python3 -m pre_commit install --hook-type pre-push
+uv run pre-commit install
+```
+
+```
+python3 -m pre_commit install
 ```
 
 (`pre-commit` alone only works if that executable is on your `PATH`, for example
 after `pip install --user pre-commit` or with your virtual environment activated.)
 
-The bundled hook runs `./ninja check` on **pre-push** (not on every commit),
-because the full check suite can take a long time. You can still run
-`./ninja check` manually at any time.
+The **pre-commit** hook runs `just lint-scheduler --staged`. It reads the
+complete scheduler snapshot from Git's index, including unchanged modules.
+Partially staged files are checked as they will be committed. To install only
+this hook, use `uv run pre-commit install --hook-type pre-commit`. The
+**pre-push** hook runs the longer Ninja check suite.
+
+Run `just lint-scheduler` to check the working tree without building Anki.
+It limits Rust and Python scheduler files, desktop RWKV modules and their
+Python tests to 2,000 lines each. It checks Python production code for
+import-time cycles, dependencies from the library into Qt, and imports
+that bypass the scheduler modules or their resident state lifecycle.
+`just lint` runs the same check in CI. Use `just test-scheduler-lint` to
+run the checker's own tests.
 
 You may need to ensure your usual shell `PATH` is visible to the hook (for
-example if tools such as `ninja` are installed outside standard locations),
+example if tools such as `just` are installed outside standard locations),
 because pre-commit does not use a login shell and a different path can cause
 extra rebuilds.
 

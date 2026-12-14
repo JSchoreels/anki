@@ -934,8 +934,8 @@ def test_stats_only_charges_lock_waits_to_shared_budget(
     monkeypatch.setattr(rwkv_scheduler.time, "monotonic", lambda: now)
     monkeypatch.setattr(constants, "_RWKV_STATS_BACKEND_WAIT_SECS", 0.5)
     monkeypatch.setattr(
-        runtime_state,
-        "_reviewer_backend_execution_lock",
+        runtime_state.lifecycle,
+        "execution_lock",
         SimpleNamespace(acquire=acquire, release=lambda: None),
     )
     with harness.active():

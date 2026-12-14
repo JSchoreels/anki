@@ -680,13 +680,14 @@ class AnkiQt(QMainWindow):
         )
 
     def unloadProfile(self, onsuccess: Callable) -> None:
+        from aqt import rwkv_scheduler
+
         def callback() -> None:
+            rwkv_scheduler.end_rwkv_profile_session()
             self._unloadProfile()
             onsuccess()
 
         self.deckBrowser.cancel_rwkv_count_refresh()
-        from aqt import rwkv_scheduler
-
         rwkv_scheduler.cancel_rwkv_memorised_history()
         rwkv_scheduler.cancel_rwkv_workload()
         gui_hooks.profile_will_close()

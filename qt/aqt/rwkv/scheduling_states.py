@@ -147,7 +147,7 @@ def _update_reviewer_scheduling_states(
             if prediction is None:
                 return states
 
-            with runtime_state._reviewer_backend_state_lock:
+            with runtime_state.lifecycle.lock:
                 if (
                     runtime_state._reviewer_backend is not current_backend
                     or backend_access._reviewer_backend_state_generation(
