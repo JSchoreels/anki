@@ -42,6 +42,12 @@ Python can invoke the `NewDeck` method with [`col._backend.new_deck()`](https://
 
 However, most Python code should not call this method directly. Instead it should call [`col.decks.new_deck()`](https://github.com/ankitects/anki/blob/acaeee91fa853e4a7a78dcddbb832d009ec3529a/pylib/anki/decks.py#L166). Generally speaking, all back-end functions called from Python should be called through a helper method defined in `pylib/anki/`. The `_backend` part is an implementation detail that most callers should ignore. This is especially important because add-ons should expect a relatively stable API independent of the implementation details of the RPC.
 
+### Collection lifetime and transactions
+
+A Python `Collection` gets a new backend handle on each open. Rust checks the handle while holding the collection lock. Global services such as translation can continue across profile switches. Submit collection work through `CollectionOp` or `QueryOp` and use the collection passed to the callback. A stale operation and its UI callbacks are discarded.
+
+Prefer a single Rust operation for a mutation. When an add-on needs `col.db.transact(callback)`, run all collection work synchronously on the calling thread. Nested calls to `transact()` and collection calls from another thread raise `DBError`. The caller can retry after the outer transaction ends. A rollback restores the prior Undo and Redo history and invalidates derived caches. Raw SQL writes still invalidate Undo, while read-only queries preserve it.
+
 ### Invoking method from TypeScript
 
 Let's consider the method [`rpc GetCsvMetadata(CsvMetadataRequest) returns (CsvMetadata);`](https://github.com/ankitects/anki/blob/acaeee91fa853e4a7a78dcddbb832d009ec3529a/proto/anki/import_export.proto#L20) from `ImportExportService`..
