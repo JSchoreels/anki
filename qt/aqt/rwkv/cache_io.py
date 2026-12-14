@@ -10,7 +10,6 @@ import os
 import sqlite3
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -20,108 +19,19 @@ from aqt.rwkv.contracts import (
     _RwkvStateCacheCheckpointEntry,
     _RwkvStateCacheWriteContext,
 )
+from aqt.rwkv.replay import _RwkvCheckpointHistoryCursor
 from aqt.rwkv_cache_codec import (
     _encode_rwkv_state_cache_history_maps,
     _int_value,
     _rwkv_empty_deltas_log,
-    _rwkv_history_hash_after_review,
     _rwkv_history_hash_is_valid,
 )
 from aqt.rwkv_types import (
-    _RWKV_STATE_CACHE_EMPTY_HISTORY_HASH,
     RwkvBackendCacheSnapshot,
     RwkvHistoricalReviewInputs,
     RwkvReviewerBackend,
     RwkvStateCacheProgressCallback,
 )
-
-
-class _RwkvCheckpointHistoryCursor:
-    def __init__(
-        self,
-        history: RwkvHistoricalReviewInputs,
-        *,
-        base_history: RwkvHistoricalReviewInputs | None = None,
-    ) -> None:
-        if base_history is not None and base_history.replay_key != history.replay_key:
-            raise ValueError("RWKV checkpoint histories use different replay semantics")
-        if (
-            base_history is not None
-            and base_history.ignored_review_ids != history.ignored_review_ids
-        ):
-            raise ValueError("RWKV checkpoint histories ignore different reviews")
-        self._history = history
-        self._processed_reviews = 0
-        self._has_base_history = base_history is not None
-        self._base_review_count = base_history.review_count if base_history else 0
-        self._previous_ids = (
-            dict(base_history.previous_review_id_by_card) if base_history else {}
-        )
-        self._previous_intervals = (
-            dict(base_history.previous_interval_days_by_card) if base_history else {}
-        )
-        self._review_counts = (
-            dict(base_history.review_count_by_card) if base_history else {}
-        )
-        self._history_hash = (
-            base_history.history_hash
-            if base_history
-            else _RWKV_STATE_CACHE_EMPTY_HISTORY_HASH
-        )
-
-    def advance(self, review_count: int) -> RwkvHistoricalReviewInputs:
-        if not self._processed_reviews < review_count <= len(self._history.reviews):
-            raise ValueError("invalid RWKV history checkpoint review count")
-
-        if not self._has_base_history:
-            if prepared := self._history.prepared_checkpoint_histories.get(
-                review_count
-            ):
-                self._processed_reviews = review_count
-                self._previous_ids = dict(prepared.previous_review_id_by_card)
-                self._previous_intervals = dict(prepared.previous_interval_days_by_card)
-                self._review_counts = dict(prepared.review_count_by_card)
-                self._history_hash = prepared.history_hash
-                return prepared
-            if review_count == len(self._history.reviews):
-                self._processed_reviews = review_count
-                return replace(
-                    self._history,
-                    reviews=[],
-                    review_ids=[],
-                    prepared_checkpoint_histories={},
-                )
-
-        for index in range(self._processed_reviews, review_count):
-            review_id = self._history.review_ids[index]
-            review = self._history.reviews[index]
-            card_id = review.identity.card_id
-            self._previous_ids[card_id] = review_id
-            if review.interval_days is not None:
-                self._previous_intervals[card_id] = review.interval_days
-            self._review_counts[card_id] = self._review_counts.get(card_id, 0) + 1
-            self._history_hash = _rwkv_history_hash_after_review(
-                self._history_hash,
-                review_id,
-                review,
-            )
-
-        self._processed_reviews = review_count
-        return RwkvHistoricalReviewInputs(
-            reviews=[],
-            review_ids=[],
-            # The checkpoint writer consumes these mappings synchronously before
-            # the cursor advances again, so retaining copies is unnecessary.
-            previous_review_id_by_card=self._previous_ids,
-            previous_interval_days_by_card=self._previous_intervals,
-            review_count_by_card=self._review_counts,
-            last_review_id=self._history.review_ids[review_count - 1],
-            review_count=self._base_review_count + review_count,
-            deck_id=self._history.deck_id,
-            history_hash=self._history_hash,
-            replay_key=self._history.replay_key,
-            ignored_review_ids=self._history.ignored_review_ids,
-        )
 
 
 class _RwkvStateCacheCheckpointWriter:

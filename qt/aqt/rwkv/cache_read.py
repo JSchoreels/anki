@@ -464,8 +464,9 @@ def _read_rwkv_state_cache_binary(  # noqa: PLR0911
         dynamic_preset_replay_enabled=dynamic_preset_replay_enabled,
     ):
         return None
-    # A sync can change history even when the collection modification marker
-    # is unchanged. Validate its actual fingerprint before restoring state.
+    # Only a cold start may trust the marker. After invalidation (including
+    # undo or sync), a failed resident check must not fall through to a
+    # timestamp shortcut that can restore the same rejected history.
     if (
         not force_history_validation
         and cache_metadata._rwkv_state_cache_collection_unchanged(

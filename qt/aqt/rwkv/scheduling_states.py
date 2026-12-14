@@ -413,7 +413,7 @@ select id, ease, type
 from revlog
 where cid = ?1
   and {review_history._rwkv_historical_answer_sql_condition()}
-  and id > coalesce((select max(id) from revlog where cid = ?2 and type = 4 and ease = 0 and factor = 0), 0)
+  and id > {review_history._last_forget_sql("?2")}
   and id > coalesce((select {review_history._rwkv_history_reset_after_sql()} from cards c where c.id = ?1), 0)
 order by id desc
 limit 1
@@ -485,6 +485,16 @@ def _rwkv_answer_input(
     card: object,
     ease: int,
 ) -> RwkvReviewInput | None:
+    return _review_input_for_card(reviewer, card, ease=ease)
+
+
+def _review_input_for_card(
+    reviewer: object,
+    card: object,
+    *,
+    ease: int | None = None,
+) -> RwkvReviewInput | None:
+    """Resolve the live card once for a prediction or an answer."""
     identity = rwkv_review_identity(reviewer, card)
     if identity is None:
         return None

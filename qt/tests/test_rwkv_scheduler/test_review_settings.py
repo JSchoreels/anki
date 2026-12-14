@@ -39,6 +39,58 @@ from .reviewers import (
 from .runtimes import _CacheRuntime, _SharedReviewRuntime
 
 
+@pytest.mark.parametrize("other", ["{", "[]", b"null"])
+def test_malformed_legacy_settings_fall_back_to_direct_values(
+    other: str | bytes,
+) -> None:
+    config = {"other": other, "rwkvReviewEnabled": True, "rwkvReviewBatchSize": 128}
+    assert rwkv_scheduler._rwkv_review_config_enabled(config)
+    assert rwkv_scheduler._rwkv_review_batch_size(config) == 128
+
+
+def test_valid_nested_options_win_and_invalid_values_use_direct_settings() -> None:
+    config = {
+        "jschoreels.fsrs": {
+            "rwkv_review_enabled": False,
+            "rwkv_review_batch_size": True,
+            "rwkv_review_refresh_interval": 0,
+            "rwkv_review_min_intervening_reviews": 0,
+        },
+        "rwkvReviewEnabled": True,
+        "rwkvReviewBatchSize": 128,
+        "rwkv_review_refresh_interval": 9,
+        "rwkvReviewMinInterveningReviews": 5,
+    }
+    assert not rwkv_scheduler._rwkv_review_config_enabled(config)
+    assert rwkv_scheduler._rwkv_review_batch_size(config) == 128
+    assert rwkv_scheduler._rwkv_review_refresh_interval(config) == 9
+    assert rwkv_scheduler._rwkv_review_min_intervening_reviews(config) == 0
+
+
+def test_invalid_rwkv_entry_still_shadows_superseded_fsrs_settings() -> None:
+    options = {
+        "jschoreels.rwkv": None,
+        "jschoreels.fsrs": {"rwkv_review_enabled": True},
+    }
+    assert not rwkv_scheduler._rwkv_review_config_enabled(options)
+    assert not rwkv_scheduler._rwkv_review_config_enabled({"other": options})
+    assert rwkv_scheduler._rwkv_existing_other_config_key(options) == "jschoreels.fsrs"
+
+
+def test_elapsed_settings_keep_legacy_keys_out_of_native_preset_map() -> None:
+    decks = SimpleNamespace(all_config=lambda: [{"id": 9}, {}, {"id": 5}])
+    reviewer = SimpleNamespace(mw=SimpleNamespace(col=SimpleNamespace(decks=decks)))
+    assert rwkv_scheduler._rwkv_first_review_elapsed_config_key(reviewer) == [
+        [5, True],
+        [9, True],
+        ["index:1", True],
+    ]
+    assert rwkv_scheduler._rwkv_first_review_uses_creation_by_config_id(reviewer) == {
+        5: True,
+        9: True,
+    }
+
+
 def test_rwkv_queue_refresh_due_uses_nested_refresh_interval() -> None:
     class Decks:
         def config_dict_for_deck_id(self, deck_id: int) -> dict[str, object]:

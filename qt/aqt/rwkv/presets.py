@@ -246,10 +246,10 @@ def _rwkv_first_review_uses_creation_by_config_id(reviewer: object) -> dict[int,
     # including legacy settings absent from Rust's structured deck config.
     return {
         config_id: uses_creation
-        for config_id, uses_creation in settings._rwkv_first_review_elapsed_config_key(
+        for config_id, uses_creation in settings._rwkv_first_review_elapsed_state_cache_key(
             reviewer
         )
-        if isinstance(config_id, int) and isinstance(uses_creation, bool)
+        if isinstance(config_id, int)
     }
 
 

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from anki.consts import CARD_TYPE_LRN, CARD_TYPE_RELEARNING, QUEUE_TYPE_LRN
 from aqt import rwkv_scheduler
 from aqt.rwkv import graph_inputs, statistics, warmup
 from aqt.rwkv_scheduler import (
@@ -20,6 +21,50 @@ from aqt.rwkv_scheduler import (
 
 from .reviewers import _RwkvQueueScoreRpc
 from .runtimes import _SharedReviewRuntime
+
+
+def test_learning_state_only_needs_seconds_but_relearning_requires_day_boundary(
+    monkeypatch,
+):
+    monkeypatch.setattr(rwkv_scheduler.time, "time", lambda: 10_000.0)
+    row = (
+        1,
+        10,
+        100,
+        0,
+        CARD_TYPE_LRN,
+        QUEUE_TYPE_LRN,
+        7,
+        0,
+        9,
+        2500,
+        3,
+        1,
+        '{"lrt": 9970}',
+    )
+    card = graph_inputs._stats_graph_card_from_row(row)
+    without_day_boundary = SimpleNamespace(days_elapsed=42)
+    states = graph_inputs._stats_graph_scheduling_states(card, without_day_boundary)
+    assert states.current.normal.learning.elapsed_secs == 30
+
+    relearning = graph_inputs._stats_graph_card_from_row(
+        (*row[:4], CARD_TYPE_RELEARNING, *row[5:])
+    )
+    states = graph_inputs._stats_graph_scheduling_states(
+        relearning, without_day_boundary
+    )
+    assert states.current.WhichOneof("kind") is None
+    states = graph_inputs._stats_graph_scheduling_states(
+        relearning, SimpleNamespace(next_day_at=9970 + 2 * 86_400)
+    )
+    assert states.current.normal.relearning.learning.elapsed_secs == 30
+    review = states.current.normal.relearning.review
+    assert (
+        review.scheduled_days,
+        review.elapsed_days,
+        review.ease_factor,
+        review.lapses,
+    ) == (9, 2, 2.5, 1)
 
 
 def test_stats_score_transport_includes_due_metadata() -> None:

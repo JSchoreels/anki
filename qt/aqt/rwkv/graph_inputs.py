@@ -27,7 +27,11 @@ from anki.scheduler.v3 import SchedulingStates
 from anki.utils import ids2str
 from aqt.rwkv import common, constants, presets, review_history, settings
 from aqt.rwkv.common import logger
-from aqt.rwkv.contracts import RwkvStatsGraphCard, RwkvStatsGraphCardFields
+from aqt.rwkv.contracts import (
+    RwkvStatsGraphCard,
+    RwkvStatsGraphCardFields,
+    _StatsGraphCard,
+)
 from aqt.rwkv_recall import _valid_probability
 from aqt.rwkv_types import RwkvReviewIdentity, RwkvReviewInput
 
@@ -256,7 +260,7 @@ join cards c on c.id = r.cid
 where r.cid in {ids2str(card_ids)}
   and c.type != 0
   and {review_history._rwkv_historical_answer_sql_condition("r")}
-  and r.id > coalesce((select max(id) from revlog where cid = r.cid and type = 4 and ease = 0 and factor = 0), 0)
+  and r.id > {review_history._last_forget_sql("r.cid")}
   and r.id > ({review_history._rwkv_history_reset_after_sql()})
 group by r.cid
 """
@@ -295,78 +299,24 @@ def _stats_graph_card_fields_from_row(
     if len(row) not in (13, 14, 15):
         return None
 
-    (
-        card_id,
-        note_id,
-        deck_id,
-        original_deck_id,
-        card_type,
-        queue,
-        due,
-        original_due,
-        interval_days,
-        ease_factor,
-        reps,
-        lapses,
-        data,
-    ) = row[:13]
-    reset_after = row[13] if len(row) >= 14 else None
-    int_values = (
-        card_id,
-        note_id,
-        deck_id,
-        original_deck_id,
-        card_type,
-        queue,
-        due,
-        original_due,
-        interval_days,
-        ease_factor,
-        reps,
-        lapses,
-    )
-    if not all(isinstance(value, int) for value in int_values):
+    # The first twelve columns are the integer card fields in contract order.
+    card_values = row[:12]
+    if not all(isinstance(value, int) for value in card_values):
         return None
 
-    return RwkvStatsGraphCardFields(
-        id=cast(int, card_id),
-        nid=cast(int, note_id),
-        did=cast(int, deck_id),
-        odid=cast(int, original_deck_id),
-        type=cast(int, card_type),
-        queue=cast(int, queue),
-        due=cast(int, due),
-        odue=cast(int, original_due),
-        ivl=cast(int, interval_days),
-        factor=cast(int, ease_factor),
-        reps=cast(int, reps),
-        lapses=cast(int, lapses),
-        last_review_time=_stats_graph_last_review_time(data, reset_after),
-        review_queue_step=len(row) == 15 and bool(row[14]),
+    reset_after = row[13] if len(row) >= 14 else None
+    return RwkvStatsGraphCardFields._make(
+        (
+            *card_values,
+            _stats_graph_last_review_time(row[12], reset_after),
+            len(row) == 15 and bool(row[14]),
+        )
     )
 
 
 def _stats_graph_card_from_row(row: Sequence[object]) -> RwkvStatsGraphCard | None:
     fields = _stats_graph_card_fields_from_row(row)
-    if fields is None:
-        return None
-
-    return RwkvStatsGraphCard(
-        id=fields.id,
-        nid=fields.nid,
-        did=fields.did,
-        odid=fields.odid,
-        type=fields.type,
-        queue=fields.queue,
-        due=fields.due,
-        odue=fields.odue,
-        ivl=fields.ivl,
-        factor=fields.factor,
-        reps=fields.reps,
-        lapses=fields.lapses,
-        last_review_time=fields.last_review_time,
-        review_queue_step=fields.review_queue_step,
-    )
+    return RwkvStatsGraphCard(*fields) if fields is not None else None
 
 
 def _stats_graph_last_review_time(
@@ -397,62 +347,65 @@ def _stats_graph_last_review_time(
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _graph_normal_state_kind(
+    card_type: int, queue: int, *, include_suspended_review: bool
+) -> str | None:
+    if card_type == CARD_TYPE_NEW and queue == QUEUE_TYPE_NEW:
+        return "new"
+    if card_type == CARD_TYPE_REV and (
+        queue == QUEUE_TYPE_REV
+        or (include_suspended_review and queue == QUEUE_TYPE_SUSPENDED)
+    ):
+        return "review"
+    if queue in (QUEUE_TYPE_LRN, QUEUE_TYPE_DAY_LEARN_RELEARN):
+        if card_type == CARD_TYPE_LRN:
+            return "learning"
+        if card_type == CARD_TYPE_RELEARNING:
+            return "relearning"
+    return None
+
+
 def _stats_graph_scheduling_states(
     card: RwkvStatsGraphCard,
     timing: object,
     *,
     include_suspended_review: bool = False,
 ) -> SchedulingStates | None:
-    states = SchedulingStates()
+    kind = _graph_normal_state_kind(
+        card.type, card.queue, include_suspended_review=include_suspended_review
+    )
+    if kind is None:
+        return None
 
-    if card.type == int(CARD_TYPE_NEW) and card.queue == int(QUEUE_TYPE_NEW):
+    states = SchedulingStates()
+    if kind == "new":
         states.current.normal.new.SetInParent()
         return states
 
-    if card.type == int(CARD_TYPE_REV) and card.queue in (
-        int(QUEUE_TYPE_REV),
-        int(QUEUE_TYPE_SUSPENDED),
-    ):
-        if card.queue == int(QUEUE_TYPE_SUSPENDED) and not include_suspended_review:
-            return None
-        elapsed_days = _stats_graph_elapsed_days(card, timing)
-        if elapsed_days is None:
-            return states
-        review = states.current.normal.review
-        review.scheduled_days = max(0, card.ivl)
-        review.elapsed_days = elapsed_days
-        review.ease_factor = card.factor / 1000
-        review.lapses = max(0, card.lapses)
+    # Protobuf review states need calendar days, learning states need exact
+    # seconds, and relearning states need both. Leave missing states unset.
+    if kind == "learning":
+        elapsed_seconds = _stats_graph_elapsed_seconds(card, timing)
+        if elapsed_seconds is not None:
+            states.current.normal.learning.elapsed_secs = elapsed_seconds
         return states
 
-    if card.type == int(CARD_TYPE_LRN) and card.queue in (
-        int(QUEUE_TYPE_LRN),
-        int(QUEUE_TYPE_DAY_LEARN_RELEARN),
-    ):
+    elapsed_days = _stats_graph_elapsed_days(card, timing)
+    if elapsed_days is None:
+        return states
+    if kind == "relearning":
         elapsed_seconds = _stats_graph_elapsed_seconds(card, timing)
         if elapsed_seconds is None:
             return states
-        learning = states.current.normal.learning
-        learning.elapsed_secs = elapsed_seconds
-        return states
-
-    if card.type == int(CARD_TYPE_RELEARNING) and card.queue in (
-        int(QUEUE_TYPE_LRN),
-        int(QUEUE_TYPE_DAY_LEARN_RELEARN),
-    ):
-        elapsed_days = _stats_graph_elapsed_days(card, timing)
-        elapsed_seconds = _stats_graph_elapsed_seconds(card, timing)
-        if elapsed_days is None or elapsed_seconds is None:
-            return states
-        relearning = states.current.normal.relearning
-        relearning.review.scheduled_days = max(0, card.ivl)
-        relearning.review.elapsed_days = elapsed_days
-        relearning.review.ease_factor = card.factor / 1000
-        relearning.review.lapses = max(0, card.lapses)
-        relearning.learning.elapsed_secs = elapsed_seconds
-        return states
-
-    return None
+        states.current.normal.relearning.learning.elapsed_secs = elapsed_seconds
+        review = states.current.normal.relearning.review
+    else:
+        review = states.current.normal.review
+    review.scheduled_days = max(0, card.ivl)
+    review.elapsed_days = elapsed_days
+    review.ease_factor = card.factor / 1000
+    review.lapses = max(0, card.lapses)
+    return states
 
 
 def _rwkv_review_input_for_stats_graph_card(
@@ -464,9 +417,46 @@ def _rwkv_review_input_for_stats_graph_card(
     include_suspended_review: bool = False,
     state_fields: tuple[object, str | None, int | None, int | None] | None = None,
 ) -> RwkvReviewInput | None:
+    return _review_input_for_graph_row(
+        card,
+        deck_config=deck_config,
+        timing=timing,
+        resolved_preset_id=resolved_preset_id,
+        include_suspended_review=include_suspended_review,
+        state_fields=state_fields,
+    )
+
+
+def _rwkv_review_input_for_stats_graph_fields(
+    *,
+    fields: RwkvStatsGraphCardFields,
+    deck_config: dict[str, object],
+    timing: object,
+    resolved_preset_id: str | None = None,
+    state_fields: tuple[object, str | None, int | None, int | None] | None = None,
+) -> RwkvReviewInput | None:
+    return _review_input_for_graph_row(
+        fields,
+        deck_config=deck_config,
+        timing=timing,
+        resolved_preset_id=resolved_preset_id,
+        include_suspended_review=True,
+        state_fields=state_fields,
+    )
+
+
+def _review_input_for_graph_row(
+    card: _StatsGraphCard,
+    *,
+    deck_config: dict[str, object],
+    timing: object,
+    resolved_preset_id: str | None,
+    include_suspended_review: bool,
+    state_fields: tuple[object, str | None, int | None, int | None] | None,
+) -> RwkvReviewInput | None:
     state_kind, normal_state_kind, elapsed_days, elapsed_seconds = (
         state_fields
-        or _rwkv_state_fields_for_stats_graph_card(
+        or _state_fields_for_graph_row(
             card,
             timing,
             include_suspended_review=include_suspended_review,
@@ -523,73 +513,6 @@ def _rwkv_review_input_for_stats_graph_card(
     )
 
 
-def _rwkv_review_input_for_stats_graph_fields(
-    *,
-    fields: RwkvStatsGraphCardFields,
-    deck_config: dict[str, object],
-    timing: object,
-    resolved_preset_id: str | None = None,
-    state_fields: tuple[object, str | None, int | None, int | None] | None = None,
-) -> RwkvReviewInput | None:
-    state_kind, normal_state_kind, elapsed_days, elapsed_seconds = (
-        state_fields
-        or _rwkv_state_fields_for_stats_graph_fields(
-            fields,
-            timing,
-            include_suspended_review=True,
-            first_review_elapsed_from_card_creation=(
-                settings._rwkv_review_first_review_elapsed_from_card_creation(
-                    deck_config
-                )
-            ),
-        )
-    )
-    if state_kind is _UNSUPPORTED_RWKV_STATE:
-        return None
-
-    deck_id = fields.current_deck_id()
-    target_retention = _rwkv_target_retention_for_deck_config(deck_config)
-    return RwkvReviewInput(
-        identity=RwkvReviewIdentity(
-            card_id=fields.id,
-            note_id=fields.nid,
-            deck_id=deck_id,
-            preset_id=_rwkv_preset_id_for_stats_graph_card(
-                deck_config,
-                resolved_preset_id,
-            ),
-        ),
-        is_query=True,
-        ease=None,
-        duration_millis=None,
-        card_type=common._rwkv_review_state_for_scheduling_state(
-            state_kind=cast(str | None, state_kind),
-            normal_state_kind=normal_state_kind,
-            card_type=fields.type,
-        ),
-        card_queue=fields.queue,
-        card_due=fields.due,
-        interval_days=fields.ivl,
-        ease_factor=fields.factor,
-        reps=fields.reps,
-        lapses=fields.lapses,
-        day_offset=_day_offset_from_timing(timing),
-        current_state_kind=cast(str | None, state_kind),
-        current_normal_state_kind=normal_state_kind,
-        current_elapsed_days=elapsed_days,
-        current_elapsed_seconds=elapsed_seconds,
-        target_retentions=(
-            target_retention,
-            target_retention,
-            target_retention,
-            target_retention,
-        ),
-        enforce_grade_order=settings._rwkv_review_enforce_grade_order_config(
-            deck_config
-        ),
-    )
-
-
 _UNSUPPORTED_RWKV_STATE = object()
 
 
@@ -600,16 +523,11 @@ def _rwkv_state_fields_for_stats_graph_card(
     include_suspended_review: bool,
     first_review_elapsed_from_card_creation: bool = False,
 ) -> tuple[object, str | None, int | None, int | None]:
-    return _rwkv_state_fields_for_stats_graph_values(
-        card_id=card.id,
-        card_type=card.type,
-        queue=QUEUE_TYPE_LRN if card.review_queue_step else card.queue,
-        last_review_time=card.last_review_time,
-        timing=timing,
+    return _state_fields_for_graph_row(
+        card,
+        timing,
         include_suspended_review=include_suspended_review,
-        first_review_elapsed_from_card_creation=(
-            first_review_elapsed_from_card_creation
-        ),
+        first_review_elapsed_from_card_creation=first_review_elapsed_from_card_creation,
     )
 
 
@@ -620,11 +538,26 @@ def _rwkv_state_fields_for_stats_graph_fields(
     include_suspended_review: bool,
     first_review_elapsed_from_card_creation: bool = False,
 ) -> tuple[object, str | None, int | None, int | None]:
+    return _state_fields_for_graph_row(
+        fields,
+        timing,
+        include_suspended_review=include_suspended_review,
+        first_review_elapsed_from_card_creation=first_review_elapsed_from_card_creation,
+    )
+
+
+def _state_fields_for_graph_row(
+    card: _StatsGraphCard,
+    timing: object,
+    *,
+    include_suspended_review: bool,
+    first_review_elapsed_from_card_creation: bool,
+) -> tuple[object, str | None, int | None, int | None]:
     return _rwkv_state_fields_for_stats_graph_values(
-        card_id=fields.id,
-        card_type=fields.type,
-        queue=QUEUE_TYPE_LRN if fields.review_queue_step else fields.queue,
-        last_review_time=fields.last_review_time,
+        card_id=card.id,
+        card_type=card.type,
+        queue=QUEUE_TYPE_LRN if card.review_queue_step else card.queue,
+        last_review_time=card.last_review_time,
         timing=timing,
         include_suspended_review=include_suspended_review,
         first_review_elapsed_from_card_creation=(
@@ -643,7 +576,12 @@ def _rwkv_state_fields_for_stats_graph_values(
     include_suspended_review: bool,
     first_review_elapsed_from_card_creation: bool,
 ) -> tuple[object, str | None, int | None, int | None]:
-    if card_type == int(CARD_TYPE_NEW) and queue == int(QUEUE_TYPE_NEW):
+    kind = _graph_normal_state_kind(
+        card_type, queue, include_suspended_review=include_suspended_review
+    )
+    if kind is None:
+        return _UNSUPPORTED_RWKV_STATE, None, None, None
+    if kind == "new":
         elapsed_seconds = (
             common._elapsed_seconds_since_card_created_for_timing(
                 timing,
@@ -659,48 +597,13 @@ def _rwkv_state_fields_for_stats_graph_values(
         )
         return "normal", "new", elapsed_days, elapsed_seconds
 
-    if card_type == int(CARD_TYPE_REV) and queue in (
-        int(QUEUE_TYPE_REV),
-        int(QUEUE_TYPE_SUSPENDED),
-    ):
-        if queue == int(QUEUE_TYPE_SUSPENDED) and not include_suspended_review:
-            return _UNSUPPORTED_RWKV_STATE, None, None, None
-        elapsed_days = common._stats_graph_elapsed_days_for_review_time(
-            last_review_time,
-            timing,
-        )
-        elapsed_seconds = _stats_graph_elapsed_seconds_for_review_time(last_review_time)
-        if elapsed_days is None or elapsed_seconds is None:
-            return None, None, None, None
-        return "normal", "review", elapsed_days, elapsed_seconds
-
-    if card_type == int(CARD_TYPE_LRN) and queue in (
-        int(QUEUE_TYPE_LRN),
-        int(QUEUE_TYPE_DAY_LEARN_RELEARN),
-    ):
-        elapsed_days = common._stats_graph_elapsed_days_for_review_time(
-            last_review_time,
-            timing,
-        )
-        elapsed_seconds = _stats_graph_elapsed_seconds_for_review_time(last_review_time)
-        if elapsed_days is None or elapsed_seconds is None:
-            return None, None, None, None
-        return "normal", "learning", elapsed_days, elapsed_seconds
-
-    if card_type == int(CARD_TYPE_RELEARNING) and queue in (
-        int(QUEUE_TYPE_LRN),
-        int(QUEUE_TYPE_DAY_LEARN_RELEARN),
-    ):
-        elapsed_days = common._stats_graph_elapsed_days_for_review_time(
-            last_review_time,
-            timing,
-        )
-        elapsed_seconds = _stats_graph_elapsed_seconds_for_review_time(last_review_time)
-        if elapsed_days is None or elapsed_seconds is None:
-            return None, None, None, None
-        return "normal", "relearning", elapsed_days, elapsed_seconds
-
-    return _UNSUPPORTED_RWKV_STATE, None, None, None
+    elapsed_days = common._stats_graph_elapsed_days_for_review_time(
+        last_review_time, timing
+    )
+    elapsed_seconds = _stats_graph_elapsed_seconds_for_review_time(last_review_time)
+    if elapsed_days is None or elapsed_seconds is None:
+        return None, None, None, None
+    return "normal", kind, elapsed_days, elapsed_seconds
 
 
 def _rwkv_target_retention_for_deck_config(deck_config: dict[str, object]) -> float:

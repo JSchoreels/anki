@@ -220,6 +220,7 @@ def test_warmup_rejects_changed_resident_state(
         _reviewer: object, **_kwargs: object
     ) -> rwkv_scheduler.RwkvResidentStateIdentity:
         assert state.key not in rwkv_scheduler._reviewer_backend_revalidation_candidates
+        assert _kwargs["force_history_validation"] is True
         restores.append(_reviewer)
         return restored_identity
 
@@ -356,6 +357,7 @@ def test_cache_prepare_restores_when_resident_state_changed(
         _reviewer: object, **_kwargs: object
     ) -> rwkv_scheduler.RwkvResidentStateIdentity:
         assert state.key not in rwkv_scheduler._reviewer_backend_revalidation_candidates
+        assert _kwargs["force_history_validation"] is True
         restores.append(_reviewer)
         return restored_identity
 

@@ -364,6 +364,13 @@ def test_template_edit_then_answer_restores_rwkv_once(
         assert rwkv_scheduler._warm_up_reviewer_backend(reviewer, force_rebuild=True)
         assert rebuilt.cache_snapshot() == after_answer
 
+        # Undo can leave the collection marker unchanged. A rejected resident
+        # fingerprint must prevent both restore paths from trusting it again.
+        monkeypatch.setattr(
+            cache_metadata,
+            "_rwkv_state_cache_collection_unchanged",
+            lambda *_args: True,
+        )
         undone = col.undo()
         assert rwkv_scheduler.record_collection_undo(undone) == []
         AnkiQt.on_operation_did_execute(mw, undone.changes, None)

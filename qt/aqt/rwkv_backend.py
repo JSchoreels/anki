@@ -12,11 +12,11 @@ import math
 import sys
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 from anki import scheduler_pb2
 from aqt import rwkv_trace
@@ -31,7 +31,7 @@ from aqt.rwkv_types import (
     RwkvReviewInput,
     RwkvReviewPrediction,
     RwkvReviewPredictionRequest,
-    RwkvReviewPredictionRequestByIndex,
+    RwkvReviewPredictionRequestByIndex,  # noqa: F401
     RwkvReviewRollbackBatch,
     RwkvReviewRollbackEntry,
     RwkvReviewRollbackFrame,
@@ -46,6 +46,22 @@ from aqt.rwkv_types import (
 )
 
 logger = logging.getLogger("aqt.rwkv_scheduler")
+
+_Miss = TypeVar("_Miss")
+_PredictionCache = OrderedDict[RwkvReviewInput, RwkvReviewPrediction | None]
+
+
+def _predict_review_request(
+    runtime: RwkvReviewRuntime, request: RwkvReviewPredictionRequest
+) -> RwkvReviewPrediction | None:
+    return runtime.review(
+        review_input=request.review_input,
+        card_state=request.card_state,
+        note_state=request.note_state,
+        deck_state=request.deck_state,
+        preset_state=request.preset_state,
+        global_state=request.global_state,
+    ).prediction
 
 
 def _trace_resident_state_invalidated(reason: str, **fields: object) -> None:
@@ -236,14 +252,8 @@ class RwkvBackendState:
         self._state_generation = 0
         self._undo_frames: list[RwkvReviewRollbackEntry] = []
         self._redo_frames: list[RwkvReviewRollbackEntry] = []
-        self._prediction_cache: OrderedDict[
-            RwkvReviewInput,
-            RwkvReviewPrediction | None,
-        ] = OrderedDict()
-        self._curve_prediction_cache: OrderedDict[
-            RwkvReviewInput,
-            RwkvReviewPrediction | None,
-        ] = OrderedDict()
+        self._prediction_cache: _PredictionCache = OrderedDict()
+        self._curve_prediction_cache: _PredictionCache = OrderedDict()
         self._restored_curve_predictions: dict[
             int,
             RwkvReviewPrediction | None,
@@ -665,31 +675,41 @@ class RwkvBackendState:
         _trace_resident_state_invalidated("state cache built")
         self._clear_prediction_cache("state cache built")
 
-    def cached_review_input_predictions(
+    def _split_prediction_cache(
         self,
-        inputs_by_index: Sequence[tuple[int, RwkvReviewInput]],
-    ) -> RwkvCachedReviewPredictions:
-        start = time.monotonic()
-        predictions: list[RwkvReviewPrediction | None] = [None] * len(inputs_by_index)
-        requests_by_index: list[RwkvReviewPredictionRequestByIndex] = []
+        inputs_by_index: Iterable[tuple[int, RwkvReviewInput | None]],
+        count: int,
+        make_miss: Callable[[RwkvReviewInput], _Miss],
+    ) -> tuple[list[RwkvReviewPrediction | None], list[tuple[int, _Miss]], int]:
+        """Keep results in input order and preserve the caller's indices for misses."""
+        predictions: list[RwkvReviewPrediction | None] = [None] * count
+        misses: list[tuple[int, _Miss]] = []
         cache_hits = 0
-
         for position, (index, review_input) in enumerate(inputs_by_index):
+            if review_input is None:
+                # A candidate without an identity still occupies a result slot.
+                continue
             cached, prediction = self._cached_prediction(review_input)
             if cached:
                 cache_hits += 1
                 predictions[position] = prediction
             else:
-                requests_by_index.append(
-                    (
-                        index,
-                        self._prediction_request(
-                            review_input.identity,
-                            review_input,
-                        ),
-                    )
-                )
+                misses.append((index, make_miss(review_input)))
+        return predictions, misses, cache_hits
 
+    def _request_for_input(
+        self, review_input: RwkvReviewInput
+    ) -> RwkvReviewPredictionRequest:
+        return self._prediction_request(review_input.identity, review_input)
+
+    def cached_review_input_predictions(
+        self,
+        inputs_by_index: Sequence[tuple[int, RwkvReviewInput]],
+    ) -> RwkvCachedReviewPredictions:
+        start = time.monotonic()
+        predictions, requests_by_index, cache_hits = self._split_prediction_cache(
+            inputs_by_index, len(inputs_by_index), self._request_for_input
+        )
         if cache_hits:
             logger.debug(
                 "RWKV stateful input prediction cache split: inputs=%s cache_hits=%s "
@@ -710,55 +730,64 @@ class RwkvBackendState:
         for review_input, prediction in entries:
             self._cache_prediction(review_input, prediction)
 
+    @staticmethod
+    def _predict_many(
+        predict_many: Callable[
+            [Sequence[RwkvReviewPredictionRequest]],
+            Sequence[RwkvReviewPrediction | None],
+        ],
+        requests: Sequence[RwkvReviewPredictionRequest],
+    ) -> Sequence[RwkvReviewPrediction | None]:
+        predictions = predict_many(requests)
+        if len(predictions) != len(requests):
+            raise ValueError("RWKV batch prediction count mismatch")
+        return predictions
+
     def predict_review_requests(
         self,
         requests: Sequence[RwkvReviewPredictionRequest],
     ) -> Sequence[RwkvReviewPrediction | None]:
+        return self._predict_review_requests(requests, cache_predictions=True)
+
+    def predict_review_requests_uncached(
+        self,
+        requests: Sequence[RwkvReviewPredictionRequest],
+    ) -> Sequence[RwkvReviewPrediction | None]:
+        return self._predict_review_requests(requests, cache_predictions=False)
+
+    def _predict_review_requests(
+        self,
+        requests: Sequence[RwkvReviewPredictionRequest],
+        *,
+        cache_predictions: bool,
+    ) -> Sequence[RwkvReviewPrediction | None]:
         if not requests:
             return []
-
+        if not cache_predictions:
+            rwkv_trace.annotate_add("uncached_requests", len(requests))
         start = time.monotonic()
+        label = "request batch" if cache_predictions else "uncached request batch"
         predict_many = getattr(self._runtime, "predict_many", None)
         if callable(predict_many):
             logger.debug(
-                "RWKV stateful request batch predict_many started: requests=%s "
-                "runtime=%s",
+                "RWKV stateful %s predict_many started: requests=%s runtime=%s",
+                label,
                 len(requests),
                 type(self._runtime).__name__,
             )
-            predictions = predict_many(requests)
-            if len(predictions) != len(requests):
-                raise ValueError("RWKV batch prediction count mismatch")
-
+            predictions = self._predict_many(predict_many, requests)
+        else:
+            # Request batches publish only once every scalar prediction succeeds.
+            predictions = [
+                _predict_review_request(self._runtime, request) for request in requests
+            ]
+        if cache_predictions:
             for request, prediction in zip(requests, predictions, strict=True):
-                self._cache_prediction(request.review_input, prediction)
-                self._cache_curve_prediction(request.review_input, prediction)
-            logger.debug(
-                "RWKV stateful request batch predicted: requests=%s runtime=%s "
-                "elapsed_ms=%.1f",
-                len(requests),
-                type(self._runtime).__name__,
-                (time.monotonic() - start) * 1000,
-            )
-            return predictions
-
-        predictions = [
-            self._runtime.review(
-                review_input=request.review_input,
-                card_state=request.card_state,
-                note_state=request.note_state,
-                deck_state=request.deck_state,
-                preset_state=request.preset_state,
-                global_state=request.global_state,
-            ).prediction
-            for request in requests
-        ]
-        for request, prediction in zip(requests, predictions, strict=True):
-            self._cache_prediction(request.review_input, prediction)
-            self._cache_curve_prediction(request.review_input, prediction)
+                self._cache_full_prediction(request.review_input, prediction)
         logger.debug(
-            "RWKV stateful request batch predicted via per-card fallback: "
-            "requests=%s runtime=%s elapsed_ms=%.1f",
+            "RWKV stateful %s predicted%s: requests=%s runtime=%s elapsed_ms=%.1f",
+            label,
+            "" if callable(predict_many) else " via per-card fallback",
             len(requests),
             type(self._runtime).__name__,
             (time.monotonic() - start) * 1000,
@@ -769,48 +798,69 @@ class RwkvBackendState:
         self,
         requests: Sequence[RwkvReviewPredictionRequest],
     ) -> Sequence[RwkvReviewPrediction | None]:
+        return self._predict_retrievability_requests(requests, cache_predictions=True)
+
+    def predict_retrievability_requests_uncached(
+        self,
+        requests: Sequence[RwkvReviewPredictionRequest],
+    ) -> Sequence[RwkvReviewPrediction | None]:
+        return self._predict_retrievability_requests(requests, cache_predictions=False)
+
+    def _predict_retrievability_requests(
+        self,
+        requests: Sequence[RwkvReviewPredictionRequest],
+        *,
+        cache_predictions: bool,
+    ) -> Sequence[RwkvReviewPrediction | None]:
         if not requests:
             return []
-
+        if not cache_predictions:
+            rwkv_trace.annotate_add("uncached_requests", len(requests))
         start = time.monotonic()
+        label = "request batch" if cache_predictions else "uncached request batch"
         resident_predictions = self._resident_retrievability_predictions_for_requests(
-            requests,
-            cache_predictions=True,
+            requests, cache_predictions=cache_predictions
         )
         if resident_predictions is not None:
             logger.debug(
-                "RWKV stateful request batch predicted from resident state: "
-                "requests=%s runtime=%s elapsed_ms=%.1f",
+                "RWKV stateful %s predicted from resident state: requests=%s "
+                "runtime=%s elapsed_ms=%.1f",
+                label,
                 len(requests),
                 type(self._runtime).__name__,
                 (time.monotonic() - start) * 1000,
             )
             return resident_predictions
 
-        predict_retrievability_many = getattr(
-            self._runtime,
-            "predict_retrievability_many",
-            None,
-        )
-        if not callable(predict_retrievability_many):
-            return self.predict_review_requests(requests)
+        predict_many = getattr(self._runtime, "predict_retrievability_many", None)
+        if not callable(predict_many):
+            if cache_predictions:
+                return self.predict_review_requests(requests)
+            return self.predict_review_requests_uncached(requests)
 
-        retrievabilities = predict_retrievability_many(requests)
+        # These requests may refer to a past snapshot. Only the resident path
+        # can publish a retrievability-only result for the current state.
+        retrievabilities = predict_many(requests)
         if len(retrievabilities) != len(requests):
             raise ValueError("RWKV retrievability batch prediction count mismatch")
-
         logger.debug(
-            "RWKV stateful request batch predict_retrievability_many predicted: "
+            "RWKV stateful %s predict_retrievability_many predicted: "
             "requests=%s runtime=%s elapsed_ms=%.1f",
+            label,
             len(requests),
             type(self._runtime).__name__,
             (time.monotonic() - start) * 1000,
         )
-        predictions = [
+        return self._retrievability_predictions(retrievabilities)
+
+    @staticmethod
+    def _retrievability_predictions(
+        retrievabilities: Iterable[float],
+    ) -> list[RwkvReviewPrediction]:
+        return [
             RwkvReviewPrediction(retrievability=float(retrievability))
             for retrievability in retrievabilities
         ]
-        return predictions
 
     def predict_retrievability_inputs_from_warm_up(
         self,
@@ -828,10 +878,6 @@ class RwkvBackendState:
                     [review_input for _, review_input in misses]
                 )
             )
-            if len(batch_predictions) != len(misses):
-                raise ValueError(
-                    "RWKV resident retrievability prediction count mismatch"
-                )
             for (index, review_input), prediction in zip(
                 misses,
                 batch_predictions,
@@ -870,18 +916,9 @@ class RwkvBackendState:
         if not callable(predict_many):
             return None
 
-        predictions: list[RwkvReviewPrediction | None] = [None] * len(inputs_by_index)
-        misses: list[tuple[int, RwkvReviewInput]] = []
-        cache_hits = 0
-        for position, (index, review_input) in enumerate(inputs_by_index):
-            cached, prediction = self._cached_prediction(review_input)
-            if cached:
-                cache_hits += 1
-                predictions[position] = prediction
-            else:
-                misses.append((index, review_input))
-
-        return predictions, misses, cache_hits
+        return self._split_prediction_cache(
+            inputs_by_index, len(inputs_by_index), lambda review_input: review_input
+        )
 
     def predict_retrievability_inputs_from_warm_up_uncached(
         self,
@@ -897,108 +934,11 @@ class RwkvBackendState:
         )
         if not callable(predict_many):
             raise ValueError("RWKV resident retrievability prediction is unavailable")
-        retrievabilities = predict_many(review_inputs)
-        return [
-            RwkvReviewPrediction(retrievability=float(retrievability))
-            for retrievability in retrievabilities
-        ]
-
-    def predict_review_requests_uncached(
-        self,
-        requests: Sequence[RwkvReviewPredictionRequest],
-    ) -> Sequence[RwkvReviewPrediction | None]:
-        if not requests:
-            return []
-        rwkv_trace.annotate_add("uncached_requests", len(requests))
-
-        start = time.monotonic()
-        predict_many = getattr(self._runtime, "predict_many", None)
-        if callable(predict_many):
-            logger.debug(
-                "RWKV stateful uncached request batch predict_many started: "
-                "requests=%s runtime=%s",
-                len(requests),
-                type(self._runtime).__name__,
-            )
-            predictions = predict_many(requests)
-            if len(predictions) != len(requests):
-                raise ValueError("RWKV batch prediction count mismatch")
-
-            logger.debug(
-                "RWKV stateful uncached request batch predicted: requests=%s "
-                "runtime=%s elapsed_ms=%.1f",
-                len(requests),
-                type(self._runtime).__name__,
-                (time.monotonic() - start) * 1000,
-            )
-            return predictions
-
-        predictions = [
-            self._runtime.review(
-                review_input=request.review_input,
-                card_state=request.card_state,
-                note_state=request.note_state,
-                deck_state=request.deck_state,
-                preset_state=request.preset_state,
-                global_state=request.global_state,
-            ).prediction
-            for request in requests
-        ]
-        logger.debug(
-            "RWKV stateful uncached request batch predicted via per-card fallback: "
-            "requests=%s runtime=%s elapsed_ms=%.1f",
-            len(requests),
-            type(self._runtime).__name__,
-            (time.monotonic() - start) * 1000,
-        )
+        predictions = self._retrievability_predictions(predict_many(review_inputs))
+        # Check before any caller can publish part of a malformed batch.
+        if len(predictions) != len(review_inputs):
+            raise ValueError("RWKV resident retrievability prediction count mismatch")
         return predictions
-
-    def predict_retrievability_requests_uncached(
-        self,
-        requests: Sequence[RwkvReviewPredictionRequest],
-    ) -> Sequence[RwkvReviewPrediction | None]:
-        if not requests:
-            return []
-        rwkv_trace.annotate_add("uncached_requests", len(requests))
-
-        start = time.monotonic()
-        resident_predictions = self._resident_retrievability_predictions_for_requests(
-            requests,
-            cache_predictions=False,
-        )
-        if resident_predictions is not None:
-            logger.debug(
-                "RWKV stateful uncached request batch predicted from resident state: "
-                "requests=%s runtime=%s elapsed_ms=%.1f",
-                len(requests),
-                type(self._runtime).__name__,
-                (time.monotonic() - start) * 1000,
-            )
-            return resident_predictions
-
-        predict_retrievability_many = getattr(
-            self._runtime,
-            "predict_retrievability_many",
-            None,
-        )
-        if not callable(predict_retrievability_many):
-            return self.predict_review_requests_uncached(requests)
-
-        retrievabilities = predict_retrievability_many(requests)
-        if len(retrievabilities) != len(requests):
-            raise ValueError("RWKV retrievability batch prediction count mismatch")
-
-        logger.debug(
-            "RWKV stateful uncached request batch predict_retrievability_many "
-            "predicted: requests=%s runtime=%s elapsed_ms=%.1f",
-            len(requests),
-            type(self._runtime).__name__,
-            (time.monotonic() - start) * 1000,
-        )
-        return [
-            RwkvReviewPrediction(retrievability=float(retrievability))
-            for retrievability in retrievabilities
-        ]
 
     def _resident_retrievability_predictions_for_requests(
         self,
@@ -1023,10 +963,7 @@ class RwkvBackendState:
                 ):
                     return None
                 continue
-            current_request = self._prediction_request(
-                request.review_input.identity,
-                request.review_input,
-            )
+            current_request = self._request_for_input(request.review_input)
             if request != current_request:
                 return None
 
@@ -1063,19 +1000,11 @@ class RwkvBackendState:
             query_inputs=[review_input for _, review_input in inputs_by_card_id],
             snapshot=snapshot,
         )
-        if len(retrievabilities) != len(inputs_by_card_id):
-            raise ValueError("RWKV future retrievability prediction count mismatch")
-
-        scores: list[tuple[int, float]] = []
-        for (card_id, _), retrievability in zip(
-            inputs_by_card_id,
-            retrievabilities,
-            strict=True,
-        ):
-            value = float(retrievability)
-            if not math.isfinite(value) or not 0 <= value <= 1:
-                continue
-            scores.append((card_id, value))
+        scores = self._future_retrievability_score_batches(
+            [retrievabilities],
+            answer_count=1,
+            inputs_by_card_id=inputs_by_card_id,
+        )[0]
 
         logger.debug(
             "RWKV stateful future retrievability predicted: inputs=%s scored=%s "
@@ -1094,40 +1023,7 @@ class RwkvBackendState:
         inputs_by_card_id: Sequence[tuple[int, RwkvReviewInput]],
         snapshot: RwkvBackendCacheSnapshot,
     ) -> list[list[tuple[int, float]]] | None:
-        predict_future = getattr(
-            self._runtime,
-            "predict_retrievability_many_after_reviews",
-            None,
-        )
-        if not callable(predict_future):
-            return None
-        if not answers:
-            return []
-        if not inputs_by_card_id:
-            return [[] for _ in answers]
-
-        start = time.monotonic()
-        retrievability_batches = predict_future(
-            answers=[_rwkv_state_update_input(answer) for answer in answers],
-            query_inputs=[review_input for _, review_input in inputs_by_card_id],
-            snapshot=snapshot,
-        )
-        score_batches = self._future_retrievability_score_batches(
-            retrievability_batches,
-            answer_count=len(answers),
-            inputs_by_card_id=inputs_by_card_id,
-        )
-
-        logger.debug(
-            "RWKV stateful future retrievability multi-answer predicted: "
-            "answers=%s inputs=%s scored=%s runtime=%s elapsed_ms=%.1f",
-            len(answers),
-            len(inputs_by_card_id),
-            sum(len(scores) for scores in score_batches),
-            type(self._runtime).__name__,
-            (time.monotonic() - start) * 1000,
-        )
-        return score_batches
+        return self._predict_future_batches(answers, inputs_by_card_id, snapshot)
 
     def predict_retrievability_after_reviews_from_warm_up(
         self,
@@ -1135,11 +1031,20 @@ class RwkvBackendState:
         answers: Sequence[RwkvReviewInput],
         inputs_by_card_id: Sequence[tuple[int, RwkvReviewInput]],
     ) -> list[list[tuple[int, float]]] | None:
-        predict_future = getattr(
-            self._runtime,
-            "predict_retrievability_many_after_reviews_from_warm_up",
-            None,
+        return self._predict_future_batches(answers, inputs_by_card_id, None)
+
+    def _predict_future_batches(
+        self,
+        answers: Sequence[RwkvReviewInput],
+        inputs_by_card_id: Sequence[tuple[int, RwkvReviewInput]],
+        snapshot: RwkvBackendCacheSnapshot | None,
+    ) -> list[list[tuple[int, float]]] | None:
+        method = (
+            "predict_retrievability_many_after_reviews_from_warm_up"
+            if snapshot is None
+            else "predict_retrievability_many_after_reviews"
         )
+        predict_future = getattr(self._runtime, method, None)
         if not callable(predict_future):
             return None
         if not answers:
@@ -1151,6 +1056,7 @@ class RwkvBackendState:
         retrievability_batches = predict_future(
             answers=[_rwkv_state_update_input(answer) for answer in answers],
             query_inputs=[review_input for _, review_input in inputs_by_card_id],
+            **({"snapshot": snapshot} if snapshot is not None else {}),
         )
         score_batches = self._future_retrievability_score_batches(
             retrievability_batches,
@@ -1158,8 +1064,9 @@ class RwkvBackendState:
             inputs_by_card_id=inputs_by_card_id,
         )
         logger.debug(
-            "RWKV stateful resident future retrievability multi-answer predicted: "
+            "RWKV stateful %sfuture retrievability multi-answer predicted: "
             "answers=%s inputs=%s scored=%s runtime=%s elapsed_ms=%.1f",
+            "resident " if snapshot is None else "",
             len(answers),
             len(inputs_by_card_id),
             sum(len(scores) for scores in score_batches),
@@ -1544,51 +1451,60 @@ class RwkvBackendState:
         self,
         review_input: RwkvReviewInput,
     ) -> tuple[bool, RwkvReviewPrediction | None]:
-        try:
-            prediction = self._prediction_cache[review_input]
-        except KeyError:
-            self._cache_misses += 1
-            return False, None
-
-        self._cache_hits += 1
-
-        self._prediction_cache.move_to_end(review_input)
-        return True, prediction
+        return self._lookup_prediction(self._prediction_cache, review_input)
 
     def _cached_curve_prediction(
         self,
         review_input: RwkvReviewInput,
     ) -> tuple[bool, RwkvReviewPrediction | None]:
+        return self._lookup_prediction(self._curve_prediction_cache, review_input)
+
+    def _lookup_prediction(
+        self,
+        cache: _PredictionCache,
+        review_input: RwkvReviewInput,
+    ) -> tuple[bool, RwkvReviewPrediction | None]:
         try:
-            prediction = self._curve_prediction_cache[review_input]
+            prediction = cache[review_input]
         except KeyError:
             self._cache_misses += 1
             return False, None
-
         self._cache_hits += 1
-
-        self._curve_prediction_cache.move_to_end(review_input)
+        cache.move_to_end(review_input)
         return True, prediction
+
+    def _cache_full_prediction(
+        self,
+        review_input: RwkvReviewInput,
+        prediction: RwkvReviewPrediction | None,
+    ) -> None:
+        self._cache_prediction(review_input, prediction)
+        self._cache_curve_prediction(review_input, prediction)
 
     def _cache_prediction(
         self,
         review_input: RwkvReviewInput,
         prediction: RwkvReviewPrediction | None,
     ) -> None:
-        self._prediction_cache[review_input] = prediction
-        self._prediction_cache.move_to_end(review_input)
-        while len(self._prediction_cache) > _RWKV_REVIEW_PREDICTION_CACHE_LIMIT:
-            self._prediction_cache.popitem(last=False)
+        self._store_prediction(self._prediction_cache, review_input, prediction)
 
     def _cache_curve_prediction(
         self,
         review_input: RwkvReviewInput,
         prediction: RwkvReviewPrediction | None,
     ) -> None:
-        self._curve_prediction_cache[review_input] = prediction
-        self._curve_prediction_cache.move_to_end(review_input)
-        while len(self._curve_prediction_cache) > _RWKV_REVIEW_PREDICTION_CACHE_LIMIT:
-            self._curve_prediction_cache.popitem(last=False)
+        self._store_prediction(self._curve_prediction_cache, review_input, prediction)
+
+    @staticmethod
+    def _store_prediction(
+        cache: _PredictionCache,
+        review_input: RwkvReviewInput,
+        prediction: RwkvReviewPrediction | None,
+    ) -> None:
+        cache[review_input] = prediction
+        cache.move_to_end(review_input)
+        while len(cache) > _RWKV_REVIEW_PREDICTION_CACHE_LIMIT:
+            cache.popitem(last=False)
 
     def _curve_prediction_for_card(
         self,
@@ -1606,8 +1522,7 @@ class RwkvBackendState:
         if entry is None:
             return
         review_input, prediction = entry
-        self._cache_prediction(review_input, prediction)
-        self._cache_curve_prediction(review_input, prediction)
+        self._cache_full_prediction(review_input, prediction)
         self._restored_curve_predictions[review_input.identity.card_id] = prediction
 
     def _clear_prediction_cache(self, reason: str) -> None:

@@ -180,6 +180,7 @@ def _prepare_reviewer_backend_from_cache(  # noqa: PLR0911
                 backend=backend,
                 is_current=is_current,
                 progress=progress,
+                force_history_validation=warmup_generation != 0,
             )
             if not is_current():
                 return False
@@ -940,7 +941,8 @@ def _reviewer_backend_warmup_steps(  # noqa: PLR0911
                 require_retrievability_cache=require_retrievability_cache,
                 record_retrievability_cache=record_retrievability_cache,
                 progress=progress,
-                force_history_validation=discard_resident_state,
+                force_history_validation=discard_resident_state
+                or warmup_generation != 0,
             )
             restore_elapsed_ms = (time.monotonic() - restore_start) * 1000
             backend_access._require_reviewer_backend_warmup_current(is_current)

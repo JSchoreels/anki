@@ -303,12 +303,11 @@ def _dynamic_desired_retention_targets_for_current_retentions(
         info_for_card = _dynamic_desired_retention_api_function(
             "effective_desired_retention_info"
         )
-        get_card = getattr(col, "get_card", None)
-        if info_for_card is not None and callable(get_card):
+        if info_for_card is not None:
             card_id, current_target = next(iter(current_desired_retentions.items()))
+            card = common._card_for_id(reviewer, card_id)
             try:
-                card = get_card(card_id)
-                if common._card_id(card) == card_id:
+                if card is not None and common._card_id(card) == card_id:
                     info = info_for_card(
                         collection=col,
                         card=card,

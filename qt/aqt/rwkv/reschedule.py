@@ -286,81 +286,24 @@ def _rwkv_review_reschedule_items_for_deck(
     if input_build is None:
         return None
 
-    input_build = settings._rwkv_curve_enabled_input_build(reviewer, input_build)
-    input_build = queue_context._resolve_dynamic_desired_retentions_for_input_build(
-        reviewer,
-        input_build,
+    # None asks the caller to try the card-ID path. An empty list means the
+    # deck query succeeded and there is nothing to reschedule.
+    return _predict_reschedule_inputs(
+        _prepare_reschedule_inputs(reviewer, input_build),
+        deck_id=deck_id,
+        progress=progress,
+        state_token=state_token,
     )
-    total_inputs = sum(
-        len(inputs) for inputs in input_build.inputs_by_batch_size.values()
+
+
+def _prepare_reschedule_inputs(
+    reviewer: object,
+    input_build: RwkvReviewInputBatchBuild,
+) -> RwkvReviewInputBatchBuild:
+    enabled = settings._rwkv_curve_enabled_input_build(reviewer, input_build)
+    return queue_context._resolve_dynamic_desired_retentions_for_input_build(
+        reviewer, enabled
     )
-    if not total_inputs:
-        logger.debug(
-            "RWKV review reschedule deck inputs loaded: deck_id=%s searched=%s "
-            "loaded=%s with_state=%s enabled=%s items=0",
-            deck_id,
-            input_build.searched_rows,
-            input_build.parsed_cards,
-            input_build.cards_with_state,
-            input_build.eligible_cards,
-        )
-        return []
-
-    items: list[RwkvReviewRescheduleItem] = []
-    processed_inputs = 0
-    start = time.monotonic()
-    for inputs_by_card_id in input_build.inputs_by_batch_size.values():
-        for batch in common._chunks(
-            inputs_by_card_id,
-            constants._RWKV_REVIEW_RESCHEDULE_BATCH_SIZE,
-        ):
-            if state_token is None:
-                predictions = prediction_batches._rwkv_review_predictions_for_inputs(
-                    batch,
-                    batch_size=constants._RWKV_REVIEW_RESCHEDULE_BATCH_SIZE,
-                )
-            else:
-                predictions = prediction_batches._rwkv_review_predictions_for_inputs(
-                    batch,
-                    batch_size=constants._RWKV_REVIEW_RESCHEDULE_BATCH_SIZE,
-                    state_token=state_token,
-                )
-            if predictions is None:
-                return None
-
-            items.extend(
-                _rwkv_review_reschedule_items_from_input_predictions(
-                    batch,
-                    predictions,
-                )
-            )
-            processed_inputs += len(batch)
-            common._report_rwkv_state_cache_progress(
-                progress,
-                "Predicting RWKV reschedule intervals...",
-                processed_inputs,
-                total_inputs,
-            )
-
-    logger.debug(
-        "RWKV review reschedule deck inputs predicted: deck_id=%s searched=%s "
-        "loaded=%s with_state=%s enabled=%s inputs=%s items=%s deck_configs=%s "
-        "batch_size=%s load_elapsed_ms=%.1f candidate_elapsed_ms=%.1f "
-        "elapsed_ms=%.1f",
-        deck_id,
-        input_build.searched_rows,
-        input_build.parsed_cards,
-        input_build.cards_with_state,
-        input_build.eligible_cards,
-        total_inputs,
-        len(items),
-        input_build.deck_configs,
-        constants._RWKV_REVIEW_RESCHEDULE_BATCH_SIZE,
-        input_build.load_elapsed_ms,
-        input_build.candidate_elapsed_ms,
-        (time.monotonic() - start) * 1000,
-    )
-    return items
 
 
 def _rwkv_review_reschedule_items(
@@ -388,17 +331,8 @@ def _rwkv_review_reschedule_items(
             use_enabled_deck_filter=True,
         )
         if input_build is not None:
-            input_build = settings._rwkv_curve_enabled_input_build(
-                reviewer, input_build
-            )
-            input_build = (
-                queue_context._resolve_dynamic_desired_retentions_for_input_build(
-                    reviewer,
-                    input_build,
-                )
-            )
             return _rwkv_review_reschedule_items_from_input_build(
-                input_build,
+                _prepare_reschedule_inputs(reviewer, input_build),
                 progress=progress,
                 state_token=state_token,
             )
@@ -544,39 +478,45 @@ def _rwkv_review_reschedule_items_from_input_build(
     progress: RwkvStateCacheProgressCallback | None = None,
     state_token: _ReviewerBackendPredictionStateToken | None = None,
 ) -> list[RwkvReviewRescheduleItem] | None:
-    total_inputs = sum(
-        len(inputs) for inputs in input_build.inputs_by_batch_size.values()
+    items = _predict_reschedule_inputs(
+        input_build, deck_id=None, progress=progress, state_token=state_token
     )
-    if not total_inputs:
+    # Direct callers without a token treat unavailable predictions as no
+    # results. A tracked operation must abort instead of applying partial data.
+    if items is None and state_token is None:
         return []
+    return items
 
+
+def _predict_reschedule_inputs(
+    input_build: RwkvReviewInputBatchBuild,
+    *,
+    deck_id: int | None,
+    progress: RwkvStateCacheProgressCallback | None,
+    state_token: _ReviewerBackendPredictionStateToken | None,
+) -> list[RwkvReviewRescheduleItem] | None:
+    """Return no plan if any batch is unavailable, even after earlier successes."""
+    groups = input_build.inputs_by_batch_size.values()
+    total_inputs = sum(map(len, groups))
+    batch_size = constants._RWKV_REVIEW_RESCHEDULE_BATCH_SIZE
     items: list[RwkvReviewRescheduleItem] = []
     processed_inputs = 0
     start = time.monotonic()
-    for inputs_by_card_id in input_build.inputs_by_batch_size.values():
-        for batch in common._chunks(
-            inputs_by_card_id,
-            constants._RWKV_REVIEW_RESCHEDULE_BATCH_SIZE,
-        ):
+    for inputs in groups:
+        for batch in common._chunks(inputs, batch_size):
             if state_token is None:
                 predictions = prediction_batches._rwkv_review_predictions_for_inputs(
-                    batch,
-                    batch_size=constants._RWKV_REVIEW_RESCHEDULE_BATCH_SIZE,
+                    batch, batch_size=batch_size
                 )
             else:
                 predictions = prediction_batches._rwkv_review_predictions_for_inputs(
-                    batch,
-                    batch_size=constants._RWKV_REVIEW_RESCHEDULE_BATCH_SIZE,
-                    state_token=state_token,
+                    batch, batch_size=batch_size, state_token=state_token
                 )
             if predictions is None:
-                return None if state_token is not None else []
+                return None
 
             items.extend(
-                _rwkv_review_reschedule_items_from_input_predictions(
-                    batch,
-                    predictions,
-                )
+                _rwkv_review_reschedule_items_from_input_predictions(batch, predictions)
             )
             processed_inputs += len(batch)
             common._report_rwkv_state_cache_progress(
@@ -587,16 +527,19 @@ def _rwkv_review_reschedule_items_from_input_build(
             )
 
     logger.debug(
-        "RWKV review reschedule inputs predicted: loaded=%s with_state=%s "
-        "enabled=%s inputs=%s items=%s deck_configs=%s batch_size=%s "
-        "load_elapsed_ms=%.1f candidate_elapsed_ms=%.1f elapsed_ms=%.1f",
+        "RWKV review reschedule inputs predicted: deck_id=%s searched=%s "
+        "loaded=%s with_state=%s enabled=%s inputs=%s items=%s deck_configs=%s "
+        "batch_size=%s load_elapsed_ms=%.1f candidate_elapsed_ms=%.1f "
+        "elapsed_ms=%.1f",
+        deck_id,
+        input_build.searched_rows,
         input_build.parsed_cards,
         input_build.cards_with_state,
         input_build.eligible_cards,
         total_inputs,
         len(items),
         input_build.deck_configs,
-        constants._RWKV_REVIEW_RESCHEDULE_BATCH_SIZE,
+        batch_size,
         input_build.load_elapsed_ms,
         input_build.candidate_elapsed_ms,
         (time.monotonic() - start) * 1000,

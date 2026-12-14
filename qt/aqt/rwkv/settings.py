@@ -7,13 +7,17 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from typing import cast
 
 from aqt.rwkv import common, constants, runtime_state
 from aqt.rwkv.common import logger
-from aqt.rwkv.contracts import RwkvReviewInputBatchBuild, _RwkvCollectionConfigState
+from aqt.rwkv.contracts import (
+    RwkvFirstReviewElapsedStateCacheKey,
+    RwkvReviewInputBatchBuild,
+    _RwkvCollectionConfigState,
+)
 from aqt.rwkv_types import RwkvReviewInput
 
 
@@ -96,9 +100,7 @@ def _deck_config_for_deck_id(
     if deck_id is None:
         return None
 
-    mw = getattr(reviewer, "mw", None)
-    col = getattr(mw, "col", None)
-    decks = getattr(col, "decks", None)
+    decks = getattr(common._collection(reviewer), "decks", None)
     config_dict_for_deck_id = getattr(decks, "config_dict_for_deck_id", None)
     if not callable(config_dict_for_deck_id):
         return None
@@ -111,34 +113,16 @@ def _deck_config_for_deck_id(
 
 
 def _rwkv_review_config_enabled(deck_config: dict[str, object]) -> bool:
-    nested = _rwkv_other_config(deck_config)
-    if nested is not None:
-        value = nested.get("rwkv_review_enabled")
-        if isinstance(value, bool):
-            return value
-
-    value = _rwkv_config_direct_value(
-        deck_config, "rwkvReviewEnabled", "rwkv_review_enabled"
-    )
-    if isinstance(value, bool):
-        return value
-
-    return False
+    return _rwkv_bool_option(deck_config, "rwkvReviewEnabled", "rwkv_review_enabled")
 
 
 def _rwkv_review_enforce_grade_order_config(deck_config: dict[str, object]) -> bool:
-    nested = _rwkv_other_config(deck_config)
-    if nested is not None:
-        value = nested.get("rwkv_review_enforce_grade_order")
-        if isinstance(value, bool):
-            return value
-
-    value = _rwkv_config_direct_value(
+    return _rwkv_bool_option(
         deck_config,
         "rwkvReviewEnforceGradeOrder",
         "rwkv_review_enforce_grade_order",
+        default=True,
     )
-    return value if isinstance(value, bool) else True
 
 
 def _rwkv_review_config_active(deck_config: dict[str, object]) -> bool:
@@ -154,31 +138,38 @@ def _rwkv_dynamic_preset_replay_enabled_for_collection(reviewer: object) -> bool
 def _rwkv_first_review_elapsed_config_key(
     reviewer: object,
 ) -> list[list[object]]:
+    # Older callers serialize the key as a list of pairs.
+    return [list(pair) for pair in _rwkv_first_review_elapsed_state_cache_key(reviewer)]
+
+
+def _rwkv_first_review_elapsed_state_cache_key(
+    reviewer: object,
+) -> RwkvFirstReviewElapsedStateCacheKey:
     col = common._collection(reviewer)
     decks = getattr(col, "decks", None)
     all_config = getattr(decks, "all_config", None)
     if not callable(all_config):
-        return []
+        return ()
 
     try:
         configs = all_config()
     except Exception:
         logger.debug("failed to read deck configs for RWKV first review elapsed")
-        return []
+        return ()
 
-    key: list[list[object]] = []
+    key: list[tuple[object, bool]] = []
     for index, config in enumerate(configs):
         if not isinstance(config, dict):
             continue
         config_id = config.get("id")
         key.append(
-            [
+            (
                 config_id if isinstance(config_id, int) else f"index:{index}",
                 _rwkv_review_first_review_elapsed_from_card_creation(config),
-            ]
+            )
         )
 
-    return sorted(key, key=lambda item: str(item[0]))
+    return tuple(sorted(key, key=lambda item: str(item[0])))
 
 
 def _rwkv_state_precision() -> str:
@@ -195,18 +186,11 @@ def _rwkv_state_precision() -> str:
 
 
 def _rwkv_review_dynamic_preset_replay(deck_config: dict[str, object]) -> bool:
-    nested = _rwkv_other_config(deck_config)
-    if nested is not None:
-        value = nested.get("rwkv_review_dynamic_preset_replay")
-        if isinstance(value, bool):
-            return value
-
-    value = _rwkv_config_direct_value(
+    return _rwkv_bool_option(
         deck_config,
         "rwkvReviewDynamicPresetReplay",
         "rwkv_review_dynamic_preset_replay",
     )
-    return value if isinstance(value, bool) else False
 
 
 def _rwkv_review_first_review_elapsed_from_card_creation(
@@ -232,93 +216,72 @@ def _search_text_explicitly_includes_new_cards(search: str) -> bool:
 
 
 def _rwkv_review_batch_size(deck_config: dict[str, object]) -> int:
-    nested = _rwkv_other_config(deck_config)
-    if nested is not None:
-        value = nested.get("rwkv_review_batch_size")
+    for value in _rwkv_option_values(
+        deck_config, "rwkvReviewBatchSize", "rwkv_review_batch_size"
+    ):
         if _valid_rwkv_review_batch_size(value):
             return cast(int, value)
-
-    value = _rwkv_config_direct_value(
-        deck_config, "rwkvReviewBatchSize", "rwkv_review_batch_size"
-    )
-    if _valid_rwkv_review_batch_size(value):
-        return cast(int, value)
-
     return constants._DEFAULT_RWKV_REVIEW_BATCH_SIZE
 
 
 def _rwkv_review_refresh_interval(deck_config: dict[str, object]) -> int:
-    nested = _rwkv_other_config(deck_config)
-    if nested is not None:
-        value = nested.get("rwkv_review_refresh_interval")
+    for value in _rwkv_option_values(
+        deck_config, "rwkvReviewRefreshInterval", "rwkv_review_refresh_interval"
+    ):
         if _valid_rwkv_review_refresh_interval(value):
             return cast(int, value)
-
-    value = _rwkv_config_direct_value(
-        deck_config, "rwkvReviewRefreshInterval", "rwkv_review_refresh_interval"
-    )
-    if _valid_rwkv_review_refresh_interval(value):
-        return cast(int, value)
-
     return constants._DEFAULT_RWKV_REVIEW_REFRESH_INTERVAL
 
 
 def _rwkv_review_refresh_on_exit(deck_config: dict[str, object]) -> bool:
-    nested = _rwkv_other_config(deck_config)
-    if nested is not None:
-        value = nested.get("rwkv_review_refresh_on_exit")
-        if isinstance(value, bool):
-            return value
-
-    value = _rwkv_config_direct_value(
+    return _rwkv_bool_option(
         deck_config, "rwkvReviewRefreshOnExit", "rwkv_review_refresh_on_exit"
     )
-    return value if isinstance(value, bool) else False
 
 
 def _rwkv_review_instant_order_enabled(deck_config: dict[str, object]) -> bool:
-    nested = _rwkv_other_config(deck_config)
-    if nested is not None:
-        value = nested.get("rwkv_review_instant_order_enabled")
-        if isinstance(value, bool):
-            return value
-
-    value = _rwkv_config_direct_value(
+    return _rwkv_bool_option(
         deck_config,
         "rwkvReviewInstantOrderEnabled",
         "rwkv_review_instant_order_enabled",
     )
-    return value if isinstance(value, bool) else False
 
 
 def _rwkv_review_candidate_refresh_enabled(deck_config: dict[str, object]) -> bool:
-    nested = _rwkv_other_config(deck_config)
-    if nested is not None:
-        value = nested.get("rwkv_review_candidate_refresh_enabled")
-        if isinstance(value, bool):
-            return value
-
-    value = _rwkv_config_direct_value(
+    return _rwkv_bool_option(
         deck_config,
         "rwkvReviewCandidateRefreshEnabled",
         "rwkv_review_candidate_refresh_enabled",
     )
-    return value if isinstance(value, bool) else False
 
 
 def _rwkv_review_precompute_next_card(deck_config: dict[str, object]) -> bool:
+    return _rwkv_bool_option(
+        deck_config, "rwkvReviewPrecomputeNextCard", "rwkv_review_precompute_next_card"
+    )
+
+
+def _rwkv_option_values(
+    deck_config: dict[str, object], camel_key: str, snake_key: str
+) -> Iterator[object]:
+    # An invalid nested value must still allow a valid direct setting.
     nested = _rwkv_other_config(deck_config)
     if nested is not None:
-        value = nested.get("rwkv_review_precompute_next_card")
+        yield nested.get(snake_key)
+    yield _rwkv_config_direct_value(deck_config, camel_key, snake_key)
+
+
+def _rwkv_bool_option(
+    deck_config: dict[str, object],
+    camel_key: str,
+    snake_key: str,
+    *,
+    default: bool = False,
+) -> bool:
+    for value in _rwkv_option_values(deck_config, camel_key, snake_key):
         if isinstance(value, bool):
             return value
-
-    value = _rwkv_config_direct_value(
-        deck_config,
-        "rwkvReviewPrecomputeNextCard",
-        "rwkv_review_precompute_next_card",
-    )
-    return value if isinstance(value, bool) else False
+    return default
 
 
 def _rwkv_config_direct_value(
@@ -349,17 +312,28 @@ def _valid_rwkv_review_refresh_interval(value: object) -> bool:
     )
 
 
+_OTHER_CONFIG_KEYS = ("jschoreels.rwkv", "jschoreels.fsrs")
+
+
 def _rwkv_existing_other_config_key(root: Mapping[str, object]) -> str | None:
-    if isinstance(root.get("jschoreels.rwkv"), dict):
-        return "jschoreels.rwkv"
-    if isinstance(root.get("jschoreels.fsrs"), dict):
-        return "jschoreels.fsrs"
+    # Legacy callers look for any usable dictionary, even if an earlier key is invalid.
+    return next(
+        (key for key in _OTHER_CONFIG_KEYS if isinstance(root.get(key), dict)), None
+    )
+
+
+def _nested_rwkv_options(root: Mapping[str, object]) -> dict[str, object] | None:
+    # A present RWKV key shadows the older FSRS settings.
+    for key in _OTHER_CONFIG_KEYS:
+        if key in root:
+            value = root[key]
+            return value if isinstance(value, dict) else None
     return None
 
 
 def _rwkv_other_config(deck_config: dict[str, object]) -> dict[str, object] | None:
-    direct = deck_config.get("jschoreels.rwkv", deck_config.get("jschoreels.fsrs"))
-    if isinstance(direct, dict):
+    direct = _nested_rwkv_options(deck_config)
+    if direct is not None:
         return direct
 
     other = deck_config.get("other")
@@ -372,8 +346,7 @@ def _rwkv_other_config(deck_config: dict[str, object]) -> dict[str, object] | No
     else:
         return None
 
-    value = root.get("jschoreels.rwkv", root.get("jschoreels.fsrs"))
-    return value if isinstance(value, dict) else None
+    return _nested_rwkv_options(root) if root is not None else None
 
 
 def _json_object_from_text(text: str) -> dict[str, object] | None:
@@ -386,19 +359,13 @@ def _json_object_from_text(text: str) -> dict[str, object] | None:
 
 
 def _rwkv_review_min_intervening_reviews(deck_config: dict[str, object]) -> int:
-    nested = _rwkv_other_config(deck_config)
-    if nested is not None:
-        value = nested.get("rwkv_review_min_intervening_reviews")
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            return value
-
-    value = _rwkv_config_direct_value(
+    for value in _rwkv_option_values(
         deck_config,
         "rwkvReviewMinInterveningReviews",
         "rwkv_review_min_intervening_reviews",
-    )
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return value
+    ):
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
     return constants._DEFAULT_RWKV_REVIEW_MIN_INTERVENING_REVIEWS
 
 

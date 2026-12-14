@@ -124,6 +124,29 @@ def test_reviewer_rwkv_cache_skips_history_scan_when_collection_is_unchanged(
     assert restored_runtime.restored_cache_states == [b"runtime-cache"]
 
 
+def test_unchanged_collection_marker_requires_matching_last_review(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    rows = [(1000, 1, 10, 100, 2, 1234, 1, 3, 2500)]
+    reviewer = _rwkv_cache_reviewer(profile_folder=tmp_path, rows=rows)
+    monkeypatch.setattr(
+        cache_metadata, "_rwkv_collection_modified", lambda _reviewer: 45
+    )
+    monkeypatch.setattr(
+        models, "_rwkv_replay_semantics_key", lambda *_args, **_kwargs: "key"
+    )
+    unchanged = cache_metadata._rwkv_state_cache_collection_unchanged
+    metadata = {"collectionMod": 45, "replayKey": "key", "lastReviewId": 1000}
+    assert unchanged(reviewer, metadata)
+    rows.clear()
+    assert not unchanged(reviewer, metadata)
+    metadata["lastReviewId"] = 0
+    assert unchanged(reviewer, metadata)
+    rows.append((2000, 1, 10, 100, 2, 1234, 1, 3, 2500))
+    assert not unchanged(reviewer, metadata)
+
+
 def test_rwkv_historical_fingerprint_passes_stable_addon_preset_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

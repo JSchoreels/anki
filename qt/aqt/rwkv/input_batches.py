@@ -28,11 +28,12 @@ from aqt.rwkv import (
 )
 from aqt.rwkv.common import logger
 from aqt.rwkv.contracts import (
-    RwkvFirstReviewElapsedStateCacheKey,
+    RwkvFirstReviewElapsedStateCacheKey,  # noqa: F401
     RwkvReviewInputBatchBuild,
     RwkvReviewInputBatchCacheKey,
     RwkvStatsGraphCardFields,
 )
+from aqt.rwkv.settings import _rwkv_first_review_elapsed_state_cache_key  # noqa: F401
 from aqt.rwkv_types import RwkvReviewInput
 
 
@@ -424,15 +425,6 @@ def _rwkv_review_input_batch_cache_key(
         queue_context._rwkv_review_deck_scope_key(reviewer, deck_id),
         runtime_state._dynamic_desired_retention_generation,
         runtime_state._rwkv_study_queue_generation,
-    )
-
-
-def _rwkv_first_review_elapsed_state_cache_key(
-    reviewer: object,
-) -> RwkvFirstReviewElapsedStateCacheKey:
-    return tuple(
-        (item[0], bool(item[1]))
-        for item in settings._rwkv_first_review_elapsed_config_key(reviewer)
     )
 
 

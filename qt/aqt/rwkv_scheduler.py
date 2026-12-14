@@ -489,7 +489,6 @@ from aqt.rwkv.graph_inputs import (
 from aqt.rwkv.input_batches import (
     _cache_rwkv_review_input_batch_build,
     _cached_rwkv_review_input_batch_build,
-    _rwkv_first_review_elapsed_state_cache_key,
     _rwkv_review_card_ids_in_deck_scope,
     _rwkv_review_input_batch_build_from_backend_proto_response,
     _rwkv_review_input_batch_build_from_backend_response,
@@ -863,6 +862,7 @@ from aqt.rwkv.settings import (
     _rwkv_dynamic_preset_replay_enabled_for_collection,
     _rwkv_existing_other_config_key,
     _rwkv_first_review_elapsed_config_key,
+    _rwkv_first_review_elapsed_state_cache_key,
     _rwkv_other_config,
     _rwkv_review_active_deck_config,
     _rwkv_review_batch_size,

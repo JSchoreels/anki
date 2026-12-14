@@ -74,6 +74,8 @@ class _RwkvHistoricalReviewFingerprint(NamedTuple):
     history_prefix_is_valid: bool = False
 
 
+# Both graph representations follow the same positional row layout. Keep
+# the add-on dataclass and the compact batch tuple independently constructible.
 @dataclass(frozen=True)
 class RwkvStatsGraphCard:
     id: int
@@ -113,6 +115,9 @@ class RwkvStatsGraphCardFields(NamedTuple):
 
     def current_deck_id(self) -> int:
         return self.odid or self.did
+
+
+_StatsGraphCard = RwkvStatsGraphCard | RwkvStatsGraphCardFields
 
 
 @dataclass(frozen=True)

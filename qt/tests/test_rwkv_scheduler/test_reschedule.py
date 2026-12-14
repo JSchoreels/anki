@@ -11,6 +11,7 @@ import pytest
 
 from anki import scheduler_pb2
 from aqt import rwkv_scheduler
+from aqt.rwkv import input_batches
 from aqt.rwkv import prediction_batches as prediction_batches_module
 from aqt.rwkv_scheduler import (
     RwkvIntervalOverride,
@@ -121,14 +122,12 @@ def test_rwkv_reschedule_items_use_current_interval_and_s90() -> None:
     ]
 
 
-def test_rwkv_reschedule_uses_fixed_batch_size(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _reschedule_inputs(count: int) -> rwkv_scheduler.RwkvReviewInputBatchBuild:
     inputs = [
         (card_id, _rwkv_review_input(card_id=card_id, note_id=card_id + 1000))
-        for card_id in range(1, 130)
+        for card_id in range(1, count + 1)
     ]
-    input_build = rwkv_scheduler.RwkvReviewInputBatchBuild(
+    return rwkv_scheduler.RwkvReviewInputBatchBuild(
         inputs_by_batch_size={8192: inputs},
         loaded_rows=len(inputs),
         parsed_cards=len(inputs),
@@ -140,6 +139,12 @@ def test_rwkv_reschedule_uses_fixed_batch_size(
         load_elapsed_ms=0.0,
         candidate_elapsed_ms=0.0,
     )
+
+
+def test_rwkv_reschedule_uses_fixed_batch_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    input_build = _reschedule_inputs(129)
     prediction_batches: list[tuple[int, int]] = []
 
     def predict(
@@ -164,10 +169,67 @@ def test_rwkv_reschedule_uses_fixed_batch_size(
         predict,
     )
 
-    items = rwkv_scheduler._rwkv_review_reschedule_items_from_input_build(input_build)
+    progress = []
+    items = rwkv_scheduler._rwkv_review_reschedule_items_from_input_build(
+        input_build,
+        progress=lambda label, value, total: progress.append((value, total)),
+    )
 
     assert len(items) == 129
     assert prediction_batches == [(128, 128), (1, 128)]
+    assert progress == [(128, 129), (129, 129)]
+
+
+@pytest.mark.parametrize("with_token", [False, True])
+def test_unavailable_predictions_discard_partial_reschedule_and_allow_deck_fallback(
+    monkeypatch: pytest.MonkeyPatch, with_token: bool
+) -> None:
+    build = _reschedule_inputs(129)
+    decks = SimpleNamespace(
+        config_dict_for_deck_id=lambda did: {"rwkvReviewEnabled": True}
+    )
+    reviewer = SimpleNamespace(mw=SimpleNamespace(col=SimpleNamespace(decks=decks)))
+    token = SimpleNamespace(backend=object()) if with_token else None
+    monkeypatch.setattr(
+        prediction_batches_module,
+        "_reviewer_backend_accepts_review_inputs",
+        lambda backend: True,
+    )
+    monkeypatch.setattr(
+        input_batches,
+        "_rwkv_review_input_batches_for_deck_review_queue",
+        lambda **kwargs: build,
+    )
+
+    def predict(batch, *, batch_size, state_token=None):
+        assert state_token is token
+        if batch[0][0] == 129:
+            return None
+        return [
+            RwkvReviewPrediction(
+                retrievability=0.5, current_interval=10, current_s90=20
+            )
+        ] * len(batch)
+
+    monkeypatch.setattr(
+        prediction_batches_module, "_rwkv_review_predictions_for_inputs", predict
+    )
+    progress = []
+    assert (
+        rwkv_scheduler._rwkv_review_reschedule_items_for_deck(
+            reviewer,
+            100,
+            state_token=token,
+            progress=lambda label, value, total: progress.append((value, total)),
+        )
+        is None
+    )
+    assert progress == [(None, None), (128, 129)]
+
+    items = rwkv_scheduler._rwkv_review_reschedule_items_from_input_build(
+        build, state_token=token
+    )
+    assert items == (None if with_token else [])
 
 
 def test_rwkv_reschedule_card_ids_use_requested_deck_tree() -> None:

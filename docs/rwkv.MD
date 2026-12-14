@@ -1186,12 +1186,15 @@ It falls back to full state invalidation when an affected historical card moves
 to a different preset or when the affected cards cannot be identified safely.
 At profile startup, Anki invalidates any previous resident state immediately,
 then waits for automatic startup sync to finish before attempting the
-operational cache restore. When the saved collection modification marker and
-replay semantics still match, Anki verifies the persisted cache files directly
-and skips rebuilding the complete canonical history in Python. A missing or
-changed marker first computes the canonical retained-history fingerprint inside
-the Rust collection backend and asks it to validate the expected manifest
-identity. If Rust returns a match and the replay semantics also match, Anki
+operational cache restore. On a cold start, Anki can verify the persisted
+cache files directly when the saved collection modification marker, latest
+revlog ID and replay semantics match. Undo can leave the modification marker
+unchanged, so Anki checks the latest ID through the revlog index. Even an
+extra non-answer row triggers fingerprint validation. After the resident state
+has been invalidated, a disk restore always validates history, including when
+a resident fingerprint check has already failed. Anki first asks the Rust
+collection backend to validate the expected manifest identity against the
+canonical retained-history fingerprint. If Rust returns a match and the replay semantics also match, Anki
 verifies and restores the cache without transferring or
 materializing the review history in Python. A fingerprint mismatch or an
 unavailable backend falls back to the full canonical Python validation, which
@@ -2789,10 +2792,14 @@ encoded response for replay. Rust scans it once to select curve rows and
 decodes the model inputs one outer chunk at a time.
 Explicit first-review elapsed overrides, ignored review ids, and preserved
 learning-start cutoffs retain the same semantics. Deck-scoped and incremental
-replay continue to use the desktop builder and its caller-supplied prefix maps.
-If the native preparation call fails, a warning records the error and the desktop
-builder retries the full history. An interrupted call is re-raised, not retried;
-progress callbacks, which can cancel preparation, run before and after it.
+replay request chronological rows from the same Rust selector. It filters by
+card, home deck and review ID and applies Forget markers and history resets.
+The desktop builder applies the caller's prefix maps, ignored review IDs and
+learning-start cutoffs. Older backends without the row query use the desktop
+SQL selector.
+If full native preparation fails, Anki logs a warning and retries with the
+desktop builder. Interruptions propagate immediately. Progress callbacks can
+cancel preparation before or after a query.
 This changes neither the persisted cache format nor the model's replay math.
 
 Historical replay in the embedded Rust runtime batches feature encoding,

@@ -621,6 +621,20 @@ def _rwkv_state_cache_collection_unchanged(
     )
     if cached_mod is None or cached_mod != _rwkv_collection_modified(reviewer):
         return False
+    # Undo can leave the collection timestamp unchanged even across a restart.
+    # An indexed look at the revlog tail also catches a newly appended answer.
+    # A later non-answer conservatively falls back to fingerprint validation.
+    db = getattr(common._collection(reviewer), "db", None)
+    scalar = getattr(db, "scalar", None)
+    if not callable(scalar):
+        return False
+    try:
+        latest = scalar("select max(id) from revlog")
+    except Exception:
+        logger.debug("failed to read the last review for RWKV cache validation")
+        return False
+    if _int_value(metadata.get("lastReviewId")) != (0 if latest is None else latest):
+        return False
     replay_key = metadata.get("replayKey")
     try:
         current_replay_key = models._rwkv_replay_semantics_key(

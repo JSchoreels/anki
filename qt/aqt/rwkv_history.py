@@ -12,14 +12,46 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Sequence, Set
 from dataclasses import replace
+from typing import TypedDict
 
 from anki import scheduler_pb2
 from anki.errors import Interrupted
-from aqt import rwkv_scheduler as scheduler
+from aqt.rwkv import common, presets, settings
+from aqt.rwkv.contracts import RwkvFirstReviewElapsedSource
 from aqt.rwkv_history_rows import (
+    _RWKV_STATE_CACHE_CHECKPOINT_MAX_AGE_MILLIS,
     NativeReviewInputs,
     review_input_from_row,
 )
+from aqt.rwkv_types import (
+    RwkvHistoricalReviewInputs,
+    RwkvReviewInput,
+    RwkvStateCacheProgressCallback,
+    RwkvWarmUpProgress,
+)
+
+
+class _HistorySelection(TypedDict):
+    ignored_review_ids: Sequence[int]
+    dynamic_preset_replay: bool
+    stable_preset_ids: dict[str, int]
+    first_review_uses_creation_by_config_id: dict[int, bool]
+
+
+def history_selection(
+    reviewer: object, ignored_review_ids: Sequence[int]
+) -> _HistorySelection:
+    """Shared by the flattened fingerprint RPC and nested history requests."""
+    return _HistorySelection(
+        ignored_review_ids=ignored_review_ids,
+        dynamic_preset_replay=settings._rwkv_dynamic_preset_replay_enabled_for_collection(
+            reviewer
+        ),
+        stable_preset_ids=presets._rwkv_history_stable_preset_ids(reviewer),
+        first_review_uses_creation_by_config_id=presets._rwkv_first_review_uses_creation_by_config_id(
+            reviewer
+        ),
+    )
 
 
 def history_fingerprint_request(
@@ -27,14 +59,33 @@ def history_fingerprint_request(
 ) -> scheduler_pb2.RwkvHistoricalReviewFingerprintRequest:
     """The canonical history selection the full replay uses."""
     return scheduler_pb2.RwkvHistoricalReviewFingerprintRequest(
-        ignored_review_ids=sorted(ignored_review_ids),
-        dynamic_preset_replay=(
-            scheduler._rwkv_dynamic_preset_replay_enabled_for_collection(reviewer)
+        **history_selection(reviewer, sorted(ignored_review_ids))
+    )
+
+
+def _report_rwkv_review_input_prepare_progress(
+    progress: RwkvStateCacheProgressCallback | None,
+    *,
+    processed: int,
+    total: int,
+    started_at: float,
+) -> None:
+    if progress is None:
+        return
+
+    replay_progress = RwkvWarmUpProgress(
+        processed_reviews=processed,
+        total_reviews=total,
+    )
+    common._report_rwkv_state_cache_progress(
+        progress,
+        common._rwkv_replay_progress_label(
+            "Preparing RWKV review inputs",
+            replay_progress,
+            elapsed_seconds=time.monotonic() - started_at,
         ),
-        stable_preset_ids=scheduler._rwkv_history_stable_preset_ids(reviewer),
-        first_review_uses_creation_by_config_id=(
-            scheduler._rwkv_first_review_uses_creation_by_config_id(reviewer)
-        ),
+        min(processed, total),
+        total,
     )
 
 
@@ -46,18 +97,18 @@ def full_review_inputs(
     ],
     *,
     replay_key: str,
-    first_review_elapsed_source: scheduler.RwkvFirstReviewElapsedSource,
+    first_review_elapsed_source: RwkvFirstReviewElapsedSource,
     ignored_review_ids: Set[int],
     prepare_recovery_checkpoint: bool,
-    progress: scheduler.RwkvStateCacheProgressCallback | None,
+    progress: RwkvStateCacheProgressCallback | None,
     native_replay: bool = False,
     build_raw: Callable[[bytes], bytes] | None = None,
-) -> scheduler.RwkvHistoricalReviewInputs | None:
+) -> RwkvHistoricalReviewInputs | None:
     started = time.monotonic()
-    scheduler._report_rwkv_review_input_prepare_progress(
+    _report_rwkv_review_input_prepare_progress(
         progress, processed=0, total=0, started_at=started
     )
-    elapsed_source = scheduler.RwkvFirstReviewElapsedSource
+    elapsed_source = RwkvFirstReviewElapsedSource
     request = scheduler_pb2.RwkvHistoricalReviewInputsRequest(
         history=history_fingerprint_request(reviewer, ignored_review_ids),
         # An absent override selects each deck's policy; False explicitly
@@ -68,7 +119,7 @@ def full_review_inputs(
             else first_review_elapsed_source == elapsed_source.CARD_CREATION
         ),
         recovery_checkpoint_max_age_millis=(
-            scheduler._RWKV_STATE_CACHE_CHECKPOINT_MAX_AGE_MILLIS
+            _RWKV_STATE_CACHE_CHECKPOINT_MAX_AGE_MILLIS
             if prepare_recovery_checkpoint
             else None
         ),
@@ -87,13 +138,13 @@ def full_review_inputs(
     except Exception:
         # Preparation is read-only, so retrying through the established Python
         # builder is safe when native preset resolution cannot handle the input.
-        scheduler.logger.warning(
+        common.logger.warning(
             "Rust RWKV full history preparation failed; using Python replay builder",
             exc_info=True,
         )
         return None
     native_elapsed_ms = (time.monotonic() - started) * 1000
-    reviews: Sequence[scheduler.RwkvReviewInput] = (
+    reviews: Sequence[RwkvReviewInput] = (
         NativeReviewInputs(response.reviews, encoded=encoded)
         if native_replay
         else [review_input_from_row(row) for row in response.reviews]
@@ -102,8 +153,8 @@ def full_review_inputs(
 
     def history(
         metadata: scheduler_pb2.RwkvHistoricalReviewMetadata,
-    ) -> scheduler.RwkvHistoricalReviewInputs:
-        return scheduler.RwkvHistoricalReviewInputs(
+    ) -> RwkvHistoricalReviewInputs:
+        return RwkvHistoricalReviewInputs(
             reviews=[],
             review_ids=[],
             previous_review_id_by_card=dict(metadata.previous_review_id_by_card),
@@ -124,10 +175,10 @@ def full_review_inputs(
         # result.reviews and must not be copied into a second replay history.
         checkpoint = history(response.recovery_checkpoint)
         result.prepared_checkpoint_histories[checkpoint.review_count] = checkpoint
-    scheduler._report_rwkv_review_input_prepare_progress(
+    _report_rwkv_review_input_prepare_progress(
         progress, processed=len(reviews), total=len(reviews), started_at=started
     )
-    scheduler.logger.debug(
+    common.logger.debug(
         "RWKV full historical review inputs built in Rust: reviews=%s "
         "native_elapsed_ms=%.1f elapsed_ms=%.1f",
         len(reviews),

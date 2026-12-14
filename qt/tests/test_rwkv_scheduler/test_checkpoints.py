@@ -68,6 +68,7 @@ def test_historical_rwkv_inputs_prepare_checkpoint_without_rehashing(
         "_rwkv_history_hash_after_review",
         count_hashes,
     )
+    monkeypatch.setattr(replay, "_rwkv_history_hash_after_review", count_hashes)
 
     history = rwkv_scheduler._historical_rwkv_review_inputs(
         reviewer,
@@ -84,6 +85,78 @@ def test_historical_rwkv_inputs_prepare_checkpoint_without_rehashing(
     assert final.last_review_id == history.last_review_id
     assert final.review_count == history.review_count
     assert final.history_hash == history.history_hash
+
+
+def test_checkpoint_continues_from_prepared_maps_without_changing_them() -> None:
+    history = replace(_rwkv_checkpoint_test_history(5), deck_id=42)
+    prepared = replace(rwkv_scheduler._rwkv_history_prefix(history, 2), deck_id=42)
+    history = replace(history, prepared_checkpoint_histories={2: prepared})
+    cursor = cache_io._RwkvCheckpointHistoryCursor(history)
+
+    assert cursor.advance(2) is prepared
+    extended = cursor.advance(4)
+
+    _assert_rwkv_checkpoint_history_matches(prepared, _rwkv_checkpoint_test_history(2))
+    _assert_rwkv_checkpoint_history_matches(extended, _rwkv_checkpoint_test_history(4))
+    assert extended.deck_id == 42
+    with pytest.raises(ValueError, match="review count"):
+        cursor.advance(4)
+
+
+def test_checkpoint_snapshots_own_their_maps_and_only_count_supplied_rows() -> None:
+    history = replace(
+        _rwkv_checkpoint_test_history(5), deck_id=42, ignored_review_ids=(17,)
+    )
+    base = rwkv_scheduler._rwkv_history_prefix(history, 2)
+    suffix = rwkv_scheduler._rwkv_validated_history_suffix(history, base)
+    # A validated suffix still carries final metadata for the whole history.
+    standalone = rwkv_scheduler._rwkv_history_prefix(suffix, 3)
+    assert standalone.review_count == 3
+    assert standalone.review_count_by_card == {1: 2, 2: 1}
+    assert standalone.deck_id is None
+    assert standalone.ignored_review_ids == (17,)
+
+    prefixes = rwkv_scheduler._rwkv_history_with_suffix_prefixes(base, suffix, [3, 1])
+    assert prefixes[1].review_count_by_card == {1: 2, 2: 1}
+    assert prefixes[3].review_count_by_card == {1: 3, 2: 2}
+    prefixes[1].previous_interval_days_by_card.clear()
+    prefixes[1].previous_review_id_by_card.clear()
+    prefixes[1].review_count_by_card.clear()
+    _assert_rwkv_checkpoint_history_matches(prefixes[3], history)
+    _assert_rwkv_checkpoint_history_matches(base, _rwkv_checkpoint_test_history(2))
+
+
+def test_suffix_checkpoint_keeps_the_previous_interval_when_one_is_missing() -> None:
+    history = _rwkv_checkpoint_test_history(4)
+    base = rwkv_scheduler._rwkv_history_prefix(history, 2)
+    suffix = rwkv_scheduler._rwkv_validated_history_suffix(history, base)
+    suffix = replace(
+        suffix,
+        reviews=[replace(suffix.reviews[0], interval_days=None), suffix.reviews[1]],
+    )
+    snapshot = rwkv_scheduler._rwkv_history_with_suffix_prefix(base, suffix, 1)
+    cursor = rwkv_scheduler._RwkvCheckpointHistoryCursor(suffix, base_history=base)
+
+    assert snapshot.previous_interval_days_by_card == {1: 1, 2: 2}
+    assert snapshot.previous_review_id_by_card == {1: 3000, 2: 2000}
+    assert snapshot.review_count_by_card == {1: 2, 2: 1}
+    assert cursor.advance(1) == snapshot
+
+
+@pytest.mark.parametrize("mismatch", ["key", "ignored reviews"])
+def test_suffix_and_writer_require_matching_replay_history(mismatch: str) -> None:
+    history = _rwkv_checkpoint_test_history(3)
+    base = rwkv_scheduler._rwkv_history_prefix(history, 2)
+    suffix = rwkv_scheduler._rwkv_validated_history_suffix(history, base)
+    if mismatch == "key":
+        suffix = replace(suffix, replay_key="different")
+    else:
+        suffix = replace(suffix, ignored_review_ids=(17,))
+
+    with pytest.raises(ValueError, match="different"):
+        rwkv_scheduler._rwkv_history_with_suffix_prefix(base, suffix, 1)
+    with pytest.raises(ValueError, match="different"):
+        rwkv_scheduler._RwkvCheckpointHistoryCursor(suffix, base_history=base)
 
 
 def test_rwkv_checkpoint_prefixes_are_built_in_one_pass(
@@ -203,7 +276,7 @@ def test_rwkv_checkpoint_writer_builds_histories_on_demand(
         return rwkv_scheduler._rwkv_state_cache_checkpoint_entry(checkpoint_history)
 
     monkeypatch.setattr(
-        cache_io,
+        replay,
         "_rwkv_history_hash_after_review",
         count_hashes,
     )

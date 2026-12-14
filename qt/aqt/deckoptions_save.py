@@ -13,7 +13,7 @@ from anki.collection import Progress
 from anki.decks import UpdateDeckConfigs, UpdateDeckConfigsMode
 from aqt.deckoptions import DeckOptionsDialog
 from aqt.operations import CollectionSession
-from aqt.progress import ProgressBarUpdate, ProgressUpdate
+from aqt.progress import ProgressBarUpdate, ProgressUpdate, format_elapsed_time
 from aqt.utils import show_warning, tr
 
 
@@ -112,16 +112,6 @@ def deck_options_progress() -> Callable[[Progress, ProgressUpdate], None]:
     first_progress_at: float | None = None
     smoothed_remaining: float | None = None
     preset_started_at: dict[str, float] = {}
-
-    def format_elapsed_time(seconds: float) -> str:
-        seconds = int(max(seconds, 0))
-        minutes, seconds = divmod(seconds, 60)
-        hours, minutes = divmod(minutes, 60)
-        if hours:
-            return f"{hours}h {minutes:02d}m {seconds:02d}s"
-        if minutes:
-            return f"{minutes}m {seconds:02d}s"
-        return f"{seconds}s"
 
     def review_weighted_progress(progress: Any) -> tuple[int, float]:
         total_reviews = sum(

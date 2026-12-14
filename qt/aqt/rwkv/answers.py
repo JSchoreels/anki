@@ -420,24 +420,8 @@ def _rwkv_live_answer_replay_preset_id(
 def _rwkv_card_replay_preset_inputs(
     reviewer: object, card_id: int
 ) -> tuple[int, int] | None:
-    db = getattr(common._collection(reviewer), "db", None)
-    all_rows = getattr(db, "all", None)
-    if not callable(all_rows):
-        return None
     try:
-        rows = all_rows(
-            f"""
-select id, cid, 0, 0, ease, 0, type, cast(ivl as integer), cast(factor as integer)
-from revlog
-where cid = ?1
-  and {review_history._rwkv_historical_answer_sql_condition()}
-  and id > coalesce((select max(id) from revlog where cid = ?2 and type = 4 and ease = 0 and factor = 0), 0)
-  and id > coalesce((select {review_history._rwkv_history_reset_after_sql()} from cards c where c.id = ?1), 0)
-order by id
-""",
-            card_id,
-            card_id,
-        )
+        rows = review_history._historical_rwkv_review_rows(reviewer, card_ids=[card_id])
         retained = _benchmark_retained_historical_review_rows(rows)
     except Exception:
         logger.debug(

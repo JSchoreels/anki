@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import TypeVar
 
 from anki.scheduler.v3 import SchedulingState, SchedulingStates
+from aqt.progress import format_elapsed_time as _format_rwkv_progress_time
 from aqt.rwkv_recall import _valid_probability
 from aqt.rwkv_types import (
     RwkvReviewState,
@@ -187,17 +188,6 @@ def _rwkv_replay_progress_label(
     return " | ".join(parts)
 
 
-def _format_rwkv_progress_time(seconds: float) -> str:
-    seconds = int(max(seconds, 0))
-    minutes, seconds = divmod(seconds, 60)
-    hours, minutes = divmod(minutes, 60)
-    if hours:
-        return f"{hours}h {minutes:02d}m {seconds:02d}s"
-    if minutes:
-        return f"{minutes}m {seconds:02d}s"
-    return f"{seconds}s"
-
-
 def _report_rwkv_state_cache_progress(
     progress: RwkvStateCacheProgressCallback | None,
     label: str,
@@ -301,9 +291,7 @@ def _elapsed_seconds_since_review_time(last_review_time: object) -> int | None:
 
 
 def _card_for_id(reviewer: object, card_id: int) -> object | None:
-    mw = getattr(reviewer, "mw", None)
-    col = getattr(mw, "col", None)
-    get_card = getattr(col, "get_card", None)
+    get_card = getattr(_collection(reviewer), "get_card", None)
     if not callable(get_card):
         return None
 

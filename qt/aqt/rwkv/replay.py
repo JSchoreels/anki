@@ -10,6 +10,7 @@ import inspect
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any, cast
 
 from anki import scheduler_pb2
@@ -149,6 +150,111 @@ def _rwkv_recovery_checkpoint_review_counts(
     return [review_count] if 0 < review_count < len(review_ids) else []
 
 
+class _RwkvCheckpointHistoryCursor:
+    """Accumulate per-card state and the rolling hash once, in review order."""
+
+    def __init__(
+        self,
+        history: RwkvHistoricalReviewInputs,
+        *,
+        base_history: RwkvHistoricalReviewInputs | None = None,
+    ) -> None:
+        if base_history is not None and base_history.replay_key != history.replay_key:
+            raise ValueError("RWKV checkpoint histories use different replay semantics")
+        if (
+            base_history is not None
+            and base_history.ignored_review_ids != history.ignored_review_ids
+        ):
+            raise ValueError("RWKV checkpoint histories ignore different reviews")
+        self._history = history
+        self._processed_reviews = 0
+        self._has_base_history = base_history is not None
+        self._base_review_count = base_history.review_count if base_history else 0
+        self._load_history(base_history)
+
+    def _load_history(self, base_history: RwkvHistoricalReviewInputs | None) -> None:
+        self._previous_ids = (
+            dict(base_history.previous_review_id_by_card) if base_history else {}
+        )
+        self._previous_intervals = (
+            dict(base_history.previous_interval_days_by_card) if base_history else {}
+        )
+        self._review_counts = (
+            dict(base_history.review_count_by_card) if base_history else {}
+        )
+        self._history_hash = (
+            base_history.history_hash
+            if base_history
+            else _RWKV_STATE_CACHE_EMPTY_HISTORY_HASH
+        )
+
+    def snapshot(self, review_count: int) -> RwkvHistoricalReviewInputs:
+        """Return an independent prefix of the supplied rows, even for a suffix."""
+        prefix = self._advance(review_count, use_prepared=False)
+        return replace(
+            prefix,
+            previous_review_id_by_card=dict(prefix.previous_review_id_by_card),
+            previous_interval_days_by_card=dict(prefix.previous_interval_days_by_card),
+            review_count_by_card=dict(prefix.review_count_by_card),
+            deck_id=None,
+        )
+
+    def advance(self, review_count: int) -> RwkvHistoricalReviewInputs:
+        """Lend the synchronous checkpoint writer maps until its next advance."""
+        return self._advance(review_count, use_prepared=True)
+
+    def _advance(
+        self, review_count: int, *, use_prepared: bool
+    ) -> RwkvHistoricalReviewInputs:
+        if not self._processed_reviews < review_count <= len(self._history.reviews):
+            raise ValueError("invalid RWKV history checkpoint review count")
+
+        if use_prepared and not self._has_base_history:
+            if prepared := self._history.prepared_checkpoint_histories.get(
+                review_count
+            ):
+                self._processed_reviews = review_count
+                self._load_history(prepared)
+                return prepared
+            if review_count == len(self._history.reviews):
+                self._processed_reviews = review_count
+                return replace(
+                    self._history,
+                    reviews=[],
+                    review_ids=[],
+                    prepared_checkpoint_histories={},
+                )
+
+        for index in range(self._processed_reviews, review_count):
+            review_id = self._history.review_ids[index]
+            review = self._history.reviews[index]
+            card_id = review.identity.card_id
+            self._previous_ids[card_id] = review_id
+            if review.interval_days is not None:
+                self._previous_intervals[card_id] = review.interval_days
+            self._review_counts[card_id] = self._review_counts.get(card_id, 0) + 1
+            self._history_hash = _rwkv_history_hash_after_review(
+                self._history_hash,
+                review_id,
+                review,
+            )
+
+        self._processed_reviews = review_count
+        return RwkvHistoricalReviewInputs(
+            reviews=[],
+            review_ids=[],
+            previous_review_id_by_card=self._previous_ids,
+            previous_interval_days_by_card=self._previous_intervals,
+            review_count_by_card=self._review_counts,
+            last_review_id=self._history.review_ids[review_count - 1],
+            review_count=self._base_review_count + review_count,
+            deck_id=self._history.deck_id,
+            history_hash=self._history_hash,
+            replay_key=self._history.replay_key,
+            ignored_review_ids=self._history.ignored_review_ids,
+        )
+
+
 def _rwkv_history_prefix(
     history: RwkvHistoricalReviewInputs,
     review_count: int,
@@ -160,55 +266,7 @@ def _rwkv_history_prefixes(
     history: RwkvHistoricalReviewInputs,
     review_counts: Sequence[int],
 ) -> dict[int, RwkvHistoricalReviewInputs]:
-    requested_counts = sorted(set(review_counts))
-    if any(
-        not 0 < review_count <= len(history.reviews)
-        for review_count in requested_counts
-    ):
-        raise ValueError("invalid RWKV history checkpoint review count")
-    if not requested_counts:
-        return {}
-
-    results: dict[int, RwkvHistoricalReviewInputs] = {}
-    previous_ids: dict[int, int] = {}
-    previous_intervals: dict[int, int] = {}
-    counts_by_card: dict[int, int] = {}
-    history_hash = _RWKV_STATE_CACHE_EMPTY_HISTORY_HASH
-    next_requested_index = 0
-    for review_count, (review_id, review) in enumerate(
-        zip(history.review_ids, history.reviews, strict=True),
-        start=1,
-    ):
-        card_id = review.identity.card_id
-        previous_ids[card_id] = review_id
-        if review.interval_days is not None:
-            previous_intervals[card_id] = review.interval_days
-        counts_by_card[card_id] = counts_by_card.get(card_id, 0) + 1
-        history_hash = _rwkv_history_hash_after_review(
-            history_hash,
-            review_id,
-            review,
-        )
-
-        if review_count != requested_counts[next_requested_index]:
-            continue
-        results[review_count] = RwkvHistoricalReviewInputs(
-            reviews=[],
-            review_ids=[],
-            previous_review_id_by_card=dict(previous_ids),
-            previous_interval_days_by_card=dict(previous_intervals),
-            review_count_by_card=dict(counts_by_card),
-            last_review_id=review_id,
-            review_count=review_count,
-            history_hash=history_hash,
-            replay_key=history.replay_key,
-            ignored_review_ids=history.ignored_review_ids,
-        )
-        next_requested_index += 1
-        if next_requested_index == len(requested_counts):
-            break
-
-    return results
+    return _checkpoint_prefixes(history, review_counts)
 
 
 def _rwkv_history_with_suffix_prefix(
@@ -228,58 +286,27 @@ def _rwkv_history_with_suffix_prefixes(
     suffix: RwkvHistoricalReviewInputs,
     suffix_review_counts: Sequence[int],
 ) -> dict[int, RwkvHistoricalReviewInputs]:
-    requested_counts = sorted(set(suffix_review_counts))
-    if any(
-        not 0 < review_count <= len(suffix.reviews) for review_count in requested_counts
-    ):
-        raise ValueError("invalid RWKV checkpoint suffix review count")
-    if not requested_counts:
+    return _checkpoint_prefixes(suffix, suffix_review_counts, base_history=base)
+
+
+def _checkpoint_prefixes(
+    history: RwkvHistoricalReviewInputs,
+    review_counts: Sequence[int],
+    *,
+    base_history: RwkvHistoricalReviewInputs | None = None,
+) -> dict[int, RwkvHistoricalReviewInputs]:
+    counts = sorted(set(review_counts))
+    if not counts:
         return {}
-    previous_ids = dict(base.previous_review_id_by_card)
-    previous_intervals = dict(base.previous_interval_days_by_card)
-    review_counts = dict(base.review_count_by_card)
-    if base.replay_key != suffix.replay_key:
-        raise ValueError("RWKV checkpoint histories use different replay semantics")
-    if base.ignored_review_ids != suffix.ignored_review_ids:
-        raise ValueError("RWKV checkpoint histories ignore different reviews")
+    if counts[0] <= 0 or counts[-1] > len(history.reviews):
+        if base_history is not None:
+            raise ValueError("invalid RWKV checkpoint suffix review count")
+        raise ValueError("invalid RWKV history checkpoint review count")
+    if counts[-1] > len(history.review_ids):
+        raise ValueError("missing RWKV checkpoint review IDs")
 
-    results: dict[int, RwkvHistoricalReviewInputs] = {}
-    history_hash = base.history_hash
-    next_requested_index = 0
-    for suffix_review_count, (review_id, review) in enumerate(
-        zip(suffix.review_ids, suffix.reviews, strict=True),
-        start=1,
-    ):
-        card_id = review.identity.card_id
-        previous_ids[card_id] = review_id
-        if review.interval_days is not None:
-            previous_intervals[card_id] = review.interval_days
-        review_counts[card_id] = review_counts.get(card_id, 0) + 1
-        history_hash = _rwkv_history_hash_after_review(
-            history_hash,
-            review_id,
-            review,
-        )
-
-        if suffix_review_count != requested_counts[next_requested_index]:
-            continue
-        results[suffix_review_count] = RwkvHistoricalReviewInputs(
-            reviews=[],
-            review_ids=[],
-            previous_review_id_by_card=dict(previous_ids),
-            previous_interval_days_by_card=dict(previous_intervals),
-            review_count_by_card=dict(review_counts),
-            last_review_id=review_id,
-            review_count=base.review_count + suffix_review_count,
-            history_hash=history_hash,
-            replay_key=base.replay_key,
-            ignored_review_ids=base.ignored_review_ids,
-        )
-        next_requested_index += 1
-        if next_requested_index == len(requested_counts):
-            break
-
-    return results
+    cursor = _RwkvCheckpointHistoryCursor(history, base_history=base_history)
+    return {count: cursor.snapshot(count) for count in counts}
 
 
 def _rwkv_validated_history_suffix(

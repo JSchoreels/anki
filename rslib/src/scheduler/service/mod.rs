@@ -1202,6 +1202,36 @@ impl crate::services::SchedulerService for Collection {
         Collection::rwkv_historical_review_inputs(self, input)
     }
 
+    fn rwkv_historical_review_rows(
+        &mut self,
+        input: scheduler::RwkvHistoricalReviewRowsRequest,
+    ) -> Result<scheduler::RwkvHistoricalReviewRowsResponse> {
+        let card_ids = input.card_ids.into_iter().map(CardId).collect::<Vec<_>>();
+        let scope = crate::storage::RwkvHistoryScope {
+            card_ids: &card_ids,
+            deck_ids: &input.deck_ids,
+            after_review_id: input.after_review_id,
+            include_new_cards: input.include_new_cards,
+        };
+        let rows = self
+            .storage
+            .rwkv_historical_review_rows_unretained(&[], scope)?
+            .into_iter()
+            .map(|row| scheduler::rwkv_historical_review_rows_response::Row {
+                review_id: row.review_id,
+                card_id: row.card_id,
+                note_id: row.note_id,
+                deck_id: row.deck_id,
+                ease: row.ease,
+                duration_millis: row.duration_millis,
+                review_kind: row.review_kind,
+                interval_days: row.interval_days,
+                ease_factor: row.ease_factor,
+            })
+            .collect();
+        Ok(scheduler::RwkvHistoricalReviewRowsResponse { rows })
+    }
+
     fn rwkv_answer_time_history_features(
         &mut self,
         input: anki_proto::scheduler::RwkvAnswerTimeHistoryFeaturesRequest,

@@ -256,10 +256,10 @@ def test_record_reviewer_answer_uses_replay_preset_when_live_routing_differs(
             return None
 
         def all(self, sql: str, *args: object) -> list[tuple[int, ...]]:
-            assert args == (1, 1)
-            assert "where cid = ?" in sql
-            assert "type = 4 and ease = 0 and factor = 0" in sql
-            assert rwkv_scheduler._rwkv_historical_answer_sql_condition() in sql
+            assert args == ()
+            assert "and r.cid in (1)" in sql
+            assert "where cid in (1) and type = 4 and ease = 0 and factor = 0" in sql
+            assert rwkv_scheduler._rwkv_historical_answer_sql_condition("r") in sql
             reset_id = max(
                 row[0] for row in rows if (row[6], row[4], row[8]) == (4, 0, 0)
             )

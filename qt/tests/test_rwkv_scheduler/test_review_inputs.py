@@ -13,7 +13,15 @@ import pytest
 
 import anki.collection
 from anki import scheduler_pb2
-from anki.consts import CARD_TYPE_LRN, CARD_TYPE_RELEARNING, QUEUE_TYPE_REV, CardType
+from anki.consts import (
+    CARD_TYPE_LRN,
+    CARD_TYPE_RELEARNING,
+    CARD_TYPE_REV,
+    QUEUE_TYPE_DAY_LEARN_RELEARN,
+    QUEUE_TYPE_REV,
+    QUEUE_TYPE_SUSPENDED,
+    CardType,
+)
 from anki.decks import DeckId
 from aqt import rwkv_scheduler
 from aqt.rwkv import constants, input_batches, input_rows, queue_context
@@ -629,6 +637,115 @@ def test_rwkv_review_input_uses_creation_time_with_legacy_flag_off() -> None:
     assert review_input.current_normal_state_kind == "new"
     assert review_input.current_elapsed_days == 1
     assert review_input.current_elapsed_seconds == 90_000
+
+
+@pytest.mark.parametrize(
+    ("card_type", "queue", "review_step", "kind"),
+    [
+        (CARD_TYPE_REV, QUEUE_TYPE_SUSPENDED, False, "review"),
+        (CARD_TYPE_LRN, QUEUE_TYPE_DAY_LEARN_RELEARN, False, "learning"),
+        (CARD_TYPE_RELEARNING, QUEUE_TYPE_REV, True, "relearning"),
+    ],
+)
+def test_graph_inputs_preserve_filtered_deck_and_review_timing(
+    monkeypatch, card_type, queue, review_step, kind
+):
+    now = 42 * 86_400 + 100
+    monkeypatch.setattr(time, "time", lambda: float(now))
+    row = (
+        1,
+        2,
+        3,
+        4,
+        card_type,
+        queue,
+        7,
+        8,
+        9,
+        2500,
+        11,
+        12,
+        f'{{"lrt": {now - 4000}}}',
+        None,
+        review_step,
+    )
+    fields = rwkv_scheduler._stats_graph_card_fields_from_row(row)
+    card = rwkv_scheduler._stats_graph_card_from_row(row)
+    assert isinstance(fields, tuple)
+    assert card == rwkv_scheduler.RwkvStatsGraphCard(
+        id=1,
+        nid=2,
+        did=3,
+        odid=4,
+        type=card_type,
+        queue=queue,
+        due=7,
+        odue=8,
+        ivl=9,
+        factor=2500,
+        reps=11,
+        lapses=12,
+        last_review_time=now - 4000,
+        review_queue_step=review_step,
+    )
+    options = dict(
+        deck_config={"id": 1000, "desiredRetention": 0.83},
+        timing=SimpleNamespace(days_elapsed=42, next_day_at=43 * 86_400),
+        resolved_preset_id="999",
+    )
+    compact = rwkv_scheduler._rwkv_review_input_for_stats_graph_fields(
+        fields=fields, **options
+    )
+    assert compact == rwkv_scheduler._rwkv_review_input_for_stats_graph_card(
+        card=card, include_suspended_review=True, **options
+    )
+    assert compact.identity == RwkvReviewIdentity(
+        card_id=1, note_id=2, deck_id=4, preset_id=999
+    )
+    assert compact.card_queue == queue
+    assert compact.current_normal_state_kind == kind
+    assert compact.current_elapsed_days == 1
+    assert compact.current_elapsed_seconds == 4000
+    assert compact.target_retentions == (0.83,) * 4
+    if queue == QUEUE_TYPE_SUSPENDED:
+        assert (
+            rwkv_scheduler._rwkv_review_input_for_stats_graph_card(card=card, **options)
+            is None
+        )
+
+
+def test_graph_input_accepts_precomputed_missing_timing_without_recalculating():
+    row = (
+        1,
+        2,
+        3,
+        0,
+        CARD_TYPE_REV,
+        QUEUE_TYPE_SUSPENDED,
+        7,
+        0,
+        9,
+        2500,
+        5,
+        1,
+        '{"lrt": 20}',
+    )
+    card = rwkv_scheduler._stats_graph_card_from_row(row)
+    fields = rwkv_scheduler._stats_graph_card_fields_from_row(row)
+    options = dict(
+        deck_config={"id": 1000},
+        timing=SimpleNamespace(days_elapsed=42, next_day_at=43 * 86_400),
+        state_fields=(None, None, None, None),
+    )
+    compact = rwkv_scheduler._rwkv_review_input_for_stats_graph_fields(
+        fields=fields, **options
+    )
+    assert compact == rwkv_scheduler._rwkv_review_input_for_stats_graph_card(
+        card=card, **options
+    )
+    assert compact.current_state_kind is None
+    assert compact.current_elapsed_days is None
+    assert compact.current_elapsed_seconds is None
 
 
 def test_rwkv_stats_graph_review_input_uses_exact_elapsed_seconds(

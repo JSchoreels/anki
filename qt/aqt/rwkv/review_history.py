@@ -24,6 +24,11 @@ from aqt.rwkv_cache_codec import (
     _rwkv_history_hash_after_review,
     _rwkv_history_hash_is_valid,
 )
+from aqt.rwkv_history import (
+    _report_rwkv_review_input_prepare_progress,
+    full_review_inputs,
+    history_selection,
+)
 from aqt.rwkv_history_rows import (
     _benchmark_retained_historical_review_starts,
     _benchmark_retained_historical_review_state,
@@ -41,8 +46,13 @@ from aqt.rwkv_types import (
     RwkvReviewInput,
     RwkvReviewState,
     RwkvStateCacheProgressCallback,
-    RwkvWarmUpProgress,
 )
+
+_FORGET_MARKER_SQL = "type = 4 and ease = 0 and factor = 0"
+
+
+def _last_forget_sql(card_id: str) -> str:
+    return f"coalesce((select max(id) from revlog where cid = {card_id} and {_FORGET_MARKER_SQL}), 0)"
 
 
 def _rwkv_historical_answer_sql_condition(alias: str | None = None) -> str:
@@ -90,14 +100,7 @@ def _rwkv_historical_review_fingerprint(
     start = time.monotonic()
     try:
         response = fingerprint(
-            ignored_review_ids=ignored_review_ids,
-            dynamic_preset_replay=(
-                settings._rwkv_dynamic_preset_replay_enabled_for_collection(reviewer)
-            ),
-            stable_preset_ids=presets._rwkv_history_stable_preset_ids(reviewer),
-            first_review_uses_creation_by_config_id=(
-                presets._rwkv_first_review_uses_creation_by_config_id(reviewer)
-            ),
+            **history_selection(reviewer, ignored_review_ids),
             expected_identity=(
                 scheduler_pb2.RwkvHistoricalReviewIdentity(
                     last_review_id=expected_identity.last_review_id,
@@ -222,8 +225,6 @@ def _historical_rwkv_review_inputs(  # noqa: PLR0913
         backend = getattr(common._collection(reviewer), "_backend", None)
         build_history = getattr(backend, "rwkv_historical_review_inputs", None)
         if callable(build_history):
-            from aqt.rwkv_history import full_review_inputs
-
             native_history = full_review_inputs(
                 reviewer,
                 build_history,
@@ -352,18 +353,20 @@ def _historical_rwkv_review_inputs(  # noqa: PLR0913
     )
     deck_config_elapsed_ms = (time.monotonic() - deck_config_start) * 1000
     preset_start = time.monotonic()
-    preset_id_by_card = presets._historical_deck_config_ids_by_card(
-        reviewer,
-        (row for _index, row, _state in retained_rows()),
-        deck_configs_by_deck_id=deck_configs_by_deck_id,
-    )
-    preset_id_by_card.update(
-        presets._resolved_fsrs_preset_ids(
+    # Resolve each static preset once per card. Dynamic rules below can still
+    # select a different preset at each point in the card's history.
+    preset_id_by_card = {
+        card_id: presets._stable_preset_id(str(config_id))
+        if config_id is not None
+        else None
+        for card_id, config_id in presets._historical_deck_config_ids_by_card(
             reviewer,
-            _historical_rwkv_review_card_ids(
-                row for _index, row, _state in retained_rows()
-            ),
-        )
+            (row for _index, row, _state in retained_rows()),
+            deck_configs_by_deck_id=deck_configs_by_deck_id,
+        ).items()
+    }
+    preset_id_by_card.update(
+        presets._preset_ids_for_card_ids(reviewer, list(preset_id_by_card))
     )
     preset_elapsed_ms = (time.monotonic() - preset_start) * 1000
     reviews: list[RwkvReviewInput] = []
@@ -498,15 +501,10 @@ def _historical_rwkv_review_inputs(  # noqa: PLR0913
             review_count=review_count_so_far,
         )
         if historical_preset_id is not None:
-            base_preset_id: int | str | None = historical_preset_id
+            preset_id: int | None = presets._stable_preset_id(historical_preset_id)
             historical_preset_rule_matches += 1
         else:
-            base_preset_id = preset_id_by_card[card_id]
-        preset_id = (
-            presets._stable_preset_id(str(base_preset_id))
-            if base_preset_id is not None
-            else None
-        )
+            preset_id = preset_id_by_card[card_id]
         previous_ids[card_id] = review_id
         previous_intervals[card_id] = interval_days
         review_counts[card_id] = review_count_so_far + 1
@@ -665,7 +663,7 @@ join revlog r on r.id = (
   select latest.id from revlog latest
   where latest.cid = c.id
     and {_rwkv_historical_answer_sql_condition("latest")}
-    and latest.id > coalesce((select max(id) from revlog where cid = c.id and type = 4 and ease = 0 and factor = 0), 0)
+    and latest.id > {_last_forget_sql("c.id")}
     and latest.id > ({_rwkv_history_reset_after_sql()})
     {ignored_clause}
   order by latest.id desc limit 1
@@ -682,32 +680,6 @@ where c.type = 0
         return {}
 
 
-def _report_rwkv_review_input_prepare_progress(
-    progress: RwkvStateCacheProgressCallback | None,
-    *,
-    processed: int,
-    total: int,
-    started_at: float,
-) -> None:
-    if progress is None:
-        return
-
-    replay_progress = RwkvWarmUpProgress(
-        processed_reviews=processed,
-        total_reviews=total,
-    )
-    common._report_rwkv_state_cache_progress(
-        progress,
-        common._rwkv_replay_progress_label(
-            "Preparing RWKV review inputs",
-            replay_progress,
-            elapsed_seconds=time.monotonic() - started_at,
-        ),
-        min(processed, total),
-        total,
-    )
-
-
 def _historical_rwkv_review_rows(
     reviewer: object,
     *,
@@ -718,8 +690,77 @@ def _historical_rwkv_review_rows(
     exclude_new: bool = False,
 ) -> list[Sequence[object]]:
     col = common._collection(reviewer)
-    db = getattr(col, "db", None)
-    all_rows = getattr(db, "all", None)
+    if card_ids is not None:
+        card_ids = [
+            card_id
+            for value in card_ids
+            if (card_id := common._valid_card_id(value)) is not None
+        ]
+        # In a backend request an empty ID list selects the entire collection.
+        if not card_ids:
+            return []
+    if limit is not None and limit <= 0:
+        return []
+    deck_ids = _deck_tree_ids(reviewer, deck_id)
+    start = time.monotonic()
+    logger.debug(
+        "RWKV historical review rows query started: after_review_id=%s deck_id=%s",
+        after_review_id,
+        deck_id,
+    )
+    read = getattr(getattr(col, "_backend", None), "rwkv_historical_review_rows", None)
+    if callable(read):
+        selected = read(
+            scheduler_pb2.RwkvHistoricalReviewRowsRequest(
+                card_ids=card_ids or (),
+                deck_ids=deck_ids,
+                after_review_id=after_review_id,
+                include_new_cards=not exclude_new,
+            )
+        )
+        rows: list[Sequence[object]] = [
+            (
+                row.review_id,
+                row.card_id,
+                row.note_id,
+                row.deck_id,
+                row.ease,
+                row.duration_millis,
+                row.review_kind,
+                row.interval_days,
+                row.ease_factor,
+            )
+            for row in (selected if limit is None else selected[:limit])
+        ]
+    else:
+        rows = _historical_review_rows_from_db(
+            col,
+            after_review_id=after_review_id,
+            deck_ids=deck_ids,
+            card_ids=card_ids,
+            limit=limit,
+            exclude_new=exclude_new,
+        )
+
+    logger.debug(
+        "RWKV historical review rows query finished: rows=%s elapsed_ms=%.1f",
+        len(rows),
+        (time.monotonic() - start) * 1000,
+    )
+    return rows
+
+
+def _historical_review_rows_from_db(
+    col: object | None,
+    *,
+    after_review_id: int | None,
+    deck_ids: Sequence[int],
+    card_ids: Sequence[int] | None,
+    limit: int | None,
+    exclude_new: bool,
+) -> list[Sequence[object]]:
+    """Compatibility path for collections without the scoped history RPC."""
+    all_rows = getattr(getattr(col, "db", None), "all", None)
     if not callable(all_rows):
         return []
 
@@ -732,19 +773,11 @@ def _historical_rwkv_review_rows(
     else:
         after_clause = ""
         reset_card_clause = ""
-    deck_ids = _deck_tree_ids(reviewer, deck_id)
     effective_deck_sql = "(case when c.odid != 0 then c.odid else c.did end)"
     deck_clause = f"and {effective_deck_sql} in {ids2str(deck_ids)}" if deck_ids else ""
     if card_ids is not None:
-        valid_card_ids = [
-            card_id
-            for value in card_ids
-            if (card_id := common._valid_card_id(value)) is not None
-        ]
-        if not valid_card_ids:
-            return []
-        card_clause = f"and r.cid in {ids2str(valid_card_ids)}"
-        reset_card_clause += f"cid in {ids2str(valid_card_ids)} and "
+        card_clause = f"and r.cid in {ids2str(card_ids)}"
+        reset_card_clause += f"cid in {ids2str(card_ids)} and "
     else:
         card_clause = ""
     limit_clause = f"limit {max(0, limit)}" if limit is not None else ""
@@ -767,7 +800,7 @@ join cards c on c.id = r.cid
 left join (
   select cid, max(id) as reset_id
   from revlog
-  where {reset_card_clause}type = 4 and ease = 0 and factor = 0
+  where {reset_card_clause}{_FORGET_MARKER_SQL}
   group by cid
 ) resets on resets.cid = r.cid
 where {_rwkv_historical_answer_sql_condition("r")}
@@ -780,23 +813,9 @@ where {_rwkv_historical_answer_sql_condition("r")}
 order by r.id, r.cid
 {limit_clause}
 """
-    start = time.monotonic()
-    logger.debug(
-        "RWKV historical review rows query started: after_review_id=%s deck_id=%s",
-        after_review_id,
-        deck_id,
-    )
     if after_review_id is not None:
-        rows = all_rows(sql, after_review_id)
-    else:
-        rows = all_rows(sql)
-
-    logger.debug(
-        "RWKV historical review rows query finished: rows=%s elapsed_ms=%.1f",
-        len(rows),
-        (time.monotonic() - start) * 1000,
-    )
-    return rows
+        return all_rows(sql, after_review_id)
+    return all_rows(sql)
 
 
 def _historical_rwkv_review_count_through(
@@ -861,7 +880,7 @@ left join (
   select cid, max(id) as reset_id
   from revlog
   where cid in {ids2str(card_ids)}
-    and type = 4 and ease = 0 and factor = 0
+    and {_FORGET_MARKER_SQL}
   group by cid
 ) resets on resets.cid = r.cid
 where r.cid in {ids2str(card_ids)}

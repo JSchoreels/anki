@@ -171,6 +171,33 @@ service SchedulerService {
   rpc ActiveRwkvTestFolds(generic.Int64) returns (ReviewCalibrationFolds);
   rpc RwkvHistoricalReviewCount(RwkvHistoricalReviewCountRequest)
       returns (generic.Int64);
+  // Eligible answers after resets, before applying learning starts or ignored
+  // review IDs. The caller can resume a replay from its own per-card state.
+  rpc RwkvHistoricalReviewRows(RwkvHistoricalReviewRowsRequest)
+      returns (RwkvHistoricalReviewRowsResponse);
+}
+
+message RwkvHistoricalReviewRowsRequest {
+  // An empty list means no restriction. Deck IDs refer to the home deck.
+  repeated int64 card_ids = 1;
+  repeated int64 deck_ids = 2;
+  optional int64 after_review_id = 3;
+  bool include_new_cards = 4;
+}
+
+message RwkvHistoricalReviewRowsResponse {
+  message Row {
+    int64 review_id = 1;
+    int64 card_id = 2;
+    int64 note_id = 3;
+    int64 deck_id = 4;
+    int64 ease = 5;
+    int64 duration_millis = 6;
+    int64 review_kind = 7;
+    int64 interval_days = 8;
+    int64 ease_factor = 9;
+  }
+  repeated Row rows = 1;
 }
 
 message ReviewCalibrationFolds {

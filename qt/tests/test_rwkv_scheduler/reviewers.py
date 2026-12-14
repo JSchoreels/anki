@@ -486,6 +486,9 @@ def _rwkv_cache_reviewer(
             if "select crt from col" in sql:
                 assert args == ()
                 return 12345
+            if sql == "select max(id) from revlog":
+                assert not args
+                return max((row[0] for row in rows), default=None)
             if "sample_role =" in sql:
                 assert len(args) == 2
                 last_review_id, sample_role = args

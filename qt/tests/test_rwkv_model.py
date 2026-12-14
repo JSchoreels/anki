@@ -1356,9 +1356,11 @@ def test_states_built_on_the_previous_model_rebuild_once(
     assert old_replay_key != new_replay_key
     assert old_model_key["sha256"] != new_model_key["sha256"]
     assert not rwkv_scheduler._rwkv_state_cache_model_usable(old_model_key)
-    reviewer = SimpleNamespace()
-    old_metadata = {"collectionMod": 7, "replayKey": old_replay_key}
-    new_metadata = {"collectionMod": 7, "replayKey": new_replay_key}
+    db = SimpleNamespace(scalar=lambda _sql: 123)
+    reviewer = SimpleNamespace(mw=SimpleNamespace(col=SimpleNamespace(db=db)))
+    history = {"collectionMod": 7, "lastReviewId": 123}
+    old_metadata = {**history, "replayKey": old_replay_key}
+    new_metadata = {**history, "replayKey": new_replay_key}
     assert not rwkv_scheduler._rwkv_state_cache_collection_unchanged(
         reviewer, old_metadata
     )

@@ -18,6 +18,17 @@ from aqt.utils import disable_help_button, tr
 ##########################################################################
 
 
+def format_elapsed_time(seconds: float) -> str:
+    seconds = int(max(seconds, 0))
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m {seconds:02d}s"
+    if minutes:
+        return f"{minutes}m {seconds:02d}s"
+    return f"{seconds}s"
+
+
 class ProgressManager:
     def __init__(self, mw: aqt.AnkiQt) -> None:
         self.mw = mw

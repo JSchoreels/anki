@@ -6,8 +6,8 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
-from typing import cast
+from collections.abc import Callable, Sequence
+from typing import TypeVar, cast
 
 from aqt.rwkv import backend_access, common, constants, runtime_state, scheduling_states
 from aqt.rwkv.backend_access import _BackendWaitBudget
@@ -25,6 +25,96 @@ from aqt.rwkv_types import (
     RwkvReviewPredictionRequest,
 )
 
+_Result = TypeVar("_Result")
+_Card = TypeVar("_Card")
+
+
+def _with_current_backend(
+    operation: Callable[[RwkvReviewerBackend], _Result],
+    *,
+    label: str,
+    state_token: _ReviewerBackendPredictionStateToken | None,
+    expected_backend: RwkvReviewerBackend | None = None,
+    wait_for_access: bool = False,
+    wait_budget: _BackendWaitBudget | None = None,
+) -> _Result | None:
+    """Check the same backend state before and after the entire prediction."""
+    with backend_access._try_reviewer_backend_prediction_access(
+        expected_backend=expected_backend,
+        expected_state_token=state_token,
+        wait_for_access=wait_for_access,
+        wait_budget=wait_budget,
+    ) as backend:
+        if backend is None:
+            logger.debug("RWKV %s skipped: backend busy", label)
+            if state_token is not None:
+                backend_access._raise_reviewer_backend_prediction_unavailable(
+                    state_token
+                )
+            return None
+        generation = backend_access._reviewer_backend_state_generation(backend)
+        result = operation(backend)
+        if backend_access._reviewer_backend_prediction_access_is_current(
+            backend,
+            expected_state_generation=generation,
+            expected_state_token=state_token,
+        ):
+            return result
+        if state_token is not None:
+            raise _ReviewerBackendPredictionAborted
+        return None
+
+
+def _fill_prediction_misses(
+    cached: RwkvCachedReviewPredictions,
+    *,
+    backend: RwkvReviewerBackend,
+    batch_size: int,
+    label: str,
+    full_predictions: bool = False,
+) -> int:
+    """Fill just the missing positions and return the runtime batch size."""
+    predictions, requests_by_index, cache_hits = cached
+    if full_predictions:
+        predict = _predict_review_requests
+        runtime_batch_size = batch_size
+        configured = ""
+    else:
+        predict = _predict_retrievability_requests
+        runtime_batch_size = _rwkv_retrievability_batch_size(batch_size)
+        configured = f" configured_batch_size={batch_size}"
+
+    for offset in range(0, len(requests_by_index), runtime_batch_size):
+        batch = requests_by_index[offset : offset + runtime_batch_size]
+        start = time.monotonic()
+        logger.debug(
+            "RWKV review %s batch started: missing_offset=%s size=%s batch_size=%s%s cache_hits=%s",
+            label,
+            offset,
+            len(batch),
+            runtime_batch_size,
+            configured,
+            cache_hits,
+        )
+        results = predict([request for _, request in batch], backend=backend)
+        predict_elapsed_ms = (time.monotonic() - start) * 1000
+        if len(results) != len(batch):
+            raise ValueError("RWKV batch prediction count mismatch")
+        for (index, _), prediction in zip(batch, results, strict=True):
+            predictions[index] = prediction
+        logger.debug(
+            "RWKV review %s batch processed: missing_offset=%s size=%s batch_size=%s%s "
+            "predict_elapsed_ms=%.1f elapsed_ms=%.1f",
+            label,
+            offset,
+            len(batch),
+            runtime_batch_size,
+            configured,
+            predict_elapsed_ms,
+            (time.monotonic() - start) * 1000,
+        )
+    return runtime_batch_size
+
 
 def _rwkv_review_scores_for_candidates(
     candidates: Sequence[RwkvReviewCandidate],
@@ -32,31 +122,14 @@ def _rwkv_review_scores_for_candidates(
     batch_size: int,
     state_token: _ReviewerBackendPredictionStateToken | None = None,
 ) -> list[tuple[int, float]]:
-    with backend_access._try_reviewer_backend_prediction_access(
-        expected_state_token=state_token,
-    ) as backend:
-        if backend is None:
-            logger.debug("RWKV candidate scoring skipped: backend busy")
-            if state_token is not None:
-                backend_access._raise_reviewer_backend_prediction_unavailable(
-                    state_token
-                )
-            return []
-        state_generation = backend_access._reviewer_backend_state_generation(backend)
-        scores = _rwkv_review_scores_for_candidates_with_backend(
-            candidates,
-            batch_size=batch_size,
-            backend=backend,
-        )
-        if backend_access._reviewer_backend_prediction_access_is_current(
-            backend,
-            expected_state_generation=state_generation,
-            expected_state_token=state_token,
-        ):
-            return scores
-        if state_token is not None:
-            raise _ReviewerBackendPredictionAborted
-        return []
+    scores = _with_current_backend(
+        lambda backend: _rwkv_review_scores_for_candidates_with_backend(
+            candidates, batch_size=batch_size, backend=backend
+        ),
+        label="candidate scoring",
+        state_token=state_token,
+    )
+    return scores if scores is not None else []
 
 
 def _rwkv_review_scores_for_candidates_with_backend(
@@ -74,8 +147,7 @@ def _rwkv_review_scores_for_candidates_with_backend(
             start=start,
             backend=backend,
         )
-    else:
-        predictions, requests_by_index, cache_hits = cached
+    predictions, requests_by_index, cache_hits = cached
 
     if not requests_by_index:
         scores = _scores_from_review_predictions(candidates, predictions)
@@ -90,47 +162,12 @@ def _rwkv_review_scores_for_candidates_with_backend(
         return scores
 
     predict_start = time.monotonic()
-    runtime_batch_size = _rwkv_retrievability_batch_size(batch_size)
-    for missing_offset in range(0, len(requests_by_index), runtime_batch_size):
-        batch_requests_by_index = requests_by_index[
-            missing_offset : missing_offset + runtime_batch_size
-        ]
-        batch_start = time.monotonic()
-        logger.debug(
-            "RWKV review prediction runtime batch started: missing_offset=%s "
-            "size=%s batch_size=%s configured_batch_size=%s cache_hits=%s",
-            missing_offset,
-            len(batch_requests_by_index),
-            runtime_batch_size,
-            batch_size,
-            cache_hits,
-        )
-        batch_predictions = _predict_retrievability_requests(
-            [request for _, request in batch_requests_by_index],
-            backend=backend,
-        )
-        batch_predict_elapsed_ms = (time.monotonic() - batch_start) * 1000
-        if len(batch_predictions) != len(batch_requests_by_index):
-            raise ValueError("RWKV batch prediction count mismatch")
-
-        for (index, _), prediction in zip(
-            batch_requests_by_index,
-            batch_predictions,
-            strict=True,
-        ):
-            predictions[index] = prediction
-        logger.debug(
-            "RWKV review prediction runtime batch processed: missing_offset=%s "
-            "size=%s batch_size=%s configured_batch_size=%s "
-            "predict_elapsed_ms=%.1f elapsed_ms=%.1f",
-            missing_offset,
-            len(batch_requests_by_index),
-            runtime_batch_size,
-            batch_size,
-            batch_predict_elapsed_ms,
-            (time.monotonic() - batch_start) * 1000,
-        )
-
+    runtime_batch_size = _fill_prediction_misses(
+        cached,
+        backend=backend,
+        batch_size=batch_size,
+        label="prediction runtime",
+    )
     scores = _scores_from_review_predictions(candidates, predictions)
     logger.debug(
         "RWKV review prediction candidates scored: candidates=%s cache_hits=%s "
@@ -155,33 +192,24 @@ def _rwkv_review_scores_for_inputs(
     wait_for_access: bool = False,
     wait_budget: _BackendWaitBudget | None = None,
 ) -> list[tuple[int, float]] | None:
-    with backend_access._try_reviewer_backend_prediction_access(
-        expected_state_token=state_token,
+    return _with_current_backend(
+        lambda backend: _rwkv_review_scores_for_inputs_with_backend(
+            inputs_by_card_id, batch_size=batch_size, backend=backend
+        ),
+        label="input scoring",
+        state_token=state_token,
         wait_for_access=wait_for_access,
         wait_budget=wait_budget,
-    ) as backend:
-        if backend is None:
-            logger.debug("RWKV input scoring skipped: backend busy")
-            if state_token is not None:
-                backend_access._raise_reviewer_backend_prediction_unavailable(
-                    state_token
-                )
-            return None
-        state_generation = backend_access._reviewer_backend_state_generation(backend)
-        scores = _rwkv_review_scores_for_inputs_with_backend(
-            inputs_by_card_id,
-            batch_size=batch_size,
-            backend=backend,
-        )
-        if backend_access._reviewer_backend_prediction_access_is_current(
-            backend,
-            expected_state_generation=state_generation,
-            expected_state_token=state_token,
-        ):
-            return scores
-        if state_token is not None:
-            raise _ReviewerBackendPredictionAborted
-        return None
+    )
+
+
+def _indexed_review_inputs(
+    inputs_by_card_id: Sequence[tuple[int, RwkvReviewInput]],
+) -> list[tuple[int, RwkvReviewInput]]:
+    return [
+        (index, review_input)
+        for index, (_, review_input) in enumerate(inputs_by_card_id)
+    ]
 
 
 def _rwkv_review_scores_for_inputs_with_backend(
@@ -210,10 +238,7 @@ def _rwkv_review_scores_for_inputs_with_backend(
         return scores
 
     cached = _cached_review_input_predictions_for_inputs(
-        [
-            (index, review_input)
-            for index, (_, review_input) in enumerate(inputs_by_card_id)
-        ],
+        _indexed_review_inputs(inputs_by_card_id),
         backend=backend,
     )
     if cached is None:
@@ -236,47 +261,12 @@ def _rwkv_review_scores_for_inputs_with_backend(
         return scores
 
     predict_start = time.monotonic()
-    runtime_batch_size = _rwkv_retrievability_batch_size(batch_size)
-    for missing_offset in range(0, len(requests_by_index), runtime_batch_size):
-        batch_requests_by_index = requests_by_index[
-            missing_offset : missing_offset + runtime_batch_size
-        ]
-        batch_start = time.monotonic()
-        logger.debug(
-            "RWKV review input runtime batch started: missing_offset=%s "
-            "size=%s batch_size=%s configured_batch_size=%s cache_hits=%s",
-            missing_offset,
-            len(batch_requests_by_index),
-            runtime_batch_size,
-            batch_size,
-            cache_hits,
-        )
-        batch_predictions = _predict_retrievability_requests(
-            [request for _, request in batch_requests_by_index],
-            backend=backend,
-        )
-        batch_predict_elapsed_ms = (time.monotonic() - batch_start) * 1000
-        if len(batch_predictions) != len(batch_requests_by_index):
-            raise ValueError("RWKV batch prediction count mismatch")
-
-        for (index, _), prediction in zip(
-            batch_requests_by_index,
-            batch_predictions,
-            strict=True,
-        ):
-            predictions[index] = prediction
-        logger.debug(
-            "RWKV review input runtime batch processed: missing_offset=%s "
-            "size=%s batch_size=%s configured_batch_size=%s "
-            "predict_elapsed_ms=%.1f elapsed_ms=%.1f",
-            missing_offset,
-            len(batch_requests_by_index),
-            runtime_batch_size,
-            batch_size,
-            batch_predict_elapsed_ms,
-            (time.monotonic() - batch_start) * 1000,
-        )
-
+    runtime_batch_size = _fill_prediction_misses(
+        cached,
+        backend=backend,
+        batch_size=batch_size,
+        label="input runtime",
+    )
     scores = _scores_from_input_predictions(
         inputs_by_card_id,
         predictions,
@@ -311,12 +301,7 @@ def _resident_retrievability_predictions_for_inputs(
         return None
     return cast(
         Sequence[RwkvReviewPrediction | None] | None,
-        predict(
-            [
-                (index, review_input)
-                for index, (_, review_input) in enumerate(inputs_by_card_id)
-            ]
-        ),
+        predict(_indexed_review_inputs(inputs_by_card_id)),
     )
 
 
@@ -376,32 +361,14 @@ def _rwkv_review_predictions_for_inputs(
     state_token: _ReviewerBackendPredictionStateToken | None = None,
     wait_budget: _BackendWaitBudget | None = None,
 ) -> list[RwkvReviewPrediction | None] | None:
-    with backend_access._try_reviewer_backend_prediction_access(
-        expected_state_token=state_token,
+    return _with_current_backend(
+        lambda backend: _rwkv_review_predictions_for_inputs_with_backend(
+            inputs_by_card_id, batch_size=batch_size, backend=backend
+        ),
+        label="input prediction",
+        state_token=state_token,
         wait_budget=wait_budget,
-    ) as backend:
-        if backend is None:
-            logger.debug("RWKV input prediction skipped: backend busy")
-            if state_token is not None:
-                backend_access._raise_reviewer_backend_prediction_unavailable(
-                    state_token
-                )
-            return None
-        state_generation = backend_access._reviewer_backend_state_generation(backend)
-        predictions = _rwkv_review_predictions_for_inputs_with_backend(
-            inputs_by_card_id,
-            batch_size=batch_size,
-            backend=backend,
-        )
-        if backend_access._reviewer_backend_prediction_access_is_current(
-            backend,
-            expected_state_generation=state_generation,
-            expected_state_token=state_token,
-        ):
-            return predictions
-        if state_token is not None:
-            raise _ReviewerBackendPredictionAborted
-        return None
+    )
 
 
 def _rwkv_review_predictions_for_inputs_with_backend(
@@ -412,10 +379,7 @@ def _rwkv_review_predictions_for_inputs_with_backend(
 ) -> list[RwkvReviewPrediction | None] | None:
     start = time.monotonic()
     cached = _cached_review_input_predictions_for_inputs(
-        [
-            (index, review_input)
-            for index, (_, review_input) in enumerate(inputs_by_card_id)
-        ],
+        _indexed_review_inputs(inputs_by_card_id),
         backend=backend,
     )
     if cached is None:
@@ -433,43 +397,13 @@ def _rwkv_review_predictions_for_inputs_with_backend(
         return predictions
 
     predict_start = time.monotonic()
-    for missing_offset in range(0, len(requests_by_index), batch_size):
-        batch_requests_by_index = requests_by_index[
-            missing_offset : missing_offset + batch_size
-        ]
-        batch_start = time.monotonic()
-        logger.debug(
-            "RWKV review input full prediction batch started: missing_offset=%s "
-            "size=%s batch_size=%s cache_hits=%s",
-            missing_offset,
-            len(batch_requests_by_index),
-            batch_size,
-            cache_hits,
-        )
-        batch_predictions = _predict_review_requests(
-            [request for _, request in batch_requests_by_index],
-            backend=backend,
-        )
-        batch_predict_elapsed_ms = (time.monotonic() - batch_start) * 1000
-        if len(batch_predictions) != len(batch_requests_by_index):
-            raise ValueError("RWKV batch prediction count mismatch")
-
-        for (index, _), prediction in zip(
-            batch_requests_by_index,
-            batch_predictions,
-            strict=True,
-        ):
-            predictions[index] = prediction
-        logger.debug(
-            "RWKV review input full prediction batch processed: missing_offset=%s "
-            "size=%s batch_size=%s predict_elapsed_ms=%.1f elapsed_ms=%.1f",
-            missing_offset,
-            len(batch_requests_by_index),
-            batch_size,
-            batch_predict_elapsed_ms,
-            (time.monotonic() - batch_start) * 1000,
-        )
-
+    _fill_prediction_misses(
+        cached,
+        backend=backend,
+        batch_size=batch_size,
+        label="input full prediction",
+        full_predictions=True,
+    )
     logger.debug(
         "RWKV review inputs predicted: inputs=%s cache_hits=%s runtime_requests=%s "
         "batch_size=%s predict_elapsed_ms=%.1f elapsed_ms=%.1f",
@@ -522,17 +456,23 @@ def _scores_from_input_predictions(
     inputs_by_card_id: Sequence[tuple[int, RwkvReviewInput]],
     predictions: Sequence[RwkvReviewPrediction | None],
 ) -> list[tuple[int, float]]:
-    if len(predictions) != len(inputs_by_card_id):
-        raise ValueError("RWKV batch prediction count mismatch")
+    return _validated_scores(inputs_by_card_id, predictions, lambda item: item[0])
 
+
+def _validated_scores(
+    cards: Sequence[_Card],
+    predictions: Sequence[RwkvReviewPrediction | None],
+    card_id: Callable[[_Card], int | None],
+) -> list[tuple[int, float]]:
+    if len(predictions) != len(cards):
+        raise ValueError("RWKV batch prediction count mismatch")
     scores: list[tuple[int, float]] = []
-    for (card_id, _), prediction in zip(inputs_by_card_id, predictions, strict=True):
+    for card, prediction in zip(cards, predictions, strict=True):
         if prediction is None or prediction.retrievability is None:
             continue
-
         scheduling_states._validate_prediction(prediction)
-        scores.append((card_id, prediction.retrievability))
-
+        if (cid := card_id(card)) is not None:
+            scores.append((cid, prediction.retrievability))
     return scores
 
 
@@ -661,20 +601,9 @@ def _scores_from_review_predictions(
     candidates: Sequence[RwkvReviewCandidate],
     predictions: Sequence[RwkvReviewPrediction | None],
 ) -> list[tuple[int, float]]:
-    if len(predictions) != len(candidates):
-        raise ValueError("RWKV batch prediction count mismatch")
-
-    scores: list[tuple[int, float]] = []
-    for candidate, prediction in zip(candidates, predictions, strict=True):
-        if prediction is None or prediction.retrievability is None:
-            continue
-
-        scheduling_states._validate_prediction(prediction)
-        card_id = common._card_id(candidate.card)
-        if card_id is not None:
-            scores.append((card_id, prediction.retrievability))
-
-    return scores
+    return _validated_scores(
+        candidates, predictions, lambda candidate: common._card_id(candidate.card)
+    )
 
 
 def _predict_review_batch(
@@ -692,30 +621,13 @@ def _predict_review_batch(
             raise _ReviewerBackendPredictionAborted
         return [None] * len(candidates)
 
-    with backend_access._try_reviewer_backend_prediction_access(
+    predictions = _with_current_backend(
+        lambda current: _predict_review_batch_with_backend(candidates, current),
+        label="review batch prediction",
+        state_token=state_token,
         expected_backend=backend,
-        expected_state_token=state_token,
-    ) as current_backend:
-        if current_backend is None:
-            logger.debug("RWKV review batch prediction skipped: backend busy")
-            if state_token is not None:
-                backend_access._raise_reviewer_backend_prediction_unavailable(
-                    state_token
-                )
-            return [None] * len(candidates)
-        state_generation = backend_access._reviewer_backend_state_generation(
-            current_backend
-        )
-        predictions = _predict_review_batch_with_backend(candidates, current_backend)
-        if backend_access._reviewer_backend_prediction_access_is_current(
-            current_backend,
-            expected_state_generation=state_generation,
-            expected_state_token=state_token,
-        ):
-            return predictions
-        if state_token is not None:
-            raise _ReviewerBackendPredictionAborted
-        return [None] * len(candidates)
+    )
+    return predictions if predictions is not None else [None] * len(candidates)
 
 
 def _predict_review_batch_with_backend(
