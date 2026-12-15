@@ -262,6 +262,7 @@ class MainWebView(AnkiWebView):
 
 class AnkiQt(QMainWindow):
     _background_op_count = 0
+    _exit_cleanup_started = False
     col: Collection
     pm: ProfileManagerType
     web: MainWebView
@@ -722,11 +723,32 @@ class AnkiQt(QMainWindow):
         self.unloadProfile(self.showProfileManager)
 
     def cleanupAndExit(self) -> None:
-        # Keep the error channel available until the final backup has finished.
+        if self._exit_cleanup_started:
+            return
+        self._exit_cleanup_started = True
+        # Closing the profile manager may also close the last visible window.
+        # Keep Qt and the error dialog alive until we receive the worker result.
+        self.app.setQuitOnLastWindowClosed(False)
+        wait = self.backend.await_backup_completion
+
+        def finish(result: Callable[[], object]) -> None:
+            try:
+                result()
+            except Exception as exc:
+                showWarning(tr.profiles_backup_creation_failed(reason=str(exc)))
+            self._finish_exit()
+
+        # The collection is already closed. Only the backend owns the backup.
         try:
-            self.backend.await_backup_completion()
-        except Exception as exc:
-            showWarning(tr.profiles_backup_creation_failed(reason=str(exc)))
+            self.taskman.run_in_background(
+                wait, lambda future: finish(future.result), uses_collection=False
+            )
+        except RuntimeError:
+            # An executor already shutting down cannot accept new tasks.
+            # In that case still join the backup before destroying the UI.
+            finish(wait)
+
+    def _finish_exit(self) -> None:
         self.errorHandler.unload()
         self.mediaServer.shutdown()
         self.pm.close()
@@ -1541,7 +1563,9 @@ title="{}" {}>{}</button>""".format(
     ##########################################################################
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self.state == "profileManager":
+        if self._exit_cleanup_started:
+            event.ignore()
+        elif self.state == "profileManager":
             # if profile manager active, this event may fire via OS X menu bar's
             # quit option
             self.profileDiag.close()

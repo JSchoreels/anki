@@ -6,7 +6,9 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import Callable
+from concurrent.futures import Future
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -764,7 +766,10 @@ def test_close_event_waits_for_background_op_before_unloading_profile() -> None:
     assert calls == ["unload"]
 
 
-def test_cleanup_and_exit_closes_profile_manager(monkeypatch) -> None:
+@pytest.mark.parametrize("executor_available", [True, False])
+def test_cleanup_and_exit_waits_for_backup_before_teardown(
+    monkeypatch, executor_available: bool
+) -> None:
     mw = AnkiQt.__new__(AnkiQt)
     progress = Progress()
     calls: list[str] = []
@@ -798,6 +803,9 @@ def test_cleanup_and_exit_closes_profile_manager(monkeypatch) -> None:
         "App",
         (),
         {
+            "setQuitOnLastWindowClosed": lambda self, value: calls.append(
+                f"quit_on_close:{value}"
+            ),
             "_unset_windows_shutdown_block_reason": lambda self: calls.append(
                 "unset_shutdown_block"
             ),
@@ -805,12 +813,27 @@ def test_cleanup_and_exit_closes_profile_manager(monkeypatch) -> None:
         },
     )()
     mw.progress = progress
+    mw.taskman = Mock()
+    if not executor_available:
+        mw.taskman.run_in_background.side_effect = RuntimeError("executor shutdown")
     mw.deleteLater = lambda: calls.append("delete_later")  # type: ignore[method-assign]
     monkeypatch.setattr(aqt.main.gc, "collect", lambda: calls.append("gc"))
 
     mw.cleanupAndExit()
+    mw.cleanupAndExit()
+
+    mw.taskman.run_in_background.assert_called_once()
+    if executor_available:
+        task, done = mw.taskman.run_in_background.call_args.args
+        assert not mw.taskman.run_in_background.call_args.kwargs["uses_collection"]
+        assert calls == ["quit_on_close:False"]
+        result = Future()
+        result.set_result(task())
+        assert calls == ["quit_on_close:False", "await_backup_completion"]
+        done(result)
 
     assert calls == [
+        "quit_on_close:False",
         "await_backup_completion",
         "unload_errors",
         "shutdown_media",

@@ -56,7 +56,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 - **RWKV rebuilds** are faster and use less memory. In a Mac benchmark, Big’s peak memory fell from 2,259 to 785 MiB.
 - **Switching profiles** discards queued work for the previous collection and stops its audio listener. Closing Anki also avoids a crash when add-ons such as HyperTTS monitor the audio player.
 - **Backups** take less time and write less temporary data when closing Anki after reviews. Reopening an unchanged collection no longer creates a duplicate automatic backup.
-- **Full downloads and shutdown** now report backup failures. Anki checks each profile’s database version before reporting a successful downgrade.
+- **Full downloads and shutdown** now report backup failures. Anki stays responsive while the final backup finishes and checks each profile’s database version before reporting a successful downgrade.
 - **Desktop downloads** are smaller because the installer skips duplicate and unused RWKV model files.
 
 <details>

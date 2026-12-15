@@ -141,7 +141,8 @@ def test_failed_async_backup_is_reported_before_teardown(col, tmp_path, monkeypa
         backup_folder=str(destination), force=True, wait_for_completion=False
     )
     col.close()
-    owner = Mock(backend=col._backend)
+    owner = Mock(backend=col._backend, _exit_cleanup_started=False)
+    owner._finish_exit = lambda: main.AnkiQt._finish_exit(owner)
     monkeypatch.setattr(
         main, "tr", Mock(profiles_backup_creation_failed=lambda reason: reason)
     )
@@ -153,6 +154,14 @@ def test_failed_async_backup_is_reported_before_teardown(col, tmp_path, monkeypa
 
     monkeypatch.setattr(main, "showWarning", warn)
     main.AnkiQt.cleanupAndExit(owner)
+    assert not warnings
+    owner.errorHandler.unload.assert_not_called()
+    wait, done = owner.taskman.run_in_background.call_args.args
+    future = Future()
+    with pytest.raises(Exception, match="not_a_folder") as error:
+        wait()
+    future.set_exception(error.value)
+    done(future)
     assert len(warnings) == 1
     assert "not_a_folder" in warnings[0]
     owner.mediaServer.shutdown.assert_called_once()

@@ -39,9 +39,13 @@ profile it could not verify as version 11.
 The normal interval and change checks still apply after reviews. When a backup
 is due, Anki checkpoints the database and reads a consistent snapshot while it
 has exclusive access. It can then close the live collection while the backup
-worker finishes. Application shutdown waits for that worker while
-the error dialog is still available. A failed backup is reported before
-shutdown continues with profile and window cleanup.
+worker finishes. On exit, the task manager waits for the backend's backup
+on a background thread, without using the closed collection. Qt keeps
+processing events even if the last window has closed. Repeated quit requests
+share the pending shutdown. The main thread reports any failure before
+closing the error handler, profile manager and web views. If the executor
+has already stopped accepting work, shutdown waits synchronously to avoid
+abandoning the backup.
 
 The worker uses the same snapshot for SQLite's read-only integrity check and
 for writing a complete `.colpkg`. On larger collections those operations can
