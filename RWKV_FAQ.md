@@ -11,7 +11,7 @@ Behavior can differ between RWKV variants, add-ons, forks, and versions. The
 fork-specific statements below describe the current repository and may change
 as the code changes.
 
-Last reviewed: 2026-10-28.
+Last reviewed: 2026-12-15.
 
 ## Sources
 
@@ -61,7 +61,7 @@ Last reviewed: 2026-10-28.
 - [7. Platform and implementation scope](#7-platform-and-implementation-scope)
   - [Does the fork run on mobile?](#does-the-fork-run-on-mobile)
   - [Is this an official Anki release?](#is-this-an-official-anki-release)
-  - [What are the resource and performance trade-offs?](#what-are-the-resource-and-performance-trade-offs)
+  - [How much memory does RWKV use, and what can make it faster?](#how-much-memory-does-rwkv-use-and-what-can-make-it-faster)
   - [What does this fork add to Anki?](#what-does-this-fork-add-to-anki)
 - [Repository code references](#repository-code-references)
 
@@ -569,12 +569,124 @@ describes it as an unofficial, experimental build for testing scheduling ideas
 in real use. It should not be treated as a promise about the behavior or
 support policy of official Anki releases.
 
-### What are the resource and performance trade-offs?
+### How much memory does RWKV use, and what can make it faster?
 
-RWKV keeps and updates more state than a small formula-only scheduler, and
-replaying a large collection can require noticeable time or memory. The exact
-cost depends on the model implementation, collection size, and hardware; this
-FAQ does not assign a universal hardware requirement.
+RWKV maintains a memory state for each reviewed card and note. Larger
+collections, longer review histories and larger models generally require more
+memory.
+
+#### How much RAM should I expect RWKV to use?
+
+The following measurements show **memory after loading a saved cache / peak
+memory during a full rebuild**.
+
+| Model configuration |      10,000 cards |        50,000 cards |         100,000 cards |
+| ------------------- | ----------------: | ------------------: | --------------------: |
+| Tiny — shared       |  76 MiB / 235 MiB |   157 MiB / 406 MiB |     272 MiB / 580 MiB |
+| Tiny — two models   |  98 MiB / 370 MiB |   254 MiB / 694 MiB |     481 MiB / 996 MiB |
+| Small — shared      |  80 MiB / 255 MiB |   166 MiB / 467 MiB |     296 MiB / 658 MiB |
+| Small — two models  | 105 MiB / 406 MiB |   277 MiB / 811 MiB |   526 MiB / 1,120 MiB |
+| Big — two models    | 251 MiB / 688 MiB | 944 MiB / 1,475 MiB | 1,579 MiB / 2,237 MiB |
+
+These figures are medians of three independent measurements using a release
+build on an ARM64 Mac, with synthetic collections averaging five answers per
+reviewed card and one card per note.
+
+They include the Python and Rust inference process. Allow additional memory
+for Anki's interface, database operations, add-ons, media and other
+applications.
+
+Your review history also matters. For example, with 50,000 cards and two
+Small models, increasing the number of answers per card from an average of
+five to twenty increased memory after loading from 277 MiB to 353 MiB.
+
+A full rebuild temporarily requires more memory. RWKV automatically adjusts
+the amount of work performed in each batch according to available memory.
+
+#### Which settings should I use on a computer with limited resources?
+
+Open **Deck Options → RWKV → Advanced**.
+
+- **Tiny** is recommended when memory or processing power is limited.
+- **Small** is the default and offers a balance between prediction accuracy
+  and resource consumption.
+- **Big** is more computationally demanding and requires considerably more
+  memory.
+- **Use one model for RWKV** reduces memory consumption when using both
+  RWKV-Instant and RWKV-Curve, including Curve as a fallback. The trade-off
+  is slightly lower Instant prediction accuracy.
+
+For example, with 50,000 reviewed cards, sharing one Small model reduced
+memory consumption by approximately **40%** and peak rebuild memory by
+**42%**.
+
+If you only use one RWKV scheduler, only one model is already loaded.
+
+You can also check **Estimated state RAM / disk** in Deck Options for an
+estimate based on your own collection. This estimate covers stored card and
+note states only.
+
+#### Does my processor matter?
+
+Yes. RWKV includes several CPU optimizations, including SIMD instructions
+that allow the processor to perform multiple calculations simultaneously.
+
+| Processor architecture                       | Optimizations                          |
+| -------------------------------------------- | -------------------------------------- |
+| ARM64, including Apple Silicon               | NEON                                   |
+| Supported Intel and AMD x86-64 processors    | AVX2 and FMA                           |
+| Processors without the required instructions | Scalar fallback for those calculations |
+
+These optimizations are selected automatically.
+
+Some older or entry-level processors and virtual machines may lack the
+required instructions and therefore benefit less from these optimizations.
+This can make rebuilding model state and updating large review queues
+noticeably slower.
+
+#### How can I make RWKV-Instant faster on large decks?
+
+Under **Deck Options → RWKV → Advanced**, enable both of the following options.
+
+1. **Precompute next card before this card answer**
+2. **Use faster, approximate queue updates**
+
+The first option allows Anki to prepare the next card in advance while
+updating the review queue in the background.
+
+The second reduces the number of cards whose retrievability (R) needs to be
+recomputed after each answer.
+
+With **Ascending retrievability**, RWKV initially scores the entire review
+queue. Subsequent updates focus on the most promising candidates, using a
+default batch of 512 cards.
+
+- 384 cards with the lowest previously estimated probability of recall.
+- 128 rotating candidates from nearby positions in the queue.
+
+Other cards retain their previous estimates until refreshed.
+
+#### How accurate are approximate queue updates?
+
+Backtests on a vocabulary deck showed very high agreement with full queue
+updates.
+
+| Candidates refreshed | Decisions tested | Same next card | Within the top five |
+| -------------------- | ---------------: | -------------: | ------------------: |
+| 512                  |              351 |           100% |                100% |
+| 1,024                |            8,000 |         99.25% |              99.91% |
+
+In the longer experiment, the approximate queue selected the same card as the
+full queue on **7,940 out of 8,000 decisions**.
+
+Both queues used precomputation. These results measure agreement in next-card
+selection. Results can vary depending on your collection and answers.
+
+A card outside the refreshed candidates can occasionally become the best next
+review while retaining an older estimate. If you prefer a complete
+recalculation after every answer, disable precomputation.
+
+[512-candidate backtest](docs/rwkv-candidate-refresh-backtest.MD) · [8,000-decision simulation](docs-site/manual/deck-options.mdx#use-faster-approximate-queue-updates)
 
 ### What does this fork add to Anki?
 
