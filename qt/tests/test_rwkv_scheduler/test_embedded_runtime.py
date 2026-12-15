@@ -577,6 +577,7 @@ def test_embedded_rust_runtime_batches_bridge_predictions() -> None:
                 b"deck-100",
                 b"preset-1000",
                 b"global",
+                None,
             ),
             (
                 2,
@@ -600,6 +601,7 @@ def test_embedded_rust_runtime_batches_bridge_predictions() -> None:
                 b"deck-100",
                 b"preset-1000",
                 b"global",
+                None,
             ),
         ]
     ]
@@ -668,6 +670,7 @@ def test_embedded_rust_runtime_batches_retrievability_bridge_predictions() -> No
                 b"deck-100",
                 b"preset-1000",
                 b"global",
+                None,
             ),
             (
                 2,
@@ -691,6 +694,7 @@ def test_embedded_rust_runtime_batches_retrievability_bridge_predictions() -> No
                 b"deck-100",
                 b"preset-1000",
                 b"global",
+                None,
             ),
         ]
     ]
@@ -870,6 +874,57 @@ def test_embedded_rust_runtime_prefers_packed_warm_up_reviews() -> None:
     ]
     header_size = struct.calcsize("<8sI")
     assert len(process.payloads[0]) == header_size + _PACKED_PREDICTION_REQUEST_ROW.size
+
+
+def test_native_live_queries_use_the_same_show_time_as_replay() -> None:
+    from aqt.rwkv_model import RWKV_SMALL_TWO_HEAD_MODEL
+    from aqt.rwkv_srs_benchmark import _RustRwkvRuntime
+
+    weights = rwkv_scheduler._embedded_rwkv_model_file(RWKV_SMALL_TWO_HEAD_MODEL)
+    assert weights is not None
+    runtime = _RustRwkvRuntime(
+        model_path=weights,
+        model=RWKV_SMALL_TWO_HEAD_MODEL,
+        target_retention=0.9,
+        max_interval_days=36500,
+    )
+    shown = 1_700_000_000_000
+    previous = replace(
+        _warm_up_review_input(card_id=1, note_id=10, ease=3), show_millis=shown
+    )
+    query = replace(_rwkv_review_input(card_id=2, note_id=20), show_millis=shown + 1300)
+    runtime.warm_up_reviews_in_place([previous])
+    state = runtime.warm_up_state(query)
+    request = RwkvReviewPredictionRequest(
+        review_input=query,
+        global_state=state.global_state,
+        deck_state=state.deck_state,
+        preset_state=state.preset_state,
+    )
+    scalar = runtime.review(
+        review_input=query,
+        card_state=None,
+        note_state=None,
+        deck_state=request.deck_state,
+        preset_state=request.preset_state,
+        global_state=request.global_state,
+    ).prediction
+    [batch] = runtime.predict_many([request])
+    [instant] = runtime.predict_retrievability_many([request])
+    resident, delayed = runtime.predict_retrievability_many_from_warm_up(
+        [query, replace(query, show_millis=shown + 4300)]
+    )
+    replay: dict[int, float] = {}
+    runtime.warm_up_reviews(
+        [replace(query, is_query=False, ease=1, duration_millis=6000)],
+        review_ids=[2],
+        prediction_recorder=replay.__setitem__,
+        return_snapshot=False,
+    )
+    assert scalar is not None and batch is not None
+    assert delayed != pytest.approx(replay[2], abs=1e-5)
+    predictions = [scalar.retrievability, batch.retrievability, instant, resident]
+    assert predictions == pytest.approx([replay[2]] * 4, abs=1e-5)
 
 
 def test_packed_review_rows_carry_show_times() -> None:

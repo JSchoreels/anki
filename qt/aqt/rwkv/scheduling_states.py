@@ -205,6 +205,31 @@ def rwkv_review_identity(
     )
 
 
+def _reviewer_show_millis(
+    reviewer: object, card: object, *, answered_ease: int | None = None
+) -> int | None:
+    """Keep the original presentation's clock through the answer callback."""
+    if answered_ease is not None:
+        pending = getattr(reviewer, constants._REVIEWER_PENDING_ANSWER_STATE_ATTR, None)
+        if (
+            isinstance(pending, _RwkvPendingAnswerState)
+            and pending.card_id == common._card_id(card)
+            and pending.ease == answered_ease
+        ):
+            return pending.question_shown_millis
+    if getattr(reviewer, "card", None) is not card:
+        return None
+    started = getattr(card, "timer_started", None)
+    if (
+        isinstance(started, (int, float))
+        and not isinstance(started, bool)
+        and math.isfinite(started)
+        and started > 0
+    ):
+        return int(started * 1000)
+    return None
+
+
 def rwkv_review_input(
     *,
     reviewer: object,
@@ -242,6 +267,7 @@ def rwkv_review_input(
     if override is not None:
         identity = replace(identity, preset_id=override.preset_id)
 
+    show_millis = _reviewer_show_millis(reviewer, card) if ease is None else None
     current_state = common._current_scheduling_state(reviewer)
     state_kind, normal_state_kind = common._scheduling_state_kinds(current_state)
     elapsed_days, elapsed_seconds = common._scheduling_state_elapsed(current_state)
@@ -252,7 +278,11 @@ def rwkv_review_input(
         and isinstance(deck_config, dict)
         and settings._rwkv_review_first_review_elapsed_from_card_creation(deck_config)
     ):
-        elapsed_seconds = common._elapsed_seconds_since_card_created(reviewer, card)
+        elapsed_seconds = (
+            max(0, show_millis // 1000 - identity.card_id // 1000)
+            if show_millis is not None
+            else common._elapsed_seconds_since_card_created(reviewer, card)
+        )
         elapsed_days = (
             elapsed_seconds // 86_400 if elapsed_seconds is not None else None
         )
@@ -279,6 +309,7 @@ def rwkv_review_input(
         elapsed_days, elapsed_seconds = _elapsed_since_card_last_review(
             reviewer,
             card,
+            show_millis=show_millis,
         )
 
     if review_state != base_review_state:
@@ -292,6 +323,7 @@ def rwkv_review_input(
         is_query=ease is None,
         ease=ease,
         duration_millis=common._duration_millis(card, ease),
+        show_millis=show_millis,
         card_type=review_state,
         card_queue=card_queue,
         card_due=common._int_attr(card, "due"),
@@ -793,9 +825,17 @@ def _rwkv_pending_answer_review_input(
         answered_at_millis=answered_at_millis,
     )
     state_kind, normal_state_kind = _rwkv_review_state_kinds(review_state)
+    # State updates must match the logged duration (including its cap) so the
+    # next session gap starts at the answer time, even after a history rebuild.
+    duration_millis = _rwkv_answer_duration_millis(answer, card, ease)
     return replace(
         review_input,
-        duration_millis=_rwkv_answer_duration_millis(answer, card, ease),
+        duration_millis=duration_millis,
+        show_millis=(
+            answered_at_millis - duration_millis
+            if duration_millis is not None
+            else None
+        ),
         card_type=review_state,
         card_queue=_rwkv_review_queue_for_state(
             review_state,
@@ -985,6 +1025,7 @@ def set_answer_rwkv_metadata(
                         base_review_state,
                         answered_at_millis,
                         review_input,
+                        question_shown_millis=_reviewer_show_millis(reviewer, card),
                     ),
                 )
 
@@ -1028,6 +1069,8 @@ def _s90_for_ease(overrides: RwkvIntervalOverride, ease: int) -> float | None:
 def _elapsed_since_card_last_review(
     reviewer: object,
     card: object,
+    *,
+    show_millis: int | None = None,
 ) -> tuple[int | None, int | None]:
     last_review_time = getattr(card, "last_review_time", None)
     reset_after = getattr(card, "rwkv_history_reset_after", None)
@@ -1053,7 +1096,9 @@ def _elapsed_since_card_last_review(
             last_review_time,
             common._timing_today(reviewer),
         ),
-        common._elapsed_seconds_since_review_time(last_review_time),
+        max(0, show_millis // 1000 - last_review_time)
+        if show_millis is not None and last_review_time is not None
+        else common._elapsed_seconds_since_review_time(last_review_time),
     )
 
 

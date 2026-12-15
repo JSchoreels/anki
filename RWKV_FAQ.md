@@ -457,6 +457,15 @@ does not reliably record which scheduler produced every historical prediction,
 so a replay shows what the current model would predict for the past, not
 necessarily what it predicted on the original review date.
 
+### Does thinking longer count as a break before the card?
+
+No. RWKV uses the question timer's start to measure the break since the
+previous answer, even when Anki asks for a prediction after you reveal the
+answer. A history replay estimates that start by subtracting the logged
+duration from the answer time. If you exceeded the deck's time limit, the
+logged duration is capped, so replay can give a different prediction.
+Previously saved predictions keep their original values.
+
 ### Does the first answer on a new card count?
 
 In this fork's RWKV calibration cache, an eligible first learning answer is
@@ -587,8 +596,7 @@ On an Apple M1 Max with 64 GiB of RAM and a 228,745-review collection,
 rebuilding model state took 2.73 seconds with Tiny, 4.70 seconds with Small,
 and 13.98 seconds with Big. The benchmark covered the native rebuild and
 excluded Python and the interface, so it does not establish card-display
-latency or interactive performance on a Surface Go 2. [State-building
-benchmark](docs/rwkv-next-family-2026-12-03.MD#state-building-speed)
+latency or interactive performance on a Surface Go 2. [State-building benchmark](docs/rwkv-next-family-2026-12-03.MD#state-building-speed)
 
 To try RWKV on a constrained computer, use a copy of your collection and
 select **Tiny** under **Deck Options → RWKV → Advanced**. If you use both

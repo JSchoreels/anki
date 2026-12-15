@@ -334,6 +334,7 @@ class _RwkvPendingAnswerState(NamedTuple):
     base_review_state: int | None
     answered_at_millis: int
     review_input: RwkvReviewInput
+    question_shown_millis: int | None = None
 
 
 class _RwkvAnswerPresetOverride(NamedTuple):

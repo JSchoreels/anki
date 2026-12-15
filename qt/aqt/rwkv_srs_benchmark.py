@@ -42,7 +42,6 @@ from aqt.rwkv_native_codec import (  # noqa: F401
     _packed_warm_up_reviews,
     _prediction_request_row,
     _review_input_row,
-    _rust_prediction_row,
     _selected_state_items,
     _state_bytes,
     _unrounded_interval_override_from_tuple,
@@ -483,6 +482,7 @@ class _RustRwkvRuntime:
                 _state_bytes(preset_state),
                 _state_bytes(global_state),
                 review_input.enforce_grade_order,
+                review_input.show_millis,
             )
 
         return RwkvReviewTransition(
@@ -747,7 +747,7 @@ class _RustRwkvRuntime:
             return [_predict_review_request(self, request) for request in requests]
 
         build_start = time.monotonic()
-        rows = [_rust_prediction_row(request) for request in requests]
+        rows = [_prediction_request_row(request) for request in requests]
         build_elapsed_ms = (time.monotonic() - build_start) * 1000
         predict_start = time.monotonic()
         logger.debug(
@@ -789,7 +789,7 @@ class _RustRwkvRuntime:
             predict = getattr(self._process, "predict_answer_times", None)
         if not callable(predict) or not self.has_answer_time_head():
             return [None] * len(requests)
-        rows = [_rust_prediction_row(request) for request in requests]
+        rows = [_prediction_request_row(request) for request in requests]
         with self._locked_process():
             history = [list(row) for row in history_features]
             outputs = (

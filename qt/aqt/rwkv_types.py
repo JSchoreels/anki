@@ -117,10 +117,9 @@ class RwkvReviewInput:
     remaining_steps: int | None = None
     in_filtered_deck: bool = False
     review_step_due_secs: int | None = None
-    # Show time in Unix milliseconds for models with session inputs (SM179):
-    # the review id minus the revlog duration for replayed answers. Live
-    # queries and answers leave it unset; the native runtime then uses the
-    # current time (minus the duration for an answer).
+    # Unix milliseconds when the question appeared. Predictions use the card
+    # timer, answered rows use review id minus logged duration, and untimed
+    # queries fall back to the native runtime's clock.
     show_millis: int | None = None
 
 

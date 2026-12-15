@@ -28,9 +28,11 @@ answer-time heads for the next family (SM200), see below). The next Tiny pair ha
   definition. Python forwards it in packed rows version 3 (`ARWKVWU3`, `ARWKVPR3`: the version-2 row plus an i64 show
   time, presence bit 13; the bridge still reads version 2). The Python fallback builder and the state-cache delta
   records derive the same value (`review id - duration`); the delta format and the history hash are unchanged.
-- **Live inputs** (the reviewer's current card and answer, queue and stats scoring, after-review queries, answer
-  times): the bridge fills a missing show time with the current time for a query and with the current time minus
-  the duration for an answer (`pylib/rsbridge/lib.rs` `fill_live_show_times`). Replay, historical comparisons
+- **Live inputs** use the current card's timer start for reviewer predictions and the pre-answer calibration query.
+  Answer updates use the answer timestamp minus the capped duration to reproduce the logged session end.
+  Scalar and batch requests preserve explicit show times. For untimed inputs such as queue and stats queries,
+  the bridge defaults to the current time for a query and the current time minus the duration for an answer
+  (`pylib/rsbridge/lib.rs` `fill_live_show_times`). Replay, historical comparisons
   (`warm_up_reviews_query_packed`, `forecast_history_predictions_packed`) and simulations keep their rows' values:
   a row without a show time gets six neutral (zero) session inputs, as before.
 - Models without session inputs never read the show time; their outputs are unchanged bit for bit (every existing

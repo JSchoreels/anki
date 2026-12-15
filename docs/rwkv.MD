@@ -87,6 +87,12 @@ longer read. A profile keeps its saved size and one-model choice. The replay
 key includes the active model keys, so an upgrade from the November models
 rebuilds RWKV state once from retained reviews. The state format is unchanged.
 
+Live recall predictions use the question timer's start. Time spent thinking
+or reading the answer does not count as a break between cards. Answered
+reviews use the answer timestamp minus the logged duration, matching history
+replay even when the deck caps the duration. Previously saved predictions
+keep their original values.
+
 | Size | Profile value | Two-head model | Instant-Only model |
 | --- | --- | --- | --- |
 | Big | `legacy` | `sm187` | `sm188` |

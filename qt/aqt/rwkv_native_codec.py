@@ -28,7 +28,7 @@ _PACKED_PREDICTION_REQUEST_ROW = struct.Struct("<IqqqqBBqqqqqffffBq")
 _PACKED_SHOW_MILLIS_PRESENT = 1 << 13
 
 
-def _review_input_row(
+def _review_input_fields(
     review_input: RwkvReviewInput,
 ) -> tuple[
     int,
@@ -66,6 +66,13 @@ def _review_input_row(
     )
 
 
+def _review_input_row(review_input: RwkvReviewInput) -> tuple:
+    fields = _review_input_fields(review_input)
+    if review_input.show_millis is None:
+        return fields
+    return (*fields, review_input.show_millis)
+
+
 def _workload_input_row(
     review_input: RwkvReviewInput,
 ) -> tuple[
@@ -91,7 +98,7 @@ def _workload_input_row(
     int | None,
 ]:
     return (
-        *_review_input_row(review_input),
+        *_review_input_fields(review_input),
         review_input.interval_days,
         review_input.ease_factor,
         review_input.reps,
@@ -201,14 +208,16 @@ def _prediction_request_row(
     bytes | None,
     bytes | None,
     bytes | None,
+    int | None,
 ]:
     return (
-        *_review_input_row(request.review_input),
+        *_review_input_fields(request.review_input),
         _state_bytes(request.card_state),
         _state_bytes(request.note_state),
         _state_bytes(request.deck_state),
         _state_bytes(request.preset_state),
         _state_bytes(request.global_state),
+        request.review_input.show_millis,
     )
 
 
@@ -387,30 +396,6 @@ def _packed_memorised_query_inputs(
     for review_input in review_inputs:
         payload.extend(_packed_review_input_row(review_input, query_day=day))
     return bytes(payload)
-
-
-def _rust_prediction_row(request: RwkvReviewPredictionRequest) -> tuple:
-    review_input = request.review_input
-    return (
-        review_input.identity.card_id,
-        review_input.identity.note_id,
-        review_input.identity.deck_id,
-        review_input.identity.preset_id,
-        review_input.is_query,
-        review_input.ease,
-        review_input.duration_millis,
-        review_input.card_type,
-        review_input.day_offset,
-        review_input.current_elapsed_days,
-        review_input.current_elapsed_seconds,
-        *review_input.target_retentions,
-        review_input.enforce_grade_order,
-        _state_bytes(request.card_state),
-        _state_bytes(request.note_state),
-        _state_bytes(request.deck_state),
-        _state_bytes(request.preset_state),
-        _state_bytes(request.global_state),
-    )
 
 
 def _state_bytes(state: object | None) -> bytes | None:

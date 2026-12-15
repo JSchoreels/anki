@@ -26,6 +26,63 @@ from .reviewers import _rwkv_card, _rwkv_reviewer
 from .runtimes import _SharedReviewRuntime, _undo_result, _UndoCounter
 
 
+@pytest.mark.parametrize("curve_enabled", [False, True])
+@pytest.mark.parametrize("duration", [5_000, 75_000])
+def test_delayed_answer_keeps_question_time_for_both_live_predictions(
+    monkeypatch: pytest.MonkeyPatch, duration: int, curve_enabled: bool
+) -> None:
+    reviewer = _rwkv_reviewer(
+        rwkv_review_enabled=curve_enabled, rwkv_review_instant_order_enabled=True
+    )
+    shown = 42 * 86_400 + 100
+    reviewer.card = card = _rwkv_card(
+        card_id=1, note_id=10, duration_millis=duration, last_review_time=shown - 120
+    )
+    card.timer_started = shown + 0.125
+    card.time_limit = lambda: 60_000
+    monkeypatch.setattr(rwkv_scheduler.time, "time", lambda: shown + 4)
+    runtime = _SharedReviewRuntime()
+    backend = RwkvStatefulReviewerBackend(runtime)
+    set_reviewer_backend(backend)
+    rwkv_scheduler.update_reviewer_scheduling_states(
+        reviewer._v3.states, reviewer, card
+    )
+    shown_ms = shown * 1000 + 125
+    answer = SimpleNamespace(
+        answered_at_millis=shown_ms + duration, milliseconds_taken=duration
+    )
+    rwkv_scheduler.set_answer_rwkv_metadata(answer, reviewer, card, ease=3)
+    assert answer.rwkv_retrievability == pytest.approx(0.45)
+    # The answer callback may run after the displayed card has changed.
+    reviewer.card = None
+    backend.answered_review_retrievability(reviewer=reviewer, card=card, ease=3)
+    backend.review_answered(reviewer=reviewer, card=card, ease=3)
+
+    assert [query.show_millis for query in runtime.query_inputs] == [shown_ms, shown_ms]
+    assert runtime.query_inputs[0].current_elapsed_seconds == 120
+    [update] = runtime.answered_inputs
+    assert update.duration_millis == min(duration, 60_000)
+    assert update.show_millis == answer.answered_at_millis - update.duration_millis
+
+
+def test_review_timer_is_scoped_to_the_current_presentation() -> None:
+    reviewer = _rwkv_reviewer()
+    reviewer.card = card = _rwkv_card(card_id=1, note_id=10, duration_millis=500)
+    runtime = _SharedReviewRuntime()
+    backend = RwkvStatefulReviewerBackend(runtime)
+    for started in (None, 100.25, 105.5):
+        card.timer_started = started
+        backend.predict_review(reviewer=reviewer, card=card)
+    reviewer.card = None
+    backend.predict_review_uncached(reviewer=reviewer, card=card)
+    assert [query.show_millis for query in runtime.query_inputs] == [
+        None,
+        100_250,
+        105_500,
+        None,
+    ]
+
+
 def test_record_reviewer_answer_skips_cramming_answer_without_undo_frame() -> None:
     runtime = _SharedReviewRuntime()
     backend = RwkvStatefulReviewerBackend(runtime)
@@ -367,6 +424,11 @@ def test_live_answer_after_card_reload_matches_historical_replay(
         rebuilt.current_elapsed_seconds,
     )
     assert live.duration_millis == persisted_duration_millis
+    assert (
+        live.show_millis
+        == rebuilt.show_millis
+        == answered_at_millis - persisted_duration_millis
+    )
     assert (live.current_elapsed_days, live.current_elapsed_seconds) == (2, 172_800)
 
 

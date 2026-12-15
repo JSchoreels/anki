@@ -354,6 +354,7 @@ impl RwkvInference {
         preset_state=None,
         global_state=None,
         enforce_grade_order=true,
+        show_millis=None,
     ))]
     fn review(
         &mut self,
@@ -379,6 +380,7 @@ impl RwkvInference {
         preset_state: Option<&Bound<'_, PyBytes>>,
         global_state: Option<&Bound<'_, PyBytes>>,
         enforce_grade_order: bool,
+        show_millis: Option<i64>,
     ) -> PyResult<(
         f32,
         Option<f32>,
@@ -415,7 +417,8 @@ impl RwkvInference {
                         target_retention_easy,
                     ],
                     enforce_grade_order,
-                    show_millis: live_show_millis(is_query, duration_millis, rwkv_now_millis()),
+                    show_millis: show_millis
+                        .or_else(|| live_show_millis(is_query, duration_millis, rwkv_now_millis())),
                 },
                 rwkv::ReviewState {
                     card: card_state.map(|state| state.as_bytes()),
@@ -1507,34 +1510,19 @@ fn parse_rwkv_prediction_request(
     request: &Bound<'_, PyAny>,
 ) -> PyResult<rwkv::ReviewPredictionRequest> {
     let tuple = request.cast::<PyTuple>()?;
-    if tuple.len() != 21 {
+    if !matches!(tuple.len(), 21 | 22) {
         return Err(PyException::new_err(
-            "RWKV prediction request must contain 21 fields",
+            "RWKV prediction request must contain 21 fields and an optional show time",
         ));
     }
 
+    let show_millis = if tuple.len() == 22 {
+        tuple.get_item(21)?.extract()?
+    } else {
+        None
+    };
     Ok(rwkv::ReviewPredictionRequest {
-        input: rwkv::ReviewInput {
-            card_id: tuple.get_item(0)?.extract()?,
-            note_id: tuple.get_item(1)?.extract()?,
-            deck_id: tuple.get_item(2)?.extract()?,
-            preset_id: tuple.get_item(3)?.extract()?,
-            is_query: tuple.get_item(4)?.extract()?,
-            ease: tuple.get_item(5)?.extract()?,
-            duration_millis: tuple.get_item(6)?.extract()?,
-            card_type: tuple.get_item(7)?.extract()?,
-            day_offset: tuple.get_item(8)?.extract()?,
-            current_elapsed_days: tuple.get_item(9)?.extract()?,
-            current_elapsed_seconds: tuple.get_item(10)?.extract()?,
-            target_retentions: [
-                tuple.get_item(11)?.extract()?,
-                tuple.get_item(12)?.extract()?,
-                tuple.get_item(13)?.extract()?,
-                tuple.get_item(14)?.extract()?,
-            ],
-            enforce_grade_order: tuple.get_item(15)?.extract()?,
-            show_millis: None,
-        },
+        input: parse_rwkv_review_input_tuple(tuple, show_millis)?,
         state: rwkv::ReviewStateOwned {
             card: optional_bytes(&tuple.get_item(16)?)?,
             note: optional_bytes(&tuple.get_item(17)?)?,
@@ -1833,16 +1821,22 @@ impl<'a> PackedPredictionRequestCursor<'a> {
 
 fn parse_rwkv_review_input(request: &Bound<'_, PyAny>) -> PyResult<rwkv::ReviewInput> {
     let tuple = request.cast::<PyTuple>()?;
-    if tuple.len() != 16 {
-        return Err(PyException::new_err(
-            "RWKV review input must contain 16 fields",
-        ));
-    }
-
-    parse_rwkv_review_input_tuple(tuple)
+    let show_millis = match tuple.len() {
+        16 => None,
+        17 => tuple.get_item(16)?.extract()?,
+        _ => {
+            return Err(PyException::new_err(
+                "RWKV review input must contain 16 fields and an optional show time",
+            ));
+        }
+    };
+    parse_rwkv_review_input_tuple(tuple, show_millis)
 }
 
-fn parse_rwkv_review_input_tuple(tuple: &Bound<'_, PyTuple>) -> PyResult<rwkv::ReviewInput> {
+fn parse_rwkv_review_input_tuple(
+    tuple: &Bound<'_, PyTuple>,
+    show_millis: Option<i64>,
+) -> PyResult<rwkv::ReviewInput> {
     Ok(rwkv::ReviewInput {
         card_id: tuple.get_item(0)?.extract()?,
         note_id: tuple.get_item(1)?.extract()?,
@@ -1862,7 +1856,7 @@ fn parse_rwkv_review_input_tuple(tuple: &Bound<'_, PyTuple>) -> PyResult<rwkv::R
             tuple.get_item(14)?.extract()?,
         ],
         enforce_grade_order: tuple.get_item(15)?.extract()?,
-        show_millis: None,
+        show_millis,
     })
 }
 
@@ -1877,7 +1871,7 @@ fn parse_rwkv_workload_simulation_input(
     }
 
     Ok(rwkv::RwkvWorkloadSimulationInput {
-        review_input: parse_rwkv_review_input_tuple(tuple)?,
+        review_input: parse_rwkv_review_input_tuple(tuple, None)?,
         interval_days: tuple.get_item(16)?.extract()?,
         ease_factor: tuple.get_item(17)?.extract()?,
         reps: tuple.get_item(18)?.extract()?,

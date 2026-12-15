@@ -46,6 +46,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 
 #### Fixes
 
+- **RWKV** measures the break between cards when the question appears. Taking longer to reveal or grade an answer no longer counts as extra rest before that card.
 - **Reviewing** keeps the current card’s RWKV scheduling data intact, and delayed custom scheduling results can no longer change the next card. A saved answer counts once even if the following RWKV update fails.
 - **Undo** removes the answer from RWKV state. Viewing calibration or history keeps Undo and Redo available.
 - **RWKV-Instant** keeps your progress toward the daily minimum when you increase today’s review limit in Custom Study. The Congratulations screen uses the same due counts as the deck list. Thanks to @kytfm ([anki-rwkv #7](https://github.com/JSchoreels/anki-rwkv/issues/7)).
@@ -63,6 +64,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 
 #### Reviewer and add-ons
 
+- Scalar and batch RWKV predictions preserve the question timer’s start through the native bridge. Answer updates use the recorded answer time minus the capped duration to match history replay. Existing predictions remain unchanged.
 - The reviewer shares its 250 ms backend wait across preparation, scoring and installation of a background queue refresh, allowing brief contention from Card Info. Required updates still wait for the backend and reject stale results. A failed answer reloads the queue. Undo invalidates stale RWKV state even when the collection timestamp stays the same.
 - Add-ons can use `deck_browser_did_update_counts` for the deck list’s initial and final totals and `OverviewContent.deck_id` for the displayed deck without querying the collection on the UI thread.
 - Collection handles and Qt operations are scoped to one open. During a Python `col.db.transact()` callback, nested transactions and conflicting collection calls from other threads now raise `DBError`. A rollback restores the previous Undo and Redo history.

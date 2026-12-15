@@ -76,7 +76,10 @@ class RwkvStatefulReviewerBackend(RwkvBackendState):
             )
             return prediction
 
-        if card_id in self._restored_curve_predictions:
+        if review_input.show_millis is not None:
+            # A fresh presentation can have a different session gap after undo.
+            self._restored_curve_predictions.pop(card_id, None)
+        elif card_id in self._restored_curve_predictions:
             prediction = self._restored_curve_predictions.pop(card_id)
             self._cache_full_prediction(review_input, prediction)
             logger.debug(
@@ -266,6 +269,12 @@ class RwkvStatefulReviewerBackend(RwkvBackendState):
                 is_query=True,
                 ease=None,
                 duration_millis=None,
+                show_millis=(
+                    scheduling_states._reviewer_show_millis(
+                        reviewer, card, answered_ease=ease
+                    )
+                    or review_input.show_millis
+                ),
             ),
             card_state=state.card_state,
             note_state=state.note_state,
