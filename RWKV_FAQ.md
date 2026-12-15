@@ -11,7 +11,7 @@ Behavior can differ between RWKV variants, add-ons, forks, and versions. The
 fork-specific statements below describe the current repository and may change
 as the code changes.
 
-Last reviewed: 2026-10-28.
+Last reviewed: 2026-12-15.
 
 ## Sources
 
@@ -62,6 +62,7 @@ Last reviewed: 2026-10-28.
   - [Does the fork run on mobile?](#does-the-fork-run-on-mobile)
   - [Is this an official Anki release?](#is-this-an-official-anki-release)
   - [What are the resource and performance trade-offs?](#what-are-the-resource-and-performance-trade-offs)
+  - [Will RWKV run well on an older computer?](#will-rwkv-run-well-on-an-older-computer)
   - [What does this fork add to Anki?](#what-does-this-fork-add-to-anki)
 - [Repository code references](#repository-code-references)
 
@@ -575,6 +576,26 @@ RWKV keeps and updates more state than a small formula-only scheduler, and
 replaying a large collection can require noticeable time or memory. The exact
 cost depends on the model implementation, collection size, and hardware; this
 FAQ does not assign a universal hardware requirement.
+
+### Will RWKV run well on an older computer?
+
+We have not benchmarked an 8 GB Surface Go 2 with a Core m3. RWKV uses review
+history and collection metadata, while Anki still has to load and display the
+images on your cards.
+
+On an Apple M1 Max with 64 GiB of RAM and a 228,745-review collection,
+rebuilding model state took 2.73 seconds with Tiny, 4.70 seconds with Small,
+and 13.98 seconds with Big. The benchmark covered the native rebuild and
+excluded Python and the interface, so it does not establish card-display
+latency or interactive performance on a Surface Go 2. [State-building
+benchmark](docs/rwkv-next-family-2026-12-03.MD#state-building-speed)
+
+To try RWKV on a constrained computer, use a copy of your collection and
+select **Tiny** under **Deck Options → RWKV → Advanced**. If you use both
+RWKV schedulers, enable **Use one model for RWKV** to reduce model-state
+memory. After the rebuild, review the same image-heavy cards you normally use.
+If FSRS is already too slow for those cards, staying with standard Anki and
+FSRS is a reasonable choice.
 
 ### What does this fork add to Anki?
 
