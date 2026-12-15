@@ -5,7 +5,7 @@ questions are quoted and linked below. Related questions are summarized first.
 For a deeper explanation of RWKV and this fork's implementation, see
 [RWKV FAQ](RWKV_FAQ.md).
 
-Last reviewed: 2026-11-25.
+Last reviewed: 2026-12-15.
 
 ## Common questions
 
@@ -200,6 +200,16 @@ can yield different recall rates, and RWKV can use reviews from both groups as
 shared collection history.
 
 Source: [Q8](#q8--comparing-schedulers).
+
+### How much memory does RWKV use, and what can make it faster?
+
+Memory requirements depend on your collection size, review history and model
+settings. For example, with 50,000 reviewed cards, Small used 277 MiB of
+memory after loading, or 166 MiB with a shared model.
+
+See [memory measurements and performance recommendations](RWKV_FAQ.md#how-much-memory-does-rwkv-use-and-what-can-make-it-faster)
+for different collection sizes, CPU optimizations and settings for faster
+reviews.
 
 ## Source questions
 
