@@ -54,7 +54,7 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 - **Deck Options** saves collection and profile settings before starting a rebuild, calibration or reschedule. If the profile save fails, Anki explains what was saved and keeps your unsaved model choices.
 - **Statistics** reuses recent RWKV scores and recovers when the model finishes loading. The toolbar status dot stays in sync with the dashboard when add-ons refresh the toolbar.
 - **RWKV rebuilds** are faster and use less memory. In a Mac benchmark, Big’s peak memory fell from 2,259 to 785 MiB.
-- **Switching profiles** discards queued work for the previous collection and stops its audio listener, so a late playback notification can no longer interrupt the next profile.
+- **Switching profiles** discards queued work for the previous collection and stops its audio listener. Closing Anki also avoids a crash when add-ons such as HyperTTS monitor the audio player.
 - **Backups** take less time and write less temporary data when closing Anki after reviews. Reopening an unchanged collection no longer creates a duplicate automatic backup.
 - **Full downloads and shutdown** now report backup failures. Anki checks each profile’s database version before reporting a successful downgrade.
 - **Desktop downloads** are smaller because the installer skips duplicate and unused RWKV model files.

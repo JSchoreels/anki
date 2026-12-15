@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import gc
 import shutil
 import subprocess
 import threading
 import wave
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from queue import Queue
@@ -157,9 +159,6 @@ def test_windows_mpv_wakes_for_commands_and_routes_replies(monkeypatch) -> None:
             self.debug = False
             self._sock = object()
             self._prepare_thread()
-
-        def __del__(self):
-            pass
 
     player = FakePlayer()
     writes: list[bytes] = []
@@ -348,6 +347,45 @@ def test_delayed_registration_cannot_restart_a_closed_player(
     register()
     assert not manager.is_running()
     assert not manager._event_thread.is_alive()
+
+
+def test_collecting_closed_mpv_does_not_wait_again(silent_mpv, tmp_path):
+    taskman = SimpleNamespace(run_in_background=lambda *args, **kwargs: None)
+    manager = MpvManager(str(tmp_path), str(tmp_path), taskman=taskman)
+    player = weakref.ref(manager)
+    process = manager._proc
+    manager.shutdown()
+    assert process.poll() is not None
+    # Add-ons like HyperTTS instrument Popen.wait(), even for an exited child.
+    process.wait = MagicMock(wraps=process.wait)
+    del manager
+    gc.collect()
+    assert player() is None
+    process.wait.assert_not_called()
+
+
+def test_failed_mpv_connection_reaps_child_immediately(
+    monkeypatch, silent_mpv, tmp_path
+):
+    processes = []
+
+    def fail_connect(manager):
+        processes.append(manager._proc)
+        raise aqt.mpv.MPVProcessError("connection failed")
+
+    monkeypatch.setattr(MpvManager, "_start_socket", fail_connect)
+    with pytest.raises(aqt.mpv.MPVProcessError, match="connection failed"):
+        MpvManager(str(tmp_path), str(tmp_path), taskman=MagicMock())
+    assert processes[0].poll() is not None
+
+
+def test_unresponsive_mpv_is_killed_and_reaped():
+    process = MagicMock()
+    process.poll.return_value = None
+    process.wait.side_effect = [subprocess.TimeoutExpired("mpv", 1), -9]
+    aqt.mpv._terminate_process(process)
+    process.kill.assert_called_once()
+    assert process.wait.call_count == 2
 
 
 def test_previous_profile_completion_cannot_interrupt_new_audio() -> None:

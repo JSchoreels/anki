@@ -37,6 +37,7 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from queue import Empty, Full, Queue
 from shutil import which
 
@@ -72,6 +73,20 @@ if is_win:
     import winerror
 
 
+def _terminate_process(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    try:
+        process.terminate()
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
 class MPVBase:
     """Base class for communication with the mpv media player via unix socket
     based JSON IPC.
@@ -104,15 +119,18 @@ class MPVBase:
 
         self._prepare_socket()
         self._prepare_process()
-        self._start_process()
-        self._start_socket()
-        self._prepare_thread()
-        self._start_thread()
+        self._start_transport()
 
-    def __del__(self):
-        self._stop_thread()
-        self._stop_process()
-        self._stop_socket()
+    def _start_transport(self):
+        try:
+            self._start_process()
+            self._start_socket()
+            self._prepare_thread()
+            self._start_thread()
+        except BaseException:
+            self._stop_process()
+            self._stop_socket()
+            raise
 
     def _thread_id(self):
         return threading.get_ident()
@@ -131,6 +149,10 @@ class MPVBase:
     def _start_process(self):
         """Start the mpv process."""
         self._proc = subprocess.Popen(self.argv, env=self.popenEnv)
+        # One cleanup per child, consumed by close() or restart. A forgotten
+        # player is reaped before module teardown, when add-ons wrapping
+        # Popen.wait() can still safely call into Python's standard library.
+        self._process_cleanup = weakref.finalize(self, _terminate_process, self._proc)
         if is_win:
             # Ensure mpv gets terminated if Anki closes abruptly.
             self._job = win32job.CreateJobObject(None, f"AnkiJob_{os.getpid()}")
@@ -149,13 +171,8 @@ class MPVBase:
             win32job.AssignProcessToJobObject(self._job, handle)
 
     def _stop_process(self):
-        """Stop the mpv process."""
-        if hasattr(self, "_proc"):
-            try:
-                self._proc.terminate()
-                self._proc.wait()
-            except ProcessLookupError:
-                pass
+        if cleanup := getattr(self, "_process_cleanup", None):
+            cleanup()
 
     #
     # Socket communication
@@ -435,10 +452,7 @@ class MPVBase:
             self._stop_socket()
             self._prepare_socket()
             self._prepare_process()
-            self._start_process()
-            self._start_socket()
-            self._prepare_thread()
-            self._start_thread()
+            self._start_transport()
             self._register_callbacks()
 
     def close(self):
@@ -448,9 +462,11 @@ class MPVBase:
             if self.is_running():
                 self._send_request({"command": ["quit"]}, timeout=1, _retry=0)
         finally:
-            self._stop_process()
-            self._stop_thread()
-            self._stop_socket()
+            try:
+                self._stop_process()
+            finally:
+                self._stop_thread()
+                self._stop_socket()
 
 
 class MPV(MPVBase):
