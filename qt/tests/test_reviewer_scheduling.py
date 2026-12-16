@@ -60,6 +60,30 @@ def review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Reviewer
         col.close()
 
 
+def test_addon_answer_buttons_can_read_legacy_states_mutated(review: Reviewer) -> None:
+    col = review.mw.col
+    note = col.new_note(col.models.current())
+    note.fields[0] = "question"
+    col.add_note(note, 1)
+    assert review._states_mutated is True
+
+    review._state_mutation_js = "customData.good.source = 'test'"
+    review.nextCard()
+    review.state = "answer"
+    review._answer_update_id = 1
+    ready: list[bool] = []
+    review._showEaseButtons = lambda: ready.append(review._states_mutated)
+    review._linkHandler(f"qaPresented:answer:1:{review.card.id}")
+    assert ready == [False]
+
+    review.set_scheduling_states(
+        SetSchedulingStatesRequest(
+            key=review._state_mutation.key, states=review.get_scheduling_states()
+        )
+    )
+    assert ready == [False, True]
+
+
 def test_delayed_transform_cannot_read_or_change_a_sibling(review: Reviewer) -> None:
     col = review.mw.col
     # Stock names are localized. The reversed model has two fields and two cards.

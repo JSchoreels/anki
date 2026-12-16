@@ -41,6 +41,7 @@ Changes since the last published release, [build 125](https://github.com/JSchore
 
 #### Fixes
 
+- **Reviewing** no longer raises an error when add-ons check whether custom scheduling has finished before showing the answer buttons.
 - **Update checks** use the full build number in both installed and portable editions, so a newer test build no longer offers an older published build of the same version.
 
 ## 26.11b1+fsrs7.build.125 — 2026-12-16

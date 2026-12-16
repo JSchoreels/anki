@@ -696,6 +696,11 @@ class Reviewer:
     def get_scheduling_context(self) -> SchedulingContext:
         return self._v3.context
 
+    @property
+    def _states_mutated(self) -> bool:
+        """Legacy flag for add-ons that wait for custom scheduling to finish."""
+        return self._state_mutation is None
+
     def scheduling_states_for_mutation(self, key: str) -> bytes:
         # Called on the HTTP thread. Read one immutable snapshot, never the
         # reviewer's live card or its mutable protobuf fields.
