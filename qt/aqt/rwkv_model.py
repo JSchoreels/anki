@@ -45,16 +45,14 @@ RWKV_CHOICE_MODEL_ALIASES = {RWKV_MODEL_SM63: "sm72e25"}
 # longer used; it stays bundled.
 RWKV_INSTANT_ONLY_MODEL = "sm57"
 
-# The session-input family. Each model has its own answer-time head.
-RWKV_BIG_TWO_HEAD_MODEL = "sm187"
-RWKV_BIG_INSTANT_MODEL = "sm188"
-RWKV_SMALL_TWO_HEAD_MODEL = "sm195th"
-RWKV_SMALL_INSTANT_MODEL = "sm205sio"
-RWKV_TINY_TWO_HEAD_MODEL = "sm217tth"
-RWKV_TINY_INSTANT_MODEL = "sm217tio"
+# Build 125's session-input models remain loadable by key.
+RWKV_BIG_TWO_HEAD_MODEL_SM187 = "sm187"
+RWKV_BIG_INSTANT_MODEL_SM188 = "sm188"
+RWKV_SMALL_TWO_HEAD_MODEL_SM195 = "sm195th"
+RWKV_SMALL_INSTANT_MODEL_SM205 = "sm205sio"
+RWKV_TINY_TWO_HEAD_MODEL_SM217 = "sm217tth"
+RWKV_TINY_INSTANT_MODEL_SM217 = "sm217tio"
 
-# Earlier models remain loadable by key. The former Big two-head model's
-# key is "legacy". SM92 remains selectable in profiles that already use it.
 RWKV_BIG_INSTANT_MODEL_SM99 = "sm99"
 RWKV_SMALL_TWO_HEAD_MODEL_SM118 = "sm118"
 RWKV_SMALL_TWO_HEAD_MODEL_SM92 = "sm92"
@@ -72,12 +70,20 @@ RWKV_TINY_TWO_HEAD_MODEL_SM197 = "sm197tth"
 RWKV_TINY_TWO_HEAD_MODEL_SM209 = "sm209tth"
 RWKV_TINY_INSTANT_MODEL_SM204 = "sm204tio"
 
+# Use build 124's models while we investigate RWKV-Instant due counts.
+RWKV_BIG_TWO_HEAD_MODEL = "legacy"
+RWKV_BIG_INSTANT_MODEL = RWKV_BIG_INSTANT_MODEL_SM99
+RWKV_SMALL_TWO_HEAD_MODEL = RWKV_SMALL_TWO_HEAD_MODEL_SM118
+RWKV_SMALL_INSTANT_MODEL = RWKV_SMALL_INSTANT_MODEL_SM113
+RWKV_TINY_TWO_HEAD_MODEL = RWKV_TINY_TWO_HEAD_MODEL_SM130
+RWKV_TINY_INSTANT_MODEL = RWKV_TINY_INSTANT_MODEL_SM130
+
 # Models whose curve head is untrained: they serve RWKV-Instant only.
 RWKV_INSTANT_ONLY_MODELS = (
     RWKV_INSTANT_ONLY_MODEL,
-    RWKV_SMALL_INSTANT_MODEL,
-    RWKV_TINY_INSTANT_MODEL,
-    RWKV_BIG_INSTANT_MODEL,
+    RWKV_SMALL_INSTANT_MODEL_SM205,
+    RWKV_TINY_INSTANT_MODEL_SM217,
+    RWKV_BIG_INSTANT_MODEL_SM188,
     RWKV_SMALL_INSTANT_MODEL_SM98,
     RWKV_TINY_INSTANT_MODEL_SM101,
     RWKV_TINY_INSTANT_MODEL_SM115,
@@ -109,9 +115,9 @@ RWKV_SIZE_MODELS = {
 
 # Build 124 exposed these candidate checkpoints to add-ons and scripts.
 # Keep their original identities independent of the active family.
-RWKV_NEXT_BIG_TWO_HEAD_MODEL = RWKV_BIG_TWO_HEAD_MODEL
-RWKV_NEXT_BIG_INSTANT_MODEL = RWKV_BIG_INSTANT_MODEL
-RWKV_NEXT_SMALL_TWO_HEAD_MODEL = RWKV_SMALL_TWO_HEAD_MODEL
+RWKV_NEXT_BIG_TWO_HEAD_MODEL = RWKV_BIG_TWO_HEAD_MODEL_SM187
+RWKV_NEXT_BIG_INSTANT_MODEL = RWKV_BIG_INSTANT_MODEL_SM188
+RWKV_NEXT_SMALL_TWO_HEAD_MODEL = RWKV_SMALL_TWO_HEAD_MODEL_SM195
 RWKV_NEXT_SMALL_INSTANT_MODEL = RWKV_SMALL_INSTANT_MODEL_SM197
 RWKV_NEXT_TINY_TWO_HEAD_MODEL = RWKV_TINY_TWO_HEAD_MODEL_SM197
 RWKV_NEXT_TINY_INSTANT_MODEL = RWKV_TINY_INSTANT_MODEL_SM189
@@ -136,7 +142,7 @@ RWKV_SINGLE_MODEL_KEY = "rwkvSingleModel"
 # opposite; ignored, and dropped from the profile on the next save.
 RWKV_OLD_SPECIALIZED_INSTANT_MODEL_KEY = "rwkvSpecializedInstantModel"
 RWKV_MODEL_FILES = {
-    "legacy": Path("RWKV_trained_on_5000_10000.bin"),
+    RWKV_BIG_TWO_HEAD_MODEL: Path("RWKV_trained_on_5000_10000.bin"),
     "sm40": Path("sm40v2/weights.f32.bin"),
     "sm36": Path("sm36/weights.f32.bin"),
     "sm55": Path("sm55/weights.f32.bin"),
@@ -155,12 +161,12 @@ RWKV_MODEL_FILES = {
     RWKV_BIG_INSTANT_MODEL_SM99: Path("sm99/weights.f32.bin"),
     RWKV_TINY_TWO_HEAD_MODEL_SM130: Path("sm130th/weights.f32.bin"),
     RWKV_TINY_TWO_HEAD_MODEL_SM106: Path("sm106/weights.f32.bin"),
-    RWKV_BIG_TWO_HEAD_MODEL: Path("sm187/weights.f32.bin"),
-    RWKV_BIG_INSTANT_MODEL: Path("sm188/weights.f32.bin"),
-    RWKV_SMALL_TWO_HEAD_MODEL: Path("sm195th/weights.f32.bin"),
-    RWKV_SMALL_INSTANT_MODEL: Path("sm205sio/weights.f32.bin"),
-    RWKV_TINY_TWO_HEAD_MODEL: Path("sm217tth/weights.f32.bin"),
-    RWKV_TINY_INSTANT_MODEL: Path("sm217tio/weights.f32.bin"),
+    RWKV_BIG_TWO_HEAD_MODEL_SM187: Path("sm187/weights.f32.bin"),
+    RWKV_BIG_INSTANT_MODEL_SM188: Path("sm188/weights.f32.bin"),
+    RWKV_SMALL_TWO_HEAD_MODEL_SM195: Path("sm195th/weights.f32.bin"),
+    RWKV_SMALL_INSTANT_MODEL_SM205: Path("sm205sio/weights.f32.bin"),
+    RWKV_TINY_TWO_HEAD_MODEL_SM217: Path("sm217tth/weights.f32.bin"),
+    RWKV_TINY_INSTANT_MODEL_SM217: Path("sm217tio/weights.f32.bin"),
     RWKV_SMALL_INSTANT_MODEL_SM197: Path("sm197sio/weights.f32.bin"),
     RWKV_TINY_INSTANT_MODEL_SM189: Path("sm189tio/weights.f32.bin"),
     RWKV_TINY_TWO_HEAD_MODEL_SM197: Path("sm197tth/weights.f32.bin"),

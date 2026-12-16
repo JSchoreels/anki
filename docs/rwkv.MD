@@ -80,12 +80,13 @@ descriptions stay in the source tree (the `exclude` list in
 Deck Options → RWKV → **Advanced** offers three model sizes for the entire
 local profile (since 2026-11-11, replacing the **Use Smaller Model** switch):
 
-The [session-input models](rwkv-next-family-2026-12-03.MD) are the defaults
-for all three sizes. They use the time each question was shown to track the
-review session. The former `ANKI_RWKV_NEXT_FAMILY` environment variable is no
-longer read. A profile keeps its saved size and one-model choice. The replay
-key includes the active model keys, so an upgrade from the November models
-rebuilds RWKV state once from retained reviews. The state format is unchanged.
+Build 126 restores the November models used in build 124 while we investigate
+unexpected RWKV-Instant due counts in build 125. The [session-input models](rwkv-next-family-2026-12-03.MD)
+remain loadable by key. No size selects them, and the former
+`ANKI_RWKV_NEXT_FAMILY` environment variable is still ignored.
+The profile keeps its saved size and one-model choice. The replay key includes
+the active model keys, so switching from build 125's models rebuilds RWKV
+state once from retained reviews. The state format is unchanged.
 
 Live recall predictions use the question timer's start. Time spent thinking
 or reading the answer does not count as a break between cards. Answered
@@ -95,9 +96,9 @@ keep their original values.
 
 | Size | Profile value | Two-head model | Instant-Only model |
 | --- | --- | --- | --- |
-| Big | `legacy` | `sm187` | `sm188` |
-| Small (default) | `sm72e25` | `sm195th` | `sm205sio` |
-| Tiny | `tiny` | `sm217tth` | `sm217tio` |
+| Big | `legacy` | `legacy` | `sm99` |
+| Small (default) | `sm72e25` | `sm118` | `sm113` |
+| Tiny | `tiny` | `sm130th` | `sm130io` |
 
 `runtime_models()` in `qt/aqt/rwkv_model.py` selects models from the same size
 according to the profile's presets. Using RWKV-Curve as Instant's due-date
@@ -106,7 +107,7 @@ fallback counts as using Curve.
 - With both schedulers, the two-head model supplies the curve, intervals,
   S90 and Curve workload simulation. Big and Small use their Instant-Only
   model for instant recall and button probabilities. Tiny combines the
-  logits from the Instant-Only model (0.68) and the two-head model (0.32).
+  logits from the Instant-Only model (0.69) and the two-head model (0.31).
   Tiny's instant workload forecast uses the Instant-Only model alone.
 - With **Use one model for RWKV** enabled, both schedulers share the
   two-head model. The switch has no effect with just one scheduler.
@@ -217,7 +218,7 @@ leak-free epoch)'s show-time LogLoss, paired user bootstrap 95% CI) it scores Cu
 profile key stay; the hash changed, so Big profiles rebuild their state once. See
 the [Big on the show-time big model report](rwkv-sm107-2026-11-11.MD).
 
-From 2026-11-12 until the session-input switch, Big ran the show-time instant-only big model (SM99) for
+As in build 124, Big runs the show-time instant-only big model (SM99) for
 RWKV-Instant: alone when no preset uses RWKV-Curve, or beside SM91s2 when both
 schedulers are in use. With both, the one-model opt-out runs SM91s2 alone;
 RWKV-Curve alone also uses SM91s2. At the default state precision, one Big model
@@ -333,7 +334,7 @@ Calculator** (both set `rwkv_review_enabled`):
 | RWKV-Curve only, or neither | ignored | (none) | the show-time retrain (SM92) (the small model (SM63) until SM114) | one |
 
 **RWKV-Instant without RWKV-Curve (the smart switch).** The size's Instant-Only
-model (`sm188` for Big, `sm205sio` for Small or `sm217tio` for Tiny) gives
+model (`sm99` for Big, `sm113` for Small or `sm130io` for Tiny) gives
 RWKV-Instant's recall and button probabilities
 (queue order, minimum daily reviews, repeat spacing, Card Info's RWKV recall and
 after-review rows, the stats and Browser RWKV recall), and the answer time from

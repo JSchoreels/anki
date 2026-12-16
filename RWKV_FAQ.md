@@ -518,21 +518,21 @@ The bundled model weights are not covered by the code's license: see
 [WEIGHTS-NOTICE.md](qt/aqt/rwkv_inference/WEIGHTS-NOTICE.md).
 
 In **Deck Options → RWKV → Advanced**, you can choose a size for this profile.
-The current models use the times when questions were shown to account for
-the review session.
+Build 126 uses the same models as build 124. They use the time when a card
+appears and do not use the six extra inputs that describe the review session.
 
 | Size            | Two-head model | Instant-Only model |
 | --------------- | -------------- | ------------------ |
-| Small (default) | SM195th        | SM205sio           |
-| Tiny            | SM217tth       | SM217tio           |
-| Big             | SM187          | SM188              |
+| Small (default) | SM118          | SM113              |
+| Tiny            | SM130th        | SM130io            |
+| Big             | SM91s2         | SM99               |
 
-Your saved size and one-model setting carry over. When you upgrade from the
-previous models, Anki rebuilds RWKV state once from review history. This
-leaves existing due dates unchanged. The LogLoss and replay-time comparisons
-in Deck Options refer to the November 2026 models. See the [model report](docs/rwkv-next-family-2026-12-03.MD)
-for the current generation, including the Big curve correction reported in
-[anki-rwkv issue #5](https://github.com/JSchoreels/anki-rwkv/issues/5).
+If you used build 125’s session models, Anki rebuilds RWKV state once from
+your review history. This keeps your size, one-model setting and existing
+due dates. We restored the earlier models while we investigate a report of
+unexpected RWKV-Instant counts after restarting Anki.
+The [model report](docs/rwkv-next-family-2026-12-03.MD) describes build 125’s
+models and the Big curve correction retained in build 126.
 
 The show-time retrain of the release (SM92) stays a preserved choice for profiles
 that already hold it (Deck Options lists it only for them): it is the small

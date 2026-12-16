@@ -745,7 +745,7 @@ def test_card_info_configures_embedded_backend_for_rwkv_enabled_card(
             "dtype": "float",
             "state_precision": "compact_lowrank",
             # Small without RWKV-Instant uses its two-head model.
-            "model": "sm195th",
+            "model": "sm118",
         }
     ]
 

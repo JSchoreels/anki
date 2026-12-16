@@ -1,7 +1,9 @@
 # RWKV next family: session-input models in the fork (branch `next-family`, 2026-12-03)
 
-As of 2026-12-12, [all three sizes](rwkv.MD#bundled-rwkv-models) use session inputs by default. Big uses
-`sm187` and `sm188`, Small uses `sm195th` and `sm205sio`, and Tiny uses `sm217tth` and `sm217tio` with
+Build 126 restores [build 124’s models](rwkv.MD#bundled-rwkv-models) while we investigate unexpected RWKV-Instant due counts. This report describes the session-input models and the experiments behind build 125.
+
+In build 125, all three sizes used session inputs by default. Big used
+`sm187` and `sm188`, Small used `sm195th` and `sm205sio`, and Tiny used `sm217tth` and `sm217tio` with
 an Instant-Only weight of 0.68. The former `ANKI_RWKV_NEXT_FAMILY` switch has been removed.
 
 ## Original candidates (2026-12-03)

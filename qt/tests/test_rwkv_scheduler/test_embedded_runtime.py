@@ -876,15 +876,18 @@ def test_embedded_rust_runtime_prefers_packed_warm_up_reviews() -> None:
     assert len(process.payloads[0]) == header_size + _PACKED_PREDICTION_REQUEST_ROW.size
 
 
-def test_native_live_queries_use_the_same_show_time_as_replay() -> None:
-    from aqt.rwkv_model import RWKV_SMALL_TWO_HEAD_MODEL
+@pytest.mark.parametrize(
+    "model",
+    ["legacy", "sm99", "sm118", "sm113", "sm130th", "sm130io", "sm195th"],
+)
+def test_native_live_queries_use_the_same_show_time_as_replay(model: str) -> None:
     from aqt.rwkv_srs_benchmark import _RustRwkvRuntime
 
-    weights = rwkv_scheduler._embedded_rwkv_model_file(RWKV_SMALL_TWO_HEAD_MODEL)
+    weights = rwkv_scheduler._embedded_rwkv_model_file(model)
     assert weights is not None
     runtime = _RustRwkvRuntime(
         model_path=weights,
-        model=RWKV_SMALL_TWO_HEAD_MODEL,
+        model=model,
         target_retention=0.9,
         max_interval_days=36500,
     )
@@ -922,7 +925,12 @@ def test_native_live_queries_use_the_same_show_time_as_replay() -> None:
         return_snapshot=False,
     )
     assert scalar is not None and batch is not None
-    assert delayed != pytest.approx(replay[2], abs=1e-5)
+    # Only the session-input control should react to the extra three seconds
+    # between cards when the reviewed card's own elapsed time is unchanged.
+    if model == "sm195th":
+        assert delayed != pytest.approx(replay[2], abs=1e-5)
+    else:
+        assert delayed == pytest.approx(replay[2], abs=1e-5)
     predictions = [scalar.retrievability, batch.retrievability, instant, resident]
     assert predictions == pytest.approx([replay[2]] * 4, abs=1e-5)
 
@@ -1279,7 +1287,7 @@ def test_configure_reviewer_backend_uses_embedded_default(
             "dtype": "float",
             "state_precision": "compact_lowrank",
             # Small without RWKV-Instant uses its two-head model.
-            "model": "sm195th",
+            "model": "sm118",
         }
     ]
 
@@ -1354,6 +1362,6 @@ def test_configure_reviewer_backend_uses_model_env_with_embedded_runner(
             "dtype": "bfloat16",
             "state_precision": "compact_lowrank",
             # A custom checkpoint replaces Small's two-head model.
-            "model": "sm195th",
+            "model": "sm118",
         }
     ]

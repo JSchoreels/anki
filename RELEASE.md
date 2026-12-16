@@ -35,19 +35,103 @@ repeated here unless they materially affect a fork feature.
 
 ## Unreleased
 
-Changes since build 125, which was withdrawn. The latest public release is [build 124](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.124).
+## 26.11b1+fsrs7.build.126 — 2026-12-16
+
+Changes since [build 124](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.124), the last public release.
 
 ### User facing changes
 
+> **Why we withdrew build 125.** An RWKV-Instant user reported that nearly the entire deck appeared due and the count changed after each restart. We’ve temporarily restored build 124’s models for Big, Small and Tiny while we investigate whether the new session inputs contributed.
+>
+> **If you used build 125**, Anki rebuilds RWKV state once from your review history when switching back. Your reviews, model size and **Use one model for RWKV** setting are preserved. If you’re upgrading from build 124, you already have these models.
+
+#### Highlights
+
+**Change today’s review minimum** without affecting tomorrow’s. **Compare your recall** with RWKV’s predictions. This release also fixes a crash when quitting during audio playback with HyperTTS.
+
 #### New Features
 
-- **RWKV diagnostics** in the execution log now explain why review state was invalidated, whether recovery succeeded, and when the deck list or a Browser `is:due` search used stored due dates.
+**Daily review minimum.** In **Deck Options → Daily Limits**, set the RWKV-Instant minimum for a preset, one deck or just today. To skip it for a day, select **Today only** and enter **0**.
+
+<a href="https://raw.githubusercontent.com/JSchoreels/anki/e642c843a30229d83d5b8d5377f7a1c4c4bdeceb/docs/release-assets/build-125/daily-limits.png"><img width="100%" align="top" alt="Deck Options, Daily Limits. The RWKV-Instant review minimum is set to 40 for this preset." src="https://raw.githubusercontent.com/JSchoreels/anki/e642c843a30229d83d5b8d5377f7a1c4c4bdeceb/docs/release-assets/build-125/daily-limits.png"></a>
+
+**RWKV dashboard.** Open **RWKV** next to **Sync** to see 30 days of recall, compare RWKV and FSRS predictions, or check model status while you review.
+
+<a href="https://raw.githubusercontent.com/JSchoreels/anki/e642c843a30229d83d5b8d5377f7a1c4c4bdeceb/docs/release-assets/build-125/daily-recall.png"><img width="49%" align="top" alt="RWKV Daily recall. Actual recall, predicted recall and the gap over 30 days." src="https://raw.githubusercontent.com/JSchoreels/anki/e642c843a30229d83d5b8d5377f7a1c4c4bdeceb/docs/release-assets/build-125/daily-recall.png"></a> <a href="https://raw.githubusercontent.com/JSchoreels/anki/e642c843a30229d83d5b8d5377f7a1c4c4bdeceb/docs/release-assets/build-125/calibration.png"><img width="49%" align="top" alt="RWKV Calibration. RWKV and FSRS predictions compared with actual recall on the same reviews." src="https://raw.githubusercontent.com/JSchoreels/anki/e642c843a30229d83d5b8d5377f7a1c4c4bdeceb/docs/release-assets/build-125/calibration.png"></a>
+
+_Example settings and simulated reviews. Select any screenshot to enlarge it._
+
+**RWKV diagnostics.** The execution log now explains why RWKV state was invalidated, whether recovery succeeded and when counts fell back to stored due dates.
+
+#### Improvements
+
+- **RWKV rebuilds** finish faster. In a Mac test, peak memory for Big fell from 2,259 to 785 MiB.
+- **Statistics** reuses recent RWKV scores so you see results sooner.
+- **Backups** take less time and write less temporary data on exit.
+- **Desktop downloads** are smaller. The installer skips duplicate and unused model files.
 
 #### Fixes
 
-- **Reviewing** works again with add-ons that check whether custom scheduling has finished before showing the answer buttons. Older add-ons can also read the current card’s scheduling choices.
-- **RWKV** restores the model names that add-ons and scripts could import in build 124. This leaves your selected models unchanged.
-- **Update checks** skip GitHub prereleases, even if your current build is based on an Anki beta. Automatic and manual checks in both installed and portable editions use the full build number to avoid offering an older build.
+- **Add-ons.** Reviewers that check custom scheduling status can show the answer buttons again. Add-ons can also read the current scheduling choices and import build 124’s RWKV model names.
+- **Updates.** Automatic and manual checks skip GitHub prereleases and compare full build numbers, including in portable editions.
+- **Closing Anki.** Audio add-ons no longer trigger the shutdown crash. The window stays responsive during the final backup.
+- **Reviews and Undo.** A saved answer counts once, even if RWKV fails to update. Undo now reverses it in RWKV too.
+- **Custom Study.** Raising today’s limit preserves progress toward your minimum. The deck list and end-of-study screen agree on what’s due. Thanks to @kytfm ([anki-rwkv #7](https://github.com/JSchoreels/anki-rwkv/issues/7)).
+- **Scheduling.** With Big, RWKV-Curve now uses the correct forgetting curve for intervals and forecasts. Thanks to @mcgrizzz ([anki-rwkv #5](https://github.com/JSchoreels/anki-rwkv/issues/5)).
+- **Deck Options.** If saving your profile fails, Anki keeps your unsaved model choices and explains what was saved.
+- **Backups.** Reopening an unchanged collection no longer creates a duplicate backup. Anki reports backup failures during full downloads and shutdown.
+
+<details>
+<summary><strong>Technical details</strong></summary>
+
+#### Reviewer and add-ons
+
+- The reviewer again exposes the read-only `_states_mutated` property and supports legacy reads of the current scheduling states. Writes still require the current card’s key.
+- Scalar and batch RWKV predictions preserve the question timer’s start through the native bridge. Answer updates use the recorded answer time minus the capped duration to match history replay. Existing predictions remain unchanged.
+- The reviewer shares its 250 ms backend wait across preparation, scoring and installation of a background queue refresh, allowing brief contention from Card Info. Required updates still wait for the backend and reject stale results. A failed answer reloads the queue. Undo invalidates stale RWKV state even when the collection timestamp stays the same.
+- Add-ons can use `deck_browser_did_update_counts` for the deck list’s initial and final totals and `OverviewContent.deck_id` for the displayed deck without querying the collection on the UI thread.
+- Collection handles and Qt operations are scoped to one open. During a Python `col.db.transact()` callback, nested transactions and conflicting collection calls from other threads now raise `DBError`. A rollback restores the previous Undo and Redo history.
+- SQLite classifies prepared statements for raw SQL invalidation. The Rust scheduler now supplies typed calibration folds, historical review counts and scoped replay rows. Full and incremental replay share the Rust history filters. The RWKV module split preserves Python entry points and cache formats.
+- Each reviewer scheduling transform uses a fresh key for reading and updating the answer choices. The desktop Deck Options endpoints acknowledge queued work with HTTP 202 and run dependent actions in the save completion handler.
+
+#### RWKV settings and dashboard
+
+- Small remains the default size. RWKV falls back to the preset’s direct settings if it can’t read older settings stored as JSON.
+- The reviewer, deck counts, session preview and Instant forecasts use the minimum for the current study day first, then the deck override, then the shared preset. A temporary override preserves the deck’s regular target.
+- The RWKV dashboard reads the profile-local prediction caches shared with Search Stats Extended. It compares recall by day or over the last N reviews and lets you inspect files and export diagnostics. Calibration and UM+ compare matched RWKV and FSRS reviews, and hiding UM+ groups below 200 reviews leaves both scores unchanged. The daily chart covers 30 study days and reports the number of predictions available alongside the graded review count.
+- The new `rwkv_state_did_change(mw, state, message)` GUI hook publishes the initial RWKV status and changes on the main thread. The same monitor handles scheduler events and checks for external state file changes after one second of inactivity.
+
+#### Backups
+
+- Automatic backups compare BLAKE3 fingerprints of the checkpointed collection and the latest verified archive after reopening. New backups reuse the snapshot for a read-only SQLite integrity check and verify the decoded archive against its original contents before publication. For collections over 10 MiB, the integrity check can run alongside compression and archive verification. The existing file-based check remains available when SQLite cannot open the buffer. Cleanup reuses validation for byte-identical archives. The disposable `.anki-backup-cache-v1.json` file stays in the backups folder and the `.colpkg` format is unchanged.
+- In an offscreen macOS test on a 181 MB collection after 100 reviews, median logical writes during collection close and backup completion fell from 296 MB to 22 MB across five runs per variant. Both produced standalone 20.65 MB archives. In a separate 17.3 MB synthetic test with RWKV enabled, skipping an unchanged backup after reopening reduced logical writes from 27.8 MB to zero.
+
+#### RWKV models and scheduling
+
+- Big uses `legacy` (SM91s2) and `sm99`, Small uses `sm118` and `sm113`, and Tiny uses `sm130th` and `sm130io`. These models use 92 inputs. Tiny gives the Instant-Only model a weight of 0.69 when both models run. The model keys and weight hashes distinguish their cached state from build 125’s. The 98-input models remain available by key for testing.
+- For Big two-head models with `ahead_residual` enabled, `predict_curve` adds the trained residual to the mixture logit. A running minimum from day one through the residual knots keeps the curve non-increasing in float32. The reference is `release/package/big/reference/app_curve.py` in anki-rwkv, with vectors in `rslib/src/rwkv/testdata/big-app-curve-vectors.json.gz`. The PyTorch runners use the same rule. This correction leaves Small and Tiny predictions bit-identical and preserves state and cache formats.
+- On the SM213 benchmark (732 set, 716 users), excess curve LogLoss over the published reference fell from 0.220% to 0.011% for SM91s2 and from 0.224% to 0.012% for SM187. On the 765-user Decisive set, the gaps fell from 0.157% and 0.162% to 0.037% each.
+- RWKV-Instant now tracks each day’s net change to the review limit in the deck’s synced `other` data under `jschoreels.rwkv.review_limit_extension` (fields `day` and `reviews`). Custom study lowers `review_studied` to increase the limit. Adding the recorded change back when counting completed reviews preserves progress toward the deck or preset minimum. The count is floored at zero for increases made by clients that omit the record.
+- With RWKV-Instant, increasing the review limit no longer queues every review card. The Congratulations screen checks `review_uncapped_including_children > review_count` using the same RWKV-scored counts as the deck list and **Available review cards** in Custom Study. When scores are unavailable, all three fall back to due dates.
+
+#### Statistics and state rebuilds
+
+- Statistics shares in-flight work and reuses up to two ready results for 30 s while the backend state, day, search, options and collection modification time are unchanged. Add-ons can retrieve scores with `stats_retrievability_score_result`. A generation check skips repeated transfers to Rust while the snapshot is still present. Scoring and publication can spend up to 0.5 s in total waiting for the backend lock. Loading cards and running predictions leave that allowance intact. The page can still retry after 2 s if the backend remains busy or is warming up.
+- RWKV replay batches feature encoding and normalization and processes independent streams in parallel. It validates packed low-rank factors before advancing any state. Workers unpack only the matrices needed for the current group, reuse their buffers and reserve space for each packed state in one allocation. The final layer skips unused receptance and gate projections and output dot products while preserving every recurrent update and the shifts needed across batches.
+- Full state-only rebuilds compute the last recall curve per card at each checkpoint. Compatible model pairs share feature inputs and stream indices. Low-rank writes keep rounded factors between reviews and pack them at chunk boundaries. Long streams can run their four independent heads in parallel. Rust reads the original history response in batches and adjusts replay to available memory and model size.
+- In the first optimization pass, native state builds on an M1 Max took 3.35 → 3.07 s for Tiny, 5.38 → 4.78 s for Small and 15.50 → 13.90 s for Big (medians of three runs per version). A separate five-run comparison against that optimized code measured 2.85 → 2.64 s for Tiny, 4.76 → 4.50 s for Small and 13.80 → 13.19 s for Big. The second pass finished faster in all 15 paired runs. All three comparisons used `just rwkv-app-speed-native` on a copy of a 228,745-review collection with the default model pairs, `ANKI_SPEED_PRECISION=compact_lowrank`, 10 threads and 16,384 reviews per batch. Timings include history preparation and checkpoint writes and exclude the Python bridge and UI.
+- With ample memory on the 64 GiB Mac, median peak resident memory in the second comparison fell from 725 to 701 MiB for Tiny and 873 to 836 MiB for Small. Big used 2,239 MiB, up from 1,821 MiB. A separate run limited to 2,048 reviews per batch used 345, 394 and 902 MiB respectively, with Big taking 15.84 s. In a separate measurement, the two passes through the history response in Rust took 51 ms compared with 155 ms for Python row packing alone.
+- The third comparison, with five runs per version on the same Mac, measured median native rebuild times of 2.73 → 2.52 s for Tiny, 4.46 → 4.10 s for Small and 13.23 → 12.64 s for Big. Median peak resident memory fell from 688 to 472 MiB, 836 to 497 MiB and 2,259 to 785 MiB respectively. The new version finished faster in 14 of 15 alternating pairs. A separate run capped at 2,048 reviews per batch used 258, 269 and 502 MiB respectively, with Big taking 13.93 s. Checkpoint segments and state chunks matched byte for byte in all three comparisons.
+
+#### Installer contents
+
+- The updater uses GitHub’s latest full release even when the base Anki version is a beta. Release builds carry the full artifact version through packaging, including the separate Windows ARM64 build step.
+- The `aqt` wheel shipped the models in `aqt/rwkv_inference/`, which the app loads, and again in an unread `_aqt/rwkv_inference/` copy. The copy is gone, and the weights' licence notice now sits in each model folder the app loads from.
+- The wheel also leaves out the int8 variants, PyTorch checkpoint and code, and JSON descriptions used only by tests and tools. They stay in the source tree.
+- In a local Apple silicon packaging comparison, the DMG went from 386.5 to 293.8 MB and the installed app from 849 to 750 MB. All 25 models and 6 size pairs bundled in that test loaded in the built app.
+- Installer builds start from an empty `app_packages`, so rebuilding in an existing `out/` folder no longer keeps files that the new build dropped.
+
+</details>
 
 ## 26.11b1+fsrs7.build.125 — 2026-12-16
 
