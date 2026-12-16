@@ -7,7 +7,6 @@ from typing import Callable
 
 import aqt
 from anki.buildinfo import artifact_version, buildhash
-from anki.buildinfo import version as version_str
 from anki.collection import GithubRelease
 from aqt.operations import QueryOp
 from aqt.package import (
@@ -42,10 +41,6 @@ def _release_is_newer(
 
 
 def check_for_update(*, parent: aqt.AnkiQt, manual: bool) -> None:
-    from packaging.version import Version
-
-    version = Version(version_str)
-
     def on_success(release: GithubRelease) -> None:
         if _release_is_newer(release, current_version=artifact_version):
             prompt_and_install_github_update(parent, release)
@@ -60,7 +55,8 @@ def check_for_update(*, parent: aqt.AnkiQt, manual: bool) -> None:
 
     op = get_latest_release_op(
         parent=parent,
-        include_prerelease=version.is_prerelease,
+        # A full fork release can be based on an upstream beta.
+        include_prerelease=False,
         on_success=on_success,
     ).failure(on_failure)
     if manual:

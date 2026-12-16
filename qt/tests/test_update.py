@@ -103,16 +103,16 @@ def test_fork_update_requires_a_newer_version_or_build(tag, target, expected):
 
 @pytest.mark.parametrize("manual", [False, True])
 @pytest.mark.parametrize("build", [102, 107, 108])
+@pytest.mark.parametrize("version", ["26.09.3+fsrs7", "26.11b1+fsrs7"])
 def test_update_check_compares_the_packaged_build(
-    manual, build, monkeypatch, query_op, translations
+    manual, build, version, monkeypatch, query_op, translations
 ):
-    monkeypatch.setattr(aqt.update, "artifact_version", "26.09.3+fsrs7.build.107")
-    monkeypatch.setattr(aqt.update, "version_str", "26.09.3+fsrs7")
+    monkeypatch.setattr(aqt.update, "artifact_version", f"{version}.build.107")
     prompt = MagicMock()
     monkeypatch.setattr(aqt.update, "prompt_and_install_github_update", prompt)
     tooltip = MagicMock()
     monkeypatch.setattr(aqt.update, "tooltip", tooltip)
-    update = release(f"26.09.3+fsrs7.build.{build}", "bbbbbbbb1234")
+    update = release(f"{version}.build.{build}", "bbbbbbbb1234")
 
     aqt.update.check_for_update(parent=None, manual=manual)
     query_op.call_args.kwargs["success"](update)
@@ -125,17 +125,19 @@ def test_update_check_compares_the_packaged_build(
 
 
 @pytest.mark.parametrize("portable", [False, True])
-def test_update_lookup_requests_current_edition(portable, monkeypatch, query_op):
+@pytest.mark.parametrize("manual", [False, True])
+def test_beta_based_build_checks_only_full_releases_for_its_edition(
+    portable, manual, monkeypatch, query_op
+):
+    monkeypatch.setattr(aqt.update, "artifact_version", "26.11b1+fsrs7.build.124")
     monkeypatch.setattr(aqt, "is_portable", lambda: portable)
     backend = MagicMock()
-    aqt.update.get_latest_release_op(
-        parent=None, include_prerelease=True, on_success=lambda _release: None
-    )
 
+    aqt.update.check_for_update(parent=None, manual=manual)
     query_op.call_args.kwargs["op"](SimpleNamespace(_backend=backend))
 
     backend.get_latest_release.assert_called_once_with(
-        include_prerelease=True, portable=portable
+        include_prerelease=False, portable=portable
     )
 
 

@@ -38,6 +38,12 @@ older published build of the same application version. A matching release commit
 also suppresses the prompt. Local builds without `ANKI_ARTIFACT_VERSION` use the
 base application version for update comparisons.
 
+Automatic and manual checks use GitHub's `releases/latest` endpoint for both
+installed and portable editions. GitHub excludes drafts and prereleases.
+The upstream beta or RC suffix in the version does not opt users into
+prereleases. Older beta-based builds can still offer published prereleases,
+so keep a build in draft if it must stay out of their update prompts.
+
 ## Local Mac fallback for unsigned builds
 
 When GitHub cannot allocate an Apple Silicon runner, run
@@ -109,9 +115,10 @@ Use this process whenever this fork is aligned to a new official Anki release:
 8. Verify the workflow, installers, draft target commit, and release assets.
    Link the official release and explain the fork changes. Keep the source
    commit and full changelog links when editing the draft.
-9. Publish that verified draft as the current release, preserving its beta/RC
-   status when applicable, and verify the GitHub Releases API returns it to the
-   application's update checker.
+9. When publishing for in-app updates, mark the verified build as a full
+   release and verify that `repos/JSchoreels/anki/releases/latest` returns its
+   tag. For a public test build, mark it as a prerelease and verify that the
+   endpoint still returns the previous full release.
 
 If the draft build fails, fix the release commit, push it, wait for CI again,
 and dispatch a new draft. Do not publish the failed draft or reuse its build

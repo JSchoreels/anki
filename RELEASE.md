@@ -35,7 +35,7 @@ repeated here unless they materially affect a fork feature.
 
 ## Unreleased
 
-Changes since the last published release, [build 125](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.125).
+Changes since build 125, which was withdrawn. The latest public release is [build 124](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.124).
 
 ### User facing changes
 
@@ -47,7 +47,7 @@ Changes since the last published release, [build 125](https://github.com/JSchore
 
 - **Reviewing** works again with add-ons that check whether custom scheduling has finished before showing the answer buttons. Older add-ons can also read the current card’s scheduling choices.
 - **RWKV** restores the model names that add-ons and scripts could import in build 124. This leaves your selected models unchanged.
-- **Update checks** use the full build number in both installed and portable editions, so a newer test build no longer offers an older published build of the same version.
+- **Update checks** skip GitHub prereleases, even if your current build is based on an Anki beta. Automatic and manual checks in both installed and portable editions use the full build number to avoid offering an older build.
 
 ## 26.11b1+fsrs7.build.125 — 2026-12-16
 

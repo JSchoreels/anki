@@ -6,6 +6,11 @@ archive for the running application's platform and CPU architecture. Windows
 and macOS use ZIP; Linux uses `.tar.zst`. Installed builds retain their normal
 assets. Neither edition falls back to the other edition's download.
 
+Automatic and manual checks in both editions use GitHub's latest full release.
+They skip drafts and releases marked as prereleases on GitHub, even when the
+installed build uses an upstream beta version. A full fork release with a
+beta version such as `26.11b1+fsrs7.build.124` remains eligible.
+
 Both editions compare the release tag with the full artifact version embedded at
 build time, including the fork build number. Automatic and manual checks offer
 only a newer version/build, so a newer draft does not prompt for an older
