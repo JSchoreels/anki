@@ -125,15 +125,28 @@ def test_warmup_reuses_exact_resident_state_after_repeated_invalidations(
     resident_revalidation: SimpleNamespace,
     revalidate_only: bool,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    caplog.set_level("INFO", logger="aqt.rwkv_scheduler")
     monkeypatch.setattr(
         common,
         "_release_rwkv_free_memory",
         lambda: pytest.fail("revalidation should not release free memory"),
     )
     state = resident_revalidation
-    rwkv_scheduler.fsrs_preset_resolution_did_change(state.reviewer.mw)
-    rwkv_scheduler.study_queues_did_change(state.reviewer.mw, None)
+    rwkv_scheduler.fsrs_preset_resolution_did_change(
+        state.reviewer.mw, changes=collection_pb2.OpChanges(deck_config=True)
+    )
+    rwkv_scheduler.study_queues_did_change(
+        state.reviewer.mw,
+        object(),
+        collection_pb2.OpChanges(deck=True, study_queues=True),
+    )
+    assert "collection routing mutation changes=deck_config" in caplog.text
+    assert "was_warm=False generation=2 revalidation_candidate=True" in caplog.text
+    assert "study queue mutation changes=deck,study_queues" in caplog.text
+    assert "initiator=object" in caplog.text
+    assert "was_warm=False generation=3 revalidation_candidate=True" in caplog.text
     assert rwkv_scheduler._reviewer_backend_revalidation_candidates[state.key] == (
         3,
         state.identity,
@@ -147,6 +160,10 @@ def test_warmup_reuses_exact_resident_state_after_repeated_invalidations(
     assert state.key not in rwkv_scheduler._reviewer_backend_revalidation_candidates
     assert state.key not in rwkv_scheduler._reviewer_backend_warmup_pending_generations
     assert state.refreshed_markers == [state.identity]
+    assert "RWKV resident state revalidated in place" in caplog.text
+
+    rwkv_scheduler.study_queues_did_change(state.reviewer.mw, None)
+    assert "was_warm=True generation=4 revalidation_candidate=True" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -173,9 +190,11 @@ def test_warmup_reuses_exact_resident_state_after_repeated_invalidations(
 def test_warmup_rejects_changed_resident_state(
     resident_revalidation: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     failure: str,
     revalidate_only: bool,
 ) -> None:
+    caplog.set_level("INFO", logger="aqt.rwkv_scheduler")
     state = resident_revalidation
     if failure in ("fingerprint-invalid", "prefix-only"):
         state.fingerprint = state.fingerprint._replace(
@@ -230,6 +249,11 @@ def test_warmup_rejects_changed_resident_state(
     ) is (not revalidate_only)
     assert state.key not in rwkv_scheduler._reviewer_backend_revalidation_candidates
     assert restores == ([] if revalidate_only else [state.reviewer])
+    if failure == "exception":
+        assert "reason=RuntimeError" in caplog.text
+        assert "fingerprint unavailable" not in caplog.text
+    elif failure == "replay-key":
+        assert "reason=replay semantics changed" in caplog.text
     assert rwkv_scheduler._reviewer_backend_warmup_states.get(state.key) == (
         None if revalidate_only else restored_identity
     )

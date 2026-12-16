@@ -172,13 +172,13 @@ def _prepare_reviewer_backend_from_cache(  # noqa: PLR0911
                 expected_generation=warmup_generation,
                 reviewer=reviewer,
             ):
-                logger.debug(
+                logger.info(
                     "restored RWKV reviewer state cache: elapsed_ms=%.1f",
                     (time.monotonic() - start) * 1000,
                 )
                 return True
 
-            logger.debug(
+            logger.info(
                 "RWKV state cache unavailable: elapsed_ms=%.1f",
                 (time.monotonic() - start) * 1000,
             )
@@ -287,6 +287,7 @@ def _invalidate_reviewer_backend_state(
 ) -> None:
     invalidated = False
     was_warm = False
+    candidate = False
     generation = 0
     with runtime_state.lifecycle.lock:
         if expected_mutation_context is not None and not (
@@ -313,6 +314,7 @@ def _invalidate_reviewer_backend_state(
                 preserve_deferred=preserve_cold_fallback,
                 keep_candidate=keep_revalidation_candidate,
             )
+            candidate = runtime_state.lifecycle.candidate(key) is not None
             runtime_state._rwkv_collection_mutation_undo_entries.clear()
             runtime_state._rwkv_collection_mutation_redo_entries.clear()
         elif key is not None:
@@ -328,11 +330,13 @@ def _invalidate_reviewer_backend_state(
     if not invalidated:
         return
     _trace_resident_state_invalidated(reason, was_warm=was_warm, generation=generation)
-    logger.debug(
-        "RWKV resident state invalidated: reason=%s was_warm=%s generation=%s",
+    logger.info(
+        "RWKV resident state invalidated: reason=%s was_warm=%s generation=%s "
+        "revalidation_candidate=%s",
         reason,
         was_warm,
         generation,
+        candidate,
     )
 
 
@@ -365,7 +369,7 @@ def _publish_reviewer_backend_state(
             key, expected_generation, identity, prepared_restarts
         ):
             return True
-    logger.debug(
+    logger.info(
         "discarding invalidated RWKV warm-up result: "
         "expected_generation=%s current_generation=%s backend_changed=%s",
         expected_generation,
@@ -421,7 +425,7 @@ def _invalidate_reviewer_backend_states(
     if count:
         backend_access._request_rwkv_status_refresh()
         _trace_resident_state_invalidated(reason, collections=count)
-        logger.debug(
+        logger.info(
             "RWKV resident states invalidated: reason=%s collections=%s",
             reason,
             count,
@@ -453,7 +457,12 @@ def _begin_forced_reviewer_backend_warmup_with_execution_locked(
     with runtime_state.lifecycle.lock:
         if runtime_state._reviewer_backend is not backend:
             return _ReviewerBackendWarmupStart(None, False)
-        _, generation = runtime_state.lifecycle.invalidate(key)
+        was_warm, generation = runtime_state.lifecycle.invalidate(key)
+        logger.info(
+            "RWKV resident state invalidated: reason=forced rebuild was_warm=%s generation=%s",
+            was_warm,
+            generation,
+        )
         if runtime_state.lifecycle.is_pending(key):
             return _ReviewerBackendWarmupStart(None, False)
         backend_access._mark_reviewer_backend_warmup_pending(key, generation)
@@ -547,6 +556,10 @@ def _begin_reviewer_backend_warmup(
             runtime_state.lifecycle.execution_lock.release()
 
 
+class _ResidentStateMismatch(ValueError):
+    """A known revalidation failure whose message is safe for the execution log."""
+
+
 def _revalidate_resident_reviewer_backend_state(
     reviewer: object,
     key: tuple[int, int],
@@ -559,21 +572,21 @@ def _revalidate_resident_reviewer_backend_state(
     try:
         generation, identity = candidate
         if generation != warmup_generation:
-            raise ValueError("candidate generation changed")
+            raise _ResidentStateMismatch("candidate generation changed")
         metadata = cache_metadata._read_rwkv_state_cache_metadata(reviewer)
         if not metadata or not cache_metadata._rwkv_state_cache_metadata_compatible(
             reviewer,
             metadata,
             dynamic_preset_replay_enabled=None,
         ):
-            raise ValueError("cache metadata incompatible or missing")
+            raise _ResidentStateMismatch("cache metadata incompatible or missing")
         if (
             metadata.get("lastReviewId") != identity.last_review_id
             or metadata.get("reviewCount") != identity.review_count
             or metadata.get("historyHash") != identity.history_hash
             or metadata.get("replayKey") != identity.replay_key
         ):
-            raise ValueError("cache metadata identity changed")
+            raise _ResidentStateMismatch("cache metadata identity changed")
         if (
             models._rwkv_replay_semantics_key(
                 reviewer,
@@ -581,7 +594,7 @@ def _revalidate_resident_reviewer_backend_state(
             )
             != identity.replay_key
         ):
-            raise ValueError("replay semantics changed")
+            raise _ResidentStateMismatch("replay semantics changed")
         expected_identity = _RwkvHistoryPrefixIdentity(
             identity.last_review_id,
             identity.review_count,
@@ -599,20 +612,26 @@ def _revalidate_resident_reviewer_backend_state(
             or not fingerprint.history_is_valid
             or fingerprint.identity != expected_identity
         ):
-            raise ValueError("history fingerprint does not match exactly")
+            raise _ResidentStateMismatch("history fingerprint does not match exactly")
         with runtime_state.lifecycle.lock:
             if (
                 runtime_state.lifecycle.candidate(key) != candidate
                 or runtime_state.lifecycle.generation(key) != generation
             ):
-                raise ValueError("candidate invalidated during validation")
+                raise _ResidentStateMismatch("candidate invalidated during validation")
         return identity
     except Exception as error:
         # Leave a candidate re-armed by a newer invalidation alone.
         runtime_state.lifecycle.drop_candidate(
             key, through_generation=warmup_generation
         )
-        logger.debug("RWKV resident state revalidation skipped: reason=%s", error)
+        logger.info(
+            "RWKV resident state revalidation skipped: generation=%s reason=%s",
+            warmup_generation,
+            error
+            if isinstance(error, _ResidentStateMismatch)
+            else type(error).__name__,
+        )
         return None
 
 
@@ -649,7 +668,7 @@ def _publish_revalidated_resident_reviewer_backend_state(
         expected_generation=warmup_generation,
         reviewer=reviewer,
     ):
-        logger.debug(
+        logger.info(
             "RWKV resident state revalidated in place: source=%s elapsed_ms=%.1f",
             source,
             (time.monotonic() - start) * 1000,
@@ -812,7 +831,7 @@ def _reviewer_backend_warmup_steps(  # noqa: PLR0911
                     expected_generation=warmup_generation,
                     reviewer=reviewer,
                 ):
-                    logger.debug(
+                    logger.info(
                         "restored RWKV reviewer state cache: elapsed_ms=%.1f",
                         restore_elapsed_ms,
                     )
@@ -934,7 +953,7 @@ def _reviewer_backend_warmup_steps(  # noqa: PLR0911
             reviewer=reviewer,
         ):
             return False
-        logger.debug(
+        logger.info(
             "warmed RWKV reviewer state: reviews=%s model=%s state_precision=%s "
             "restore_elapsed_ms=%.1f "
             "history_elapsed_ms=%.1f warm_up_elapsed_ms=%.1f "
@@ -951,6 +970,7 @@ def _reviewer_backend_warmup_steps(  # noqa: PLR0911
         full_warm_up_completed = True
         return True
     except _ReviewerBackendWarmupInvalidated:
+        logger.info("RWKV warm-up superseded: generation=%s", warmup_generation)
         return False
     except Exception:
         logger.exception("RWKV historical warm-up failed")

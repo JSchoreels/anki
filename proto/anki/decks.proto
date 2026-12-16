@@ -184,6 +184,10 @@ message DeckTreeNode {
   // the limit is effectively unlimited (>= 9999).
   optional uint32 rwkv_review_headroom = 18;
 
+  // This deck's own study scope used RWKV-Instant scores, even if its
+  // daily limit is unlimited or the resulting review count is zero.
+  bool rwkv_instant_count = 19;
+
   // low index so key can be packed into a byte, but at bottom
   // to make debug output easier to read
   repeated DeckTreeNode children = 3;

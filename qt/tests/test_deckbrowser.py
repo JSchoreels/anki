@@ -248,6 +248,7 @@ def test_deck_browser_scores_due_totals_after_reviewer_refresh(browser, monkeypa
 def test_rwkv_subdeck_counts_match_opening_each_deck(
     browser,
     tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
     reading_answers,
     sibling_answers,
     parent_count,
@@ -256,6 +257,7 @@ def test_rwkv_subdeck_counts_match_opening_each_deck(
     from anki.collection import Collection
     from aqt import rwkv_scheduler
 
+    caplog.set_level("INFO", logger="aqt.rwkv_scheduler")
     col = Collection(str(tmp_path / "collection.anki2"))
     try:
         parent = col.decks.id("All")
@@ -310,7 +312,9 @@ def test_rwkv_subdeck_counts_match_opening_each_deck(
 
         reviewer = SimpleNamespace(mw=SimpleNamespace(col=col))
         tree = col.sched.deck_due_tree()
-        browser._render_data = SimpleNamespace(tree=tree, current_deck_id=parent)
+        browser._render_data = SimpleNamespace(
+            tree=tree, current_deck_id=parent, rwkv_count_scope_ids=(parent,)
+        )
         browser._rwkv_pending_deck_ids = {parent, reading, sibling}
         scripts = []
         browser.web = SimpleNamespace(eval=scripts.append)
@@ -321,6 +325,8 @@ def test_rwkv_subdeck_counts_match_opening_each_deck(
             reviewer, parent, [(repeat, 0.5)]
         )
         browser._update_rwkv_deck_counts(parent, col.sched.deck_due_tree())
+        browser._log_rwkv_count_fallbacks()
+        assert "due count fallback" not in caplog.text
         rows = json.loads(scripts[-1].split("const rows = ", 1)[1].split(";\n", 1)[0])
         displayed = {deck_id: review for deck_id, _new, _learn, review in rows}
         assert displayed[parent] == parent_count
@@ -331,7 +337,10 @@ def test_rwkv_subdeck_counts_match_opening_each_deck(
         assert labels[parent] == labels[reading] == ("", "")
 
         assert rwkv_scheduler._set_rwkv_deck_count_scores(reviewer, parent, [])
-        cleared = col.sched.deck_due_tree().children[0]
+        browser._update_rwkv_deck_counts(parent, col.sched.deck_due_tree())
+        browser._log_rwkv_count_fallbacks()
+        assert f"due count fallback: view=deck_browser deck_id={parent}" in caplog.text
+        cleared = browser._render_data.tree.children[0]
         assert cleared.review_count == 0
         assert all(child.review_count == 0 for child in cleared.children)
 

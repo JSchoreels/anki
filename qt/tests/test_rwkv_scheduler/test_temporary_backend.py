@@ -245,7 +245,9 @@ def test_preset_switch_recovers_rwkv_card_info_during_review_without_restart(
 
 def test_rwkv_state_cache_recovery_uses_explicit_progress_label(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    caplog.set_level("INFO", logger="aqt.rwkv_scheduler")
     monkeypatch.setattr(
         warmup,
         "warm_up_rwkv_state",
@@ -262,10 +264,33 @@ def test_rwkv_state_cache_recovery_uses_explicit_progress_label(
 
     assert taskman.with_progress_kwargs is not None
     assert taskman.with_progress_kwargs["label"] == "Recovering RWKV state..."
+    assert "recovery_reason=reviewer exit ready=True" in caplog.text
+    assert "elapsed_ms=" in caplog.text
+
+
+def test_recovery_exception_logs_the_trigger_and_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def fail(*args, **kwargs):
+        raise RuntimeError("replay interrupted")
+
+    monkeypatch.setattr(warmup, "warm_up_rwkv_state", fail)
+    monkeypatch.setattr("aqt.utils.tooltip", lambda *args, **kwargs: None)
+    mw = SimpleNamespace(col=object())
+    _attach_progress_taskman(mw)
+    ready = []
+    rwkv_scheduler.build_rwkv_state_cache_with_progress(
+        mw, recovery_reason="overview", on_done=ready.append
+    )
+    assert ready == [False]
+    assert "recovery_reason=overview ready=False" in caplog.text
+    assert "replay interrupted" in caplog.text
 
 
 def test_failed_rwkv_state_recovery_is_not_immediately_requeued(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setattr(
         warmup,
@@ -280,6 +305,7 @@ def test_failed_rwkv_state_recovery_is_not_immediately_requeued(
         mw,
         recovery_reason="reviewer exit",
     )
+    assert "recovery_reason=reviewer exit ready=False" in caplog.text
 
     monkeypatch.setattr(
         settings,

@@ -338,7 +338,32 @@ class DeckBrowser:
             self._rwkv_pending_deck_ids.clear()
         self._render_rwkv_deck_counts()
         if not self._rwkv_pending_deck_ids:
+            self._log_rwkv_count_fallbacks()
             self._notify_deck_counts()
+
+    def _log_rwkv_count_fallbacks(self) -> None:
+        # A later scope can replace the whole tree. Inspect the final counts,
+        # not the provisional due dates shown while scores are being prepared.
+        scopes = set(self._render_data.rwkv_count_scope_ids)
+
+        def check(node: DeckTreeNode) -> None:
+            if node.deck_id in scopes:
+                if not node.rwkv_instant_count:
+                    aqt.rwkv_scheduler.logger.info(
+                        "RWKV due count fallback: view=deck_browser deck_id=%s "
+                        "source=due_dates (is:fsrs:due) display=%s count=%s uncapped=%s",
+                        node.deck_id,
+                        "tooltip"
+                        if node.deck_id in self._rwkv_unavailable_deck_ids
+                        else "number",
+                        node.review_count,
+                        node.review_uncapped_including_children,
+                    )
+                return
+            for child in node.children:
+                check(child)
+
+        check(self._render_data.tree)
 
     def _review_limit_labels(self, tree: DeckTreeNode) -> dict[int, tuple[str, str]]:
         labels: dict[int, tuple[str, str]] = {}

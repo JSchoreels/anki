@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from anki import scheduler_pb2
-from anki.decks import DeckId
+from anki.decks import DeckId, DeckTreeNode
 from aqt import rwkv_scheduler
 from aqt.rwkv import (
     backend_access,
@@ -818,6 +818,42 @@ def test_deck_browser_renders_unavailable_rwkv_counts_as_question_mark(
     assert '{"10": ["", ""], "11": ["", ""]}' in scripts[-1]
 
 
+def test_only_final_unscored_deck_scopes_log_due_date_fallback(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from aqt.deckbrowser import DeckBrowser
+
+    caplog.set_level("INFO", logger="aqt.rwkv_scheduler")
+    browser = DeckBrowser.__new__(DeckBrowser)
+    browser.mw = SimpleNamespace(state="deckBrowser")
+    browser._rwkv_count_generation = 2
+    browser._rwkv_pending_deck_ids = {10, 20, 30}
+    browser._rwkv_unavailable_deck_ids = {30}
+    tree = DeckTreeNode(
+        children=[
+            DeckTreeNode(deck_id=10, review_count=3, rwkv_instant_count=True),
+            DeckTreeNode(deck_id=20, review_count=3),
+            DeckTreeNode(
+                deck_id=30, review_count=2, review_uncapped_including_children=7
+            ),
+            DeckTreeNode(deck_id=40, review_count=5),
+        ]
+    )
+    browser._render_data = SimpleNamespace(tree=tree, rwkv_count_scope_ids=(10, 20, 30))
+    monkeypatch.setattr(browser, "_render_rwkv_deck_counts", lambda: None)
+    monkeypatch.setattr(browser, "_notify_deck_counts", lambda: None)
+
+    browser._finish_rwkv_count_refresh(1, clear_pending=True)
+    browser._finish_rwkv_count_refresh(2, clear_pending=False)
+    assert "due count fallback" not in caplog.text
+    browser._finish_rwkv_count_refresh(2, clear_pending=True)
+    entries = [m for m in caplog.messages if "due count fallback" in m]
+    assert len(entries) == 2
+    assert "deck_id=20" in entries[0] and "display=number count=3" in entries[0]
+    assert "deck_id=30" in entries[1] and "display=tooltip" in entries[1]
+    assert "uncapped=7" in entries[1]
+
+
 def test_deck_browser_keeps_pending_counts_when_cache_load_is_deferred(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -832,7 +868,8 @@ def test_deck_browser_keeps_pending_counts_when_cache_load_is_deferred(
     browser = DeckBrowser.__new__(DeckBrowser)
     browser.mw = SimpleNamespace(state="deckBrowser")
     browser._render_data = SimpleNamespace(
-        tree=SimpleNamespace(new_count=3, learn_count=4, review_count=20)
+        tree=DeckTreeNode(new_count=3, learn_count=4, review_count=20),
+        rwkv_count_scope_ids=(10,),
     )
     browser._rwkv_count_generation = 2
     browser._rwkv_pending_deck_ids = {10, 11}

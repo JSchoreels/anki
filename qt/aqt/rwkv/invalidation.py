@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import logging
 import time
 from collections.abc import Sequence
 from types import SimpleNamespace
@@ -89,7 +88,7 @@ def collection_content_did_change(mw: object, initiator: object | None) -> None:
         changed_card_ids
         and _changed_cards_keep_rwkv_preset_routing(reviewer, changed_card_ids)
     ):
-        fsrs_preset_resolution_did_change(mw)
+        fsrs_preset_resolution_did_change(mw, initiator=initiator)
         _invalidate_rwkv_review_input_caches(mw)
         return
 
@@ -168,7 +167,29 @@ def _changed_cards_keep_rwkv_preset_routing(
     )
 
 
-def fsrs_preset_resolution_did_change(mw: object) -> None:
+def _mutation_reason(
+    reason: str,
+    mw: object,
+    initiator: object | None,
+    changes: collection_pb2.OpChanges | None,
+) -> str:
+    if getattr(mw, "_legacy_reset_in_progress", False):
+        return f"{reason} (legacy reset)"
+    flags = ",".join(_changed_fields(changes)) if changes is not None else "unknown"
+    source = type(initiator).__name__ if initiator is not None else "unknown"
+    return f"{reason} changes={flags} initiator={source}"
+
+
+def _changed_fields(changes: collection_pb2.OpChanges) -> list[str]:
+    return [field.name for field, value in changes.ListFields() if value is True]
+
+
+def fsrs_preset_resolution_did_change(
+    mw: object,
+    *,
+    initiator: object | None = None,
+    changes: collection_pb2.OpChanges | None = None,
+) -> None:
     """Discard resident state and preset assignments after collection changes."""
 
     runtime_state._clear_rwkv_stats_result_memo()
@@ -184,7 +205,7 @@ def fsrs_preset_resolution_did_change(mw: object) -> None:
 
     warmup._invalidate_reviewer_backend_state(
         reviewer,
-        reason="collection routing mutation",
+        reason=_mutation_reason("collection routing mutation", mw, initiator, changes),
         keep_revalidation_candidate=True,
     )
     presets._invalidate_resolved_preset_id_cache(reviewer)
@@ -337,7 +358,7 @@ def study_queues_did_change(
     else:
         warmup._invalidate_reviewer_backend_state(
             transient_reviewer,
-            reason="study queue mutation",
+            reason=_mutation_reason("study queue mutation", mw, initiator, changes),
             keep_revalidation_candidate=True,
         )
     with runtime_state.lifecycle.lock:
@@ -350,29 +371,22 @@ def study_queues_did_change(
 
     presets._invalidate_resolved_preset_id_cache(transient_reviewer)
     deck_counts.clear_deck_browser_rwkv_count_scores(mw)
+    fields = _changed_fields(changes) if changes is not None else None
+    source = type(initiator).__name__ if initiator is not None else None
     _trace_resident_state_invalidated(
         "study queue caches",
         generation=generation,
-        initiator=type(initiator).__name__ if initiator is not None else None,
+        initiator=source,
         resident_state_preserved=bool(resident_state_preserved),
         mutation_reconciled=mutation_reconciled,
-        changes=(
-            [field.name for field, value in changes.ListFields() if value is True]
-            if changes is not None
-            else None
-        ),
+        changes=fields,
     )
-    if logger.isEnabledFor(logging.DEBUG):
-        logger.debug(
-            "RWKV study queue caches invalidated: generation=%s initiator=%s "
-            "resident_state_preserved=%s mutation_reconciled=%s changes=%s",
-            generation,
-            type(initiator).__name__ if initiator is not None else None,
-            resident_state_preserved,
-            mutation_reconciled,
-            (
-                [field.name for field, value in changes.ListFields() if value is True]
-                if changes is not None
-                else None
-            ),
-        )
+    logger.debug(
+        "RWKV study queue caches invalidated: generation=%s initiator=%s "
+        "resident_state_preserved=%s mutation_reconciled=%s changes=%s",
+        generation,
+        source,
+        resident_state_preserved,
+        mutation_reconciled,
+        fields,
+    )

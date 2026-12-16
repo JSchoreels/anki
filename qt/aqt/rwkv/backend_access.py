@@ -64,7 +64,7 @@ def set_reviewer_backend(
 ) -> RwkvReviewerBackend | None:
     with runtime_state.lifecycle.lock:
         previous = runtime_state._reviewer_backend
-        _invalidate_all_reviewer_backend_runtime_state_locked()
+        _invalidate_all_reviewer_backend_runtime_state_locked("backend assignment")
         runtime_state._reviewer_backend = backend
 
     _request_rwkv_status_refresh()
@@ -105,7 +105,7 @@ def _reviewer_backend_mutation_context_is_current(
         )
 
 
-def _invalidate_all_reviewer_backend_runtime_state_locked() -> None:
+def _invalidate_all_reviewer_backend_runtime_state_locked(reason: str) -> None:
     count = runtime_state.lifecycle.reset()
     runtime_state._reviewer_backend_assignment_generation += 1
     runtime_state._resolved_preset_id_cache.clear()
@@ -119,17 +119,19 @@ def _invalidate_all_reviewer_backend_runtime_state_locked() -> None:
     runtime_state._rwkv_collection_mutation_redo_entries.clear()
     runtime_state._clear_rwkv_forecast_replay_cache()
     _trace_resident_state_invalidated("all runtime state", keys=count)
+    if count:
+        logger.info("RWKV runtime reset: reason=%s keys=%s", reason, count)
 
 
 def end_rwkv_profile_session() -> None:
     """Retire the closed collection while keeping its model reusable."""
     with runtime_state.lifecycle.lock:
-        _invalidate_all_reviewer_backend_runtime_state_locked()
+        _invalidate_all_reviewer_backend_runtime_state_locked("profile close")
 
 
 def _invalidate_reviewer_backend_runtime_state_for_profile_open() -> None:
     with runtime_state.lifecycle.lock:
-        _invalidate_all_reviewer_backend_runtime_state_locked()
+        _invalidate_all_reviewer_backend_runtime_state_locked("profile open")
         runtime_state._rwkv_startup_prompt_shown = False
 
 
@@ -463,7 +465,7 @@ def _defer_rwkv_state_recovery_while_held(
             constants._RWKV_STATE_CACHE_RECOVERY_DEFERRED_ATTR,
             (reason, allow_during_review),
         )
-    logger.debug(
+    logger.info(
         "RWKV state recovery deferred while a temporary operation holds the state: reason=%s",
         reason,
     )

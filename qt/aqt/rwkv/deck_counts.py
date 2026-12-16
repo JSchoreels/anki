@@ -191,9 +191,12 @@ def prepare_deck_browser_rwkv_counts_incrementally(
 
     def mark_unavailable(deck_id: int, reason: str) -> None:
         logger.info(
-            "RWKV deck browser count unavailable: deck_id=%s reason=%s",
+            "RWKV deck browser count unavailable: deck_id=%s reason=%s "
+            "recovery_failed=%s declined=%s",
             deck_id,
             reason,
+            getattr(mw, "_rwkv_state_cache_recovery_failed", False),
+            warmup.rwkv_state_declined(mw),
         )
         if on_unavailable is not None:
             on_unavailable(deck_id, reason)
@@ -486,6 +489,11 @@ def prepare_deck_browser_rwkv_counts_incrementally(
                             return
                         mark_unavailable(deck_id, "stale_after_retries")
                     else:
+                        if not result.scores:
+                            logger.info(
+                                "RWKV deck browser scoring returned no scores: deck_id=%s",
+                                deck_id,
+                            )
                         updated_scopes += 1
                         if first_update_elapsed_ms is None:
                             first_update_elapsed_ms = (time.monotonic() - start) * 1000
@@ -507,14 +515,22 @@ def _rwkv_score_prewarm_applies(reviewer: object, deck_id: int) -> bool:
     if runtime_state._reviewer_backend is None:
         models.configure_reviewer_backend_from_environment()
     backend = runtime_state._reviewer_backend
-    if backend is None or not callable(
-        getattr(backend, "cached_review_input_predictions", None)
-    ):
-        return False
-    deck_config = settings._deck_config_for_deck_id(reviewer, deck_id)
-    return isinstance(
-        deck_config, dict
-    ) and settings._rwkv_review_instant_order_enabled(deck_config)
+    if backend is None:
+        reason = "backend_unavailable"
+    elif not callable(getattr(backend, "cached_review_input_predictions", None)):
+        reason = "backend_unsupported"
+    else:
+        deck_config = settings._deck_config_for_deck_id(reviewer, deck_id)
+        if not isinstance(deck_config, dict):
+            reason = "preset_unavailable"
+        elif not settings._rwkv_review_instant_order_enabled(deck_config):
+            reason = "instant_disabled"
+        else:
+            return True
+    logger.info(
+        "RWKV deck browser scoring skipped: deck_id=%s reason=%s", deck_id, reason
+    )
+    return False
 
 
 def _begin_rwkv_score_prewarm(key: RwkvScorePrewarmKey) -> bool:
@@ -795,7 +811,7 @@ def _rwkv_score_prewarm_work_for_deck(
     ):
         return None
     if not warmup._prepare_reviewer_backend_for_stats(reviewer):
-        logger.debug(
+        logger.info(
             "RWKV score prewarm skipped: reason=%s deck_id=%s warmed_up=False",
             reason,
             deck_id,
@@ -826,7 +842,7 @@ def _rwkv_score_prewarm_work_for_deck(
         include_new_cards=settings._new_gather_uses_retrievability(deck_config),
     )
     if input_build is None:
-        logger.debug(
+        logger.info(
             "RWKV score prewarm skipped after backend input failure: "
             "reason=%s deck_id=%s",
             reason,

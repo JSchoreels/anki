@@ -39,6 +39,10 @@ Changes since the last published release, [build 125](https://github.com/JSchore
 
 ### User facing changes
 
+#### New Features
+
+- **RWKV diagnostics** in the execution log now explain why review state was invalidated, whether recovery succeeded, and when the deck list or a Browser `is:due` search used stored due dates.
+
 #### Fixes
 
 - **Reviewing** no longer raises an error when add-ons check whether custom scheduling has finished before showing the answer buttons.

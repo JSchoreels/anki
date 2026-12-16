@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -89,7 +90,7 @@ def test_rwkv_browser_search_prepares_scores_before_searching(
     from aqt.browser import browser as browser_module
 
     browser = cast(Any, Browser.__new__(Browser))
-    browser.mw = object()
+    browser.mw = SimpleNamespace(reviewer=object())
     browser.table = TableSearchRecorder()
     browser._lastSearchTxt = query
     browser._rwkv_search_generation = 0
@@ -109,13 +110,17 @@ def test_rwkv_browser_search_prepares_scores_before_searching(
     assert browser.table.searches == [query]
 
 
+@pytest.mark.parametrize("ready", [True, False])
 def test_is_due_browser_search_prepares_scores_with_instant_presets(
     monkeypatch: Any,
+    caplog: pytest.LogCaptureFixture,
+    ready: bool,
 ) -> None:
     from aqt.browser import browser as browser_module
 
+    caplog.set_level("INFO", logger="aqt.rwkv_scheduler")
     browser = cast(Any, Browser.__new__(Browser))
-    browser.mw = object()
+    browser.mw = SimpleNamespace(reviewer=object())
     browser.table = TableSearchRecorder()
     browser._lastSearchTxt = "deck:current is:due"
     browser._rwkv_search_generation = 0
@@ -124,10 +129,18 @@ def test_is_due_browser_search_prepares_scores_with_instant_presets(
 
     monkeypatch.setattr(browser_module, "QueryOp", ImmediateQueryOp)
     monkeypatch.setattr("aqt.rwkv.statistics.rwkv_instant_due_enabled", lambda _r: True)
+
+    def prepare(
+        _mw: object, search: str
+    ) -> aqt.rwkv_scheduler.RwkvStatsPreparationStatus:
+        prepared.append(search)
+        status = aqt.rwkv_scheduler.RwkvStatsPreparationStatus
+        return status.READY if ready else status.COLD
+
     monkeypatch.setattr(
         aqt.rwkv_scheduler,
         "prepare_browser_retrievability_scores",
-        lambda _mw, search: prepared.append(search),
+        prepare,
     )
 
     browser.search()
@@ -135,6 +148,8 @@ def test_is_due_browser_search_prepares_scores_with_instant_presets(
     assert prepared == ["deck:current is:due"]
     # The search runs even when preparation did not finish.
     assert browser.table.searches == ["deck:current is:due"]
+    assert ("RWKV due count fallback: view=browser" in caplog.text) is not ready
+    assert "deck:current" not in caplog.text
 
 
 def test_non_rwkv_browser_search_runs_without_preparation(monkeypatch: Any) -> None:

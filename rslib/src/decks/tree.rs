@@ -280,6 +280,7 @@ fn sum_counts_and_apply_limits_v3(
     node.total_including_children = total_including_children;
     node.review_uncapped_including_children = review_uncapped_including_children;
     // Set after the own-scope recursion above, which clears it for this node.
+    node.rwkv_instant_count = rwkv_instant_scope;
     node.rwkv_review_headroom = rwkv_instant_scope
         .then(|| this_node_capped.review_headroom(&remaining))
         .flatten();
@@ -791,6 +792,7 @@ mod test {
         assert_eq!(limited.rwkv_review_headroom, Some(8));
         let unlimited = deck_tree_node(&mut col, 9999, true)?;
         assert_eq!(unlimited.review_count, 2);
+        assert!(unlimited.rwkv_instant_count);
         assert_eq!(unlimited.rwkv_review_headroom, None);
         assert_eq!(
             deck_tree_node(&mut col, 10, false)?.rwkv_review_headroom,
@@ -1434,6 +1436,8 @@ mod test {
         let second = get_deck_in_tree(tree, second_deck.id).unwrap();
         assert_eq!(first.review_count, 0);
         assert_eq!(second.review_count, 0);
+        assert!(first.rwkv_instant_count);
+        assert!(second.rwkv_instant_count);
 
         col.clear_rwkv_deck_count_scores();
         let tree = col.deck_tree(Some(timing.now))?;
@@ -1441,6 +1445,8 @@ mod test {
         let second = get_deck_in_tree(tree, second_deck.id).unwrap();
         assert_eq!(first.review_count, 2);
         assert_eq!(second.review_count, 2);
+        assert!(!first.rwkv_instant_count);
+        assert!(!second.rwkv_instant_count);
         Ok(())
     }
 

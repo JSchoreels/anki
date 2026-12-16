@@ -540,20 +540,28 @@ class Browser(QMainWindow):
         if rwkv_scheduler.search_needs_rwkv_scores(self.mw, search):
 
             def prepared(status: object) -> None:
-                if status is not rwkv_scheduler.RwkvStatsPreparationStatus.READY:
-                    # The search still runs: is:due then uses due dates and
-                    # RWKV-only states match nothing.
-                    rwkv_scheduler.logger.info(
-                        "Browser RWKV scores not ready: status=%s search=%r",
-                        getattr(status, "value", status),
-                        search,
-                    )
                 if (
-                    not self._closeEventHasCleanedUp
-                    and generation == self._rwkv_search_generation
-                    and search == self._lastSearchTxt
+                    self._closeEventHasCleanedUp
+                    or generation != self._rwkv_search_generation
+                    or search != self._lastSearchTxt
                 ):
-                    self._search_table(search)
+                    return
+                if status is not rwkv_scheduler.RwkvStatsPreparationStatus.READY:
+                    # Do not include the user's search terms in the execution log.
+                    if rwkv_scheduler._search_needs_smart_due_scores(
+                        self.mw.reviewer, search
+                    ):
+                        rwkv_scheduler.logger.info(
+                            "RWKV due count fallback: view=browser is:due "
+                            "source=due_dates (is:fsrs:due) status=%s",
+                            getattr(status, "value", status),
+                        )
+                    else:
+                        rwkv_scheduler.logger.info(
+                            "Browser RWKV scores not ready: status=%s",
+                            getattr(status, "value", status),
+                        )
+                self._search_table(search)
 
             QueryOp(
                 parent=self,

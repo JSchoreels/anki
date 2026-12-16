@@ -960,6 +960,11 @@ def _prepare_rwkv_review_scores_for_deck(
         )
     if runtime_state._reviewer_backend is None:
         queue_publish._clear_rwkv_review_queue_scores(reviewer, deck_id)
+        logger.info(
+            "RWKV %s scoring skipped: deck_id=%s reason=backend_unavailable",
+            reason,
+            deck_id,
+        )
         return True
 
     # The nested prediction helpers reuse this lock. Without holding it
@@ -998,8 +1003,8 @@ def _refresh_rwkv_review_scores_for_deck(
         warmup_elapsed_ms = (time.monotonic() - warmup_start) * 1000
         if not warmed_up:
             queue_publish._clear_rwkv_review_queue_scores(reviewer, deck_id)
-            logger.debug(
-                "RWKV %s scoring skipped: deck_id=%s warmup_elapsed_ms=%.1f",
+            logger.info(
+                "RWKV %s scoring skipped: deck_id=%s reason=state_not_ready warmup_elapsed_ms=%.1f",
                 reason,
                 deck_id,
                 warmup_elapsed_ms,

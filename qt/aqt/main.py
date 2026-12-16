@@ -1068,7 +1068,9 @@ class AnkiQt(QMainWindow):
         elif changes.deck or changes.deck_config or changes.notetype or changes.config:
             from aqt import rwkv_scheduler
 
-            rwkv_scheduler.fsrs_preset_resolution_did_change(self)
+            rwkv_scheduler.fsrs_preset_resolution_did_change(
+                self, initiator=handler, changes=changes
+            )
         elif changes.card or changes.note or changes.tag:
             from aqt import rwkv_scheduler
 

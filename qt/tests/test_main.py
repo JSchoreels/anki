@@ -105,7 +105,7 @@ def test_non_queue_preset_mutation_invalidates_rwkv_before_screen_refresh(
     monkeypatch.setattr(
         aqt.rwkv_scheduler,
         "fsrs_preset_resolution_did_change",
-        lambda _owner: calls.append("rwkv preset"),
+        lambda _owner, *, initiator, changes: calls.append("rwkv preset"),
     )
     monkeypatch.setattr(
         aqt.rwkv_scheduler,

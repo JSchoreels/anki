@@ -563,6 +563,10 @@ def _request_rwkv_state_cache_recovery(
     def start_recovery() -> None:
         _set_rwkv_state_cache_recovery_scheduled(mw, False)
         if getattr(mw, "_rwkv_model_change_pending", None) is not None:
+            logger.info(
+                "RWKV state recovery cancelled: reason=%s model_change_pending=True",
+                reason,
+            )
             return
         allowed_states: tuple[str, ...] = ("deckBrowser", "overview")
         if allow_during_review:
@@ -571,16 +575,20 @@ def _request_rwkv_state_cache_recovery(
             common._collection(reviewer) is not collection
             or getattr(mw, "state", None) not in allowed_states
         ):
-            logger.debug(
+            logger.info(
                 "RWKV state recovery cancelled outside its collection or view: reason=%s state=%s",
                 reason,
                 getattr(mw, "state", None),
             )
             return
         if not settings._rwkv_collection_config_state(reviewer).review_enabled:
+            logger.info("RWKV state recovery skipped: reason=%s disabled=True", reason)
             _refresh_active_rwkv_count_view(mw)
             return
         if _rwkv_resident_state_ready(mw):
+            logger.info(
+                "RWKV state recovery skipped: reason=%s already_ready=True", reason
+            )
             _refresh_active_rwkv_count_view(mw)
             from aqt import gui_hooks
 
@@ -590,7 +598,7 @@ def _request_rwkv_state_cache_recovery(
             return
 
         if warmup.rwkv_state_declined(mw):
-            logger.debug(
+            logger.info(
                 "RWKV state recovery request suppressed after decline: reason=%s",
                 reason,
             )
@@ -599,7 +607,6 @@ def _request_rwkv_state_cache_recovery(
             mw, reason=reason, allow_during_review=allow_during_review
         ):
             return
-        logger.info("RWKV state recovery starting: reason=%s", reason)
         try:
             build_rwkv_state_cache_with_progress(
                 mw,
@@ -739,16 +746,11 @@ def load_rwkv_state_cache_with_progress(
                 return
 
             elapsed_ms = (time.monotonic() - start) * 1000
-            if loaded:
-                logger.debug(
-                    "RWKV state cache startup load finished: elapsed_ms=%.1f",
-                    elapsed_ms,
-                )
-            else:
-                logger.debug(
-                    "RWKV state cache startup load skipped: elapsed_ms=%.1f",
-                    elapsed_ms,
-                )
+            logger.info(
+                "RWKV state cache startup load finished: ready=%s elapsed_ms=%.1f",
+                loaded,
+                elapsed_ms,
+            )
             finish(loaded)
 
         try:
@@ -816,9 +818,9 @@ def revalidate_rwkv_state_after_legacy_reset(mw: object) -> None:
         try:
             ready = future.result()
         except Exception:
-            logger.debug("RWKV legacy reset revalidation failed", exc_info=True)
+            logger.exception("RWKV legacy reset revalidation failed")
             return
-        logger.debug("RWKV legacy reset revalidation finished: ready=%s", ready)
+        logger.info("RWKV legacy reset revalidation finished: ready=%s", ready)
         if not ready:
             # Another reset during the check re-armed a newer candidate.
             revalidate_rwkv_state_after_legacy_reset(mw)
@@ -1012,10 +1014,11 @@ def _run_background_rwkv_recovery(
         persistence_error = error
 
     def stages() -> Generator[Callable[[], None], None, bool]:
-        if (
-            common._collection(SimpleNamespace(mw=mw)) is not collection
-            or not models.configure_reviewer_backend_from_environment()
-        ):
+        if common._collection(SimpleNamespace(mw=mw)) is not collection:
+            logger.info("RWKV state recovery stopped: reason=collection_changed")
+            return False
+        if not models.configure_reviewer_backend_from_environment():
+            logger.info("RWKV state recovery stopped: reason=backend_unavailable")
             return False
         return (
             yield from warmup._reviewer_backend_warmup_steps(
@@ -1086,7 +1089,7 @@ def build_rwkv_state_cache_with_progress(
         setattr(mw, "_rwkv_state_cache_completion_callbacks", callbacks)
 
     if getattr(mw, "_rwkv_state_cache_loading", False):
-        logger.debug(
+        logger.info(
             "RWKV state cache operation coalesced: recovery_reason=%s",
             recovery_reason,
         )
@@ -1096,6 +1099,12 @@ def build_rwkv_state_cache_with_progress(
 
     operation_reason = (
         "state cache recovery" if recovery_reason is not None else "state cache build"
+    )
+    logger.info(
+        "RWKV %s starting: recovery_reason=%s force_rebuild=%s",
+        operation_reason,
+        recovery_reason,
+        force_rebuild,
     )
     progress_label = (
         "Recovering RWKV state..."
@@ -1131,12 +1140,22 @@ def build_rwkv_state_cache_with_progress(
         parent: QWidget | None,
         elapsed_ms: float,
     ) -> None:
-        backend_access._set_rwkv_status_value(
-            mw,
-            "_rwkv_state_write_error",
+        persistence_error = (
             type(result.persistence_error).__name__
             if result.persistence_error
-            else None,
+            else None
+        )
+        log_result = logger.info if result.ready else logger.warning
+        log_result(
+            "RWKV %s finished: recovery_reason=%s ready=%s persistence_error=%s elapsed_ms=%.1f",
+            operation_reason,
+            recovery_reason,
+            result.ready,
+            persistence_error,
+            elapsed_ms,
+        )
+        backend_access._set_rwkv_status_value(
+            mw, "_rwkv_state_write_error", persistence_error
         )
         if result.ready and result.persistence_error is not None:
             cache_dir = cache_metadata._rwkv_state_cache_dir(SimpleNamespace(mw=mw))
@@ -1168,12 +1187,6 @@ def build_rwkv_state_cache_with_progress(
                 else "RWKV state cache ready.",
                 parent=parent,
             )
-            logger.debug(
-                "RWKV %s finished: recovery_reason=%s elapsed_ms=%.1f",
-                operation_reason,
-                recovery_reason,
-                elapsed_ms,
-            )
         else:
             tooltip(
                 "RWKV state recovery failed."
@@ -1188,6 +1201,18 @@ def build_rwkv_state_cache_with_progress(
             prewarm_reason=operation_reason,
         )
 
+    def failed(start: float) -> None:
+        logger.exception(
+            "RWKV %s failed: recovery_reason=%s ready=False elapsed_ms=%.1f",
+            operation_reason,
+            recovery_reason,
+            (time.monotonic() - start) * 1000,
+        )
+        backend_access._set_rwkv_state_cache_recovery_failed(mw, True)
+        _finish_rwkv_state_cache_operation(
+            mw, ready=False, prewarm_reason=operation_reason
+        )
+
     _set_rwkv_state_cache_loading(mw, True)
     taskman = getattr(mw, "taskman", None)
     with_progress = getattr(taskman, "with_progress", None)
@@ -1196,12 +1221,7 @@ def build_rwkv_state_cache_with_progress(
         try:
             result = build()
         except Exception:
-            backend_access._set_rwkv_state_cache_recovery_failed(mw, True)
-            _finish_rwkv_state_cache_operation(
-                mw,
-                ready=False,
-                prewarm_reason=operation_reason,
-            )
+            failed(start)
             raise
         finish(
             result,
@@ -1216,6 +1236,11 @@ def build_rwkv_state_cache_with_progress(
 
     def start_build() -> None:
         if not operation.is_current():
+            logger.info(
+                "RWKV %s cancelled: recovery_reason=%s collection_changed=True",
+                operation_reason,
+                recovery_reason,
+            )
             return
         parent = cast(QWidget | None, mw)
         start = time.monotonic()
@@ -1255,17 +1280,7 @@ def build_rwkv_state_cache_with_progress(
             try:
                 result = future.result()
             except Exception:
-                backend_access._set_rwkv_state_cache_recovery_failed(mw, True)
-                _finish_rwkv_state_cache_operation(
-                    mw,
-                    ready=False,
-                    prewarm_reason=operation_reason,
-                )
-                logger.exception(
-                    "RWKV %s failed: recovery_reason=%s",
-                    operation_reason,
-                    recovery_reason,
-                )
+                failed(start)
                 tooltip(
                     "RWKV state recovery failed."
                     if recovery_reason is not None
@@ -1296,12 +1311,7 @@ def build_rwkv_state_cache_with_progress(
                 title="RWKV State Cache",
             )
         except Exception:
-            backend_access._set_rwkv_state_cache_recovery_failed(mw, True)
-            _finish_rwkv_state_cache_operation(
-                mw,
-                ready=False,
-                prewarm_reason=operation_reason,
-            )
+            failed(start)
             raise
 
     common._run_on_main(mw, start_build)
