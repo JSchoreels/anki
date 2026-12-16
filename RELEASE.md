@@ -35,6 +35,16 @@ repeated here unless they materially affect a fork feature.
 
 ## Unreleased
 
+Changes since the last published release, [build 125](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.125).
+
+### User facing changes
+
+#### Fixes
+
+- **Update checks** use the full build number in both installed and portable editions, so a newer test build no longer offers an older published build of the same version.
+
+## 26.11b1+fsrs7.build.125 — 2026-12-16
+
 Changes since the last published release, [build 124](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.124).
 
 ### User facing changes
@@ -59,7 +69,6 @@ Changes since the last published release, [build 124](https://github.com/JSchore
 - **Backups** take less time and write less temporary data when closing Anki after reviews. Reopening an unchanged collection no longer creates a duplicate automatic backup.
 - **Full downloads and shutdown** now report backup failures. Anki stays responsive while the final backup finishes and checks each profile’s database version before reporting a successful downgrade.
 - **Desktop downloads** are smaller because the installer skips duplicate and unused RWKV model files.
-- **Update checks** use the full build number in both installed and portable editions, so a newer test build no longer offers an older published build of the same version.
 
 <details>
 <summary><strong>Technical details</strong></summary>
