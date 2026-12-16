@@ -1,0 +1,29 @@
+{
+    "application_commit": "7b0f2dcd39e54594483816ebce10b86f70fbc268",
+    "theme": "dark",
+    "device_scale_factor": 2,
+    "temporary_profile": true,
+    "live_collection_accessed": false,
+    "review_data": "simulated",
+    "retouched": false,
+    "files": {
+        "daily-limits.png": {
+            "bytes": 61871,
+            "width": 2122,
+            "height": 368,
+            "sha256": "9cc8d4e5ca1485ea1214d1490e5105b993bacdde2c45d9354f08b3275a44196b"
+        },
+        "daily-recall.png": {
+            "bytes": 126127,
+            "width": 1480,
+            "height": 1260,
+            "sha256": "27da7035bf0de4dd498316f1420e7eae48ebedbb736947955d6eabed6af91013"
+        },
+        "calibration.png": {
+            "bytes": 107854,
+            "width": 1480,
+            "height": 1260,
+            "sha256": "7b6fe827601ba4aa1eb4a847e0c10c6f2ee2647ebe7fe3d90fed9028a417a1cc"
+        }
+    }
+}
