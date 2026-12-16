@@ -110,11 +110,11 @@ Use this process whenever this fork is aligned to a new official Anki release:
    `just ci --branch main`.
 7. Dispatch `just release::draft --ref <branch>`. The recipe and release
    workflow both require a successful CI run with all six platform checks
-   passing on the release commit. The workflow creates an unsigned draft tag named
-   `<version>.build.<run-number>`.
+   passing on the release commit. The unsigned draft uses the version
+   `<version>.build.<run-number>`. Its Git tag may not exist until publication.
 8. Verify the workflow, installers, draft target commit, and release assets.
-   Replace generated notes with notes that link the official release and explain
-   the fork changes.
+   Link the official release and explain the fork changes. Keep the source
+   commit and full changelog links when editing the draft.
 9. Publish that verified draft as the current release, preserving its beta/RC
    status when applicable, and verify the GitHub Releases API returns it to the
    application's update checker.
@@ -351,6 +351,26 @@ the push-triggered CI run omits some platforms.
 
 Run `just --list --list-submodules` to see all available recipes and their
 arguments.
+
+## Draft source and comparison links
+
+Hosted drafts and the local Mac fallback use the same release notes generator.
+It reads `RELEASE.md` from the exact build commit and puts a link to that
+commit above the notes. It keeps GitHub's generated pull requests and credits.
+The **Full Changelog** link compares the latest published stable release's
+commit with the build commit using their full SHAs. This works before the
+draft tag exists and stays valid when the branch moves.
+
+The generator verifies the comparison with GitHub before creating the draft.
+If the stable tag cannot be resolved or the comparison fails, fix the
+reference or access error and retry. A repository with no stable release yet
+gets the source link alone.
+
+To preview the notes without creating a release, run
+`just release::notes <version> <output> --draft-sha <full-commit-sha>` with
+the commit available locally and GitHub CLI authenticated. Omit
+`--draft-sha` for offline extraction from the working tree. After editing a
+draft, verify both links again and confirm that the target and assets match.
 
 ## Testing the release workflow from a feature branch
 

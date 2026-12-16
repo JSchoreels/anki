@@ -17,6 +17,7 @@ repeated here unless they materially affect a fork feature.
 - Keep each **User facing changes** entry to one or two short sentences: what changed for the user and where to find it. Group entries by area, merge related fixes, and keep at most one headline figure per entry. Model IDs (SMxxx), LogLoss values, benchmarks, edge cases and option interactions go to **Technical details**, which is folded in a `<details>` block. Put anything users must know before updating (state rebuilds, changed defaults) first.
 - Include concise, verified before/after measurements where available and useful. Prefer these figures to illustrative scenarios; do not force an example onto every change or invent measurements.
 - For cumulative release notes, use the latest normal (non-prerelease) release as the baseline, include all intervening prerelease and draft changes, and verify coverage against the exact release commit.
+- Drafts show the source commit first and link the full changelog to the two exact commits. Keep those links when editing a draft and verify both on GitHub. Its planned tag may not exist yet.
 - Keep release-note paragraphs on one source line and let GitHub wrap them.
   Use line breaks for Markdown structure, not a fixed prose width.
 - Include fixes, new behavior, compatibility changes, migrations, and notable

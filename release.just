@@ -3,9 +3,10 @@ set windows-shell := ["pwsh", "-NoLogo", "-NoProfileLoadTime", "-Command"]
 version := `cat .version`
 python := if os() == "windows" { "python" } else { "python3" }
 
-# Extract curated notes from RELEASE.md for a release or unsigned draft build
-notes version output:
-    {{ python }} .github/scripts/release_notes.py --version "{{ version }}" --output "{{ output }}"
+# Extract local notes, or preview a draft from a full source SHA using GitHub
+[arg("draft-sha", long)]
+notes version output draft-sha="":
+    {{ python }} .github/scripts/release_notes.py --version {{ quote(version) }} --output {{ quote(output) }} {{ if draft-sha == "" { "" } else { "--draft JSchoreels/anki " + quote(draft-sha) } }}
 
 [private]
 check-draft-ci ref:

@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from local_mac import REPO, check_checkout, load_run, verify_packages
 from release_build import output
-from release_notes import extract_release_notes
+from release_notes import draft_release_notes
 from wait_for_ci import resolve_commit, wait_for_ci
 
 # Actions artifact, final build job, installer and portable suffixes.
@@ -75,7 +75,7 @@ def create_draft(ref: str, run_id: int) -> None:
     jobs = {job["name"]: job["conclusion"] for job in run["jobs"]}
     assets = remote_packages(arch, tag, jobs)
     local = verify_packages(arch, tag)
-    notes = extract_release_notes(Path("RELEASE.md").read_text(encoding="utf8"), tag)
+    notes = draft_release_notes(REPO, tag, head)
     with tempfile.TemporaryDirectory() as work:
         paths = download_packages(run_id, assets, Path(work))
         check_checkout(head)
@@ -110,7 +110,6 @@ def create_draft(ref: str, run_id: int) -> None:
             tag,
             "--notes-file",
             "-",
-            "--generate-notes",
         ]
         if (
             output("out/pyenv/bin/python", "tools/validate_version.py", tag, "0.0")

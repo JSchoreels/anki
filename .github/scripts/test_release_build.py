@@ -149,6 +149,16 @@ def test_every_compilation_job_uses_resolved_source_and_update_version():
             ), name
 
 
+def test_hosted_draft_uses_pinned_notes_without_an_extra_tag_comparison():
+    path = Path(__file__).parents[1] / "workflows/release.yml"
+    job = yaml.safe_load(path.read_text(encoding="utf8"))["jobs"]["release"]
+    step = next(s for s in job["steps"] if "gh release create" in s.get("run", ""))
+    assert step["env"]["RELEASE_SHA"] == "${{ needs.prepare.outputs.source_sha }}"
+    assert '--draft "$GITHUB_REPOSITORY" "$RELEASE_SHA"' in step["run"]
+    assert '--target "$RELEASE_SHA"' in step["run"]
+    assert "--generate-notes" not in step["run"]
+
+
 def completed_jobs():
     jobs = {job: "success" for job, _, _ in local_draft.PLATFORMS.values()}
     jobs["build-and-sign-mac"] = "skipped"
@@ -194,7 +204,7 @@ def test_local_draft_attaches_both_editions_for_each_platform(mocker):
             Path(f"anki-{TAG}-portable-mac-apple.zip"),
         ],
     )
-    mocker.patch("local_draft.extract_release_notes", return_value="Curated notes")
+    notes = mocker.patch("local_draft.draft_release_notes", return_value="Pinned notes")
 
     def fake_download(run_id, assets, work):
         assert run_id == 987
@@ -208,7 +218,9 @@ def test_local_draft_attaches_both_editions_for_each_platform(mocker):
     assert command[:4] == ["gh", "release", "create", TAG]
     assert "--draft" in command and "--prerelease" in command
     assert command[command.index("--target") + 1] == HEAD
-    assert create.call_args.kwargs["input"] == "Curated notes"
+    assert "--generate-notes" not in command
+    notes.assert_called_once_with(local_draft.REPO, TAG, HEAD)
+    assert create.call_args.kwargs["input"] == "Pinned notes"
     names = {path.name for path in command if isinstance(path, Path)}
     assert len(names) == 12
     assert all(name.startswith(f"anki-{TAG}-") for name in names)
