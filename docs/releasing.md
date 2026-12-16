@@ -31,8 +31,8 @@ Examples: `26.05b1` (beta), `26.05rc1` (release candidate), `26.05` (stable),
 `26.05.1` (patch).
 
 Fork application versions add the local suffix `+fsrs7`, for example
-`26.09b1+fsrs7`. Unsigned draft releases append
-`.build.<github-actions-run-number>` to the release tag, while the application
+`26.09b1+fsrs7`. Unsigned fork builds and drafts append
+`.build.<github-actions-run-number>` to the package version, while the application
 keeps the base fork version. The Actions run number is the monotonically
 increasing fork build number: never reset, reuse, or manually replace it.
 
@@ -43,6 +43,42 @@ including numeric build and retry suffixes, so running a draft cannot offer an
 older published build of the same application version. A matching release commit
 also suppresses the prompt. Local builds without `ANKI_ARTIFACT_VERSION` use the
 base application version for update comparisons.
+
+## Local Mac fallback for unsigned builds
+
+When GitHub cannot allocate an Apple Silicon runner, run
+`just release::build --ref main --local-macos`. The workflow builds the five
+other targets and records the source commit and package version in the
+`macos-build` artifact. Use the **run ID** from the Actions URL, which differs
+from the build number. If an unsigned workflow already prepared that artifact
+and its Mac job was cancelled, continue with the same run.
+
+1. On a Mac of the missing architecture, check out the exact run commit with a
+   clean working tree. Run `just release::local-mac --run-id <id>`. This checks
+   the run metadata, runs `just check` and the RWKV regression suite, then
+   builds the DMG and portable ZIP. It checks both signatures, architecture,
+   commit and embedded update version and prints SHA-256 digests. Nothing is
+   uploaded by this command.
+2. After all six CI checks pass on that commit and the other five builds
+   succeed, run `just release::draft --ref main --local-run <id>` on that Mac.
+   The command rechecks the local packages, downloads the ten matching files
+   from the same run and creates an unpublished draft with curated notes.
+   Verify all twelve assets before publishing. A failed build must be fixed
+   and rebuilt. Only a skipped or cancelled Mac job can be replaced.
+
+The fallback never replaces a CI check. Signed releases and PyPI uploads
+continue to require their usual hosted jobs.
+
+## Repairing packages in an existing unsigned draft
+
+For a packaging-only repair, run
+`just release::rebuild-draft --ref main --draft-id <numeric-release-id>`.
+Append `--local-macos` to retain an already verified Apple Silicon pair.
+The workflow reads the unpublished draft from GitHub and checks that its full
+target SHA is an ancestor of the workflow ref and its tag matches the target's
+`.version`. It builds that exact source and update version without changing
+the draft, signing or publishing. Verify the embedded versions, commit and
+digests before replacing any assets. A source change needs a new build number.
 
 ## Synchronizing an upstream Anki release
 
@@ -256,13 +292,15 @@ flowchart TD
 `skip-ci-check` flag.
 
 **release:** takes a `version` (must match `.version` for public release
-operations) and five boolean inputs:
+operations) and the following options:
 
 - `sign` signs macOS and Windows artifacts.
 - `draft-release` creates the draft GitHub release.
 - `publish-testpypi` publishes wheels to TestPyPI.
 - `publish-pypi` publishes wheels to PyPI.
 - `skip-ci-check` skips the CI status check for release runs that create no draft.
+- `local-macos` skips the Apple Silicon job for an unsigned build-only run.
+- `rebuild-draft-id` selects an existing unpublished draft for an unsigned rebuild.
 
 All booleans default to `false`. Non-release runs use the `.version`
 already in the repo, so builds work without a prepare step.
@@ -288,13 +326,15 @@ secrets.
 
 ## Workflow input behavior
 
-The `release.yml` workflow uses independent boolean inputs to control what gets
+The `release.yml` workflow uses the following inputs to control what gets
 signed and published:
 
 | Input              | Effect                                                                                                                                                                                                                                                                       |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `sign`             | Signs macOS and Windows artifacts. Requires the `release` environment. When false, those jobs upload unsigned artifacts and do not access signing secrets.                                                                                                                   |
 | `draft-release`    | Creates a draft GitHub release with generated release notes and installer artifacts. Requires all six CI platform checks to pass on the release commit, a unique tag and release, and `version` matching `.version`. Unsigned fork drafts receive an automatic build suffix. |
+| `local-macos`      | Leaves Apple Silicon packaging to a local Mac. Only available on unsigned build-only runs.                                                                                                                                                                                   |
+| `rebuild-draft-id` | Rebuilds an unpublished draft from its pinned source and tag. Only available on unsigned build-only runs.                                                                                                                                                                    |
 | `publish-testpypi` | Publishes wheels to TestPyPI. Requires the `release` environment.                                                                                                                                                                                                            |
 | `publish-pypi`     | Publishes wheels to PyPI. Requires the `release` environment, passing CI (unless skipped), and `version` matching `.version`. It also runs and waits for the TestPyPI publish job first. It does not require signing unless `draft-release=true`.                            |
 | `skip-ci-check`    | Skips the CI status check for release runs that create no draft.                                                                                                                                                                                                             |
@@ -322,9 +362,9 @@ build:
     ```
     just release::build --ref <your-branch>
     ```
-2. The workflow reads `.version` from the branch as-is (the version input is
-   ignored for non-release runs), so no prepare step is needed.
-3. All release guards (CI check, duplicate tag check) are skipped.
+2. The workflow reads the base version from the branch and numbers unsigned
+   fork packages using the run number. No prepare step is needed.
+3. The workflow avoids existing build numbers without requiring a release CI run.
 4. Artifacts are uploaded to the workflow run but nothing is published or tagged.
 
 ### Testing with code signing
@@ -347,8 +387,9 @@ To test the signing flow from a feature branch:
 
 ## Important notes
 
-- The release workflow builds the exact commit at `github.sha`. It does not
-  write `.version` — that is done by the prepare script. If you dispatch release
+- Except for repairs of an existing draft, the workflow builds the exact
+  commit at `github.sha`. Only the prepare script commits changes to
+  `.version`. If you dispatch release
   before the prepare commit has been pushed, the build will use whatever
   `.version` was HEAD at dispatch time.
 - `just release::draft` intentionally creates unsigned fork builds. It assigns

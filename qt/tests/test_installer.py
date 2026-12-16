@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import py_compile
 import shutil
 import subprocess
 import sys
@@ -546,7 +547,9 @@ def test_compiled_portable_app_runs_update_helper_before_profile_setup(
     env = os.environ.copy()
     env["ANKI_PORTABLE_UPDATE_PLAN"] = str(plan)
 
-    result = subprocess.run([str(launcher)], env=env, capture_output=True, timeout=30)
+    result = subprocess.run(
+        [str(launcher)], env=env, capture_output=True, timeout=30, check=False
+    )
 
     assert result.returncode == 0, result.stderr.decode(errors="replace")
     assert marker.read_text() == "bundled runtime helper"
@@ -569,6 +572,38 @@ def test_package_portable_skips_native_installer(
     briefcase.assert_not_called()
 
 
+def write_packaged_buildinfo(root: Path, portable: bool, artifact: str) -> None:
+    resources = get_briefcase_sources_path(root, portable=portable)
+    path = resources / "app_packages/anki/buildinfo.py"
+    path.parent.mkdir(parents=True)
+    path.write_text(f"artifact_version = {artifact!r}\n", encoding="utf8")
+    py_compile.compile(str(path), cfile=str(path.with_suffix(".pyc")), doraise=True)
+    path.unlink()
+
+
+@pytest.mark.parametrize("portable", [False, True])
+@pytest.mark.parametrize("explicit_version", [False, True])
+def test_packaging_rejects_stale_update_version(
+    monkeypatch, mocker, tmp_path, portable, explicit_version
+):
+    monkeypatch.setattr("tools.build_installer.out_dir", tmp_path)
+    monkeypatch.setattr("tools.build_installer.portable_out_dir", tmp_path)
+    tag = "26.11b1+fsrs7.build.125"
+    if explicit_version:
+        monkeypatch.delenv("ANKI_ARTIFACT_VERSION", raising=False)
+    else:
+        monkeypatch.setenv("ANKI_ARTIFACT_VERSION", tag)
+    write_packaged_buildinfo(tmp_path, portable, "26.11b1+fsrs7")
+    args = argparse.Namespace(
+        version=tag if explicit_version else "26.11b1+fsrs7", portable=portable
+    )
+    mocker.patch("tools.build_installer.package_portable_archive")
+    mocker.patch("subprocess.check_call")
+
+    with pytest.raises(RuntimeError, match="artifact_version"):
+        package(args)
+
+
 def test_package_portable_uses_artifact_version(
     monkeypatch, mocker, tmp_path: Path
 ) -> None:
@@ -577,6 +612,7 @@ def test_package_portable_uses_artifact_version(
     monkeypatch.setenv("ANKI_ARTIFACT_VERSION", "26.09b1+fsrs7.build.85")
     archive = mocker.patch("tools.build_installer.package_portable_archive")
     args = argparse.Namespace(version="26.09b1+fsrs7", portable=True)
+    write_packaged_buildinfo(tmp_path, True, "26.09b1+fsrs7.build.85")
 
     package(args)
 
@@ -599,6 +635,7 @@ def test_package_installer_uses_artifact_version(
 
     mocker.patch("subprocess.check_call", side_effect=create_package)
     args = argparse.Namespace(version="26.09b1+fsrs7", portable=False)
+    write_packaged_buildinfo(tmp_path, False, "26.09b1+fsrs7.build.85")
 
     package(args)
 

@@ -8,6 +8,7 @@ import compileall
 import importlib.util
 import os
 import platform
+import runpy
 import shutil
 import subprocess
 import sys
@@ -529,6 +530,17 @@ def package(args: argparse.Namespace) -> None:
     version = args.version
     artifact_version = get_artifact_version(version)
     output_dir = get_output_dir(args)
+    if os.environ.get("ANKI_ARTIFACT_VERSION") or ".build." in artifact_version:
+        # Windows ARM builds and packages in separate jobs. Check the actual
+        # payload before discarding dist or giving an older app a new filename.
+        resources = get_briefcase_sources_path(output_dir, portable=args.portable)
+        metadata = runpy.run_path(str(resources / "app_packages/anki/buildinfo.pyc"))
+        embedded = metadata.get("artifact_version")
+        if embedded != artifact_version:
+            raise RuntimeError(
+                f"Embedded artifact_version {embedded!r} does not match "
+                f"{artifact_version!r}. Rebuild the app before packaging."
+            )
     shutil.rmtree(output_dir / "dist", ignore_errors=True)
     if args.portable and sys.platform != "darwin":
         package_portable_archive(output_dir, artifact_version)

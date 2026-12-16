@@ -214,6 +214,7 @@ jobs:
         run: |
           just lint
           just test-scheduler-lint
+          just test-py-target --import-mode=prepend .github/scripts
           just test --coverage
 
       - name: Run complexipy diff

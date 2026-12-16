@@ -20,20 +20,42 @@ prepare version ref skip-ci-check="false":
         -f version="{{ version }}" \
         -f skip-ci-check={{ skip-ci-check }}
 
-# Build all platforms, no signing or publishing
+# Build unsigned packages, optionally leaving Apple Silicon to local-mac
 [arg("ref", long)]
-build ref:
-    gh workflow run release.yml --repo JSchoreels/anki --ref {{ ref }} \
+[arg("local-macos", long, value="true")]
+build ref local-macos="false":
+    gh workflow run release.yml --repo JSchoreels/anki --ref {{ quote(ref) }} \
         -f version="{{ version }}" \
+        -f local-macos={{ local-macos }} \
         -f sign=false \
         -f draft-release=false \
         -f publish-testpypi=false \
         -f publish-pypi=false
 
-# Build all platforms and create an unsigned draft GitHub release
+# Rebuild an existing unpublished draft's exact source and version, without uploading to it
 [arg("ref", long)]
-draft ref="main": (check-draft-ci ref)
-    gh workflow run release.yml --repo JSchoreels/anki --ref {{ ref }} \
+[arg("draft-id", long)]
+[arg("local-macos", long, value="true")]
+rebuild-draft draft-id ref="main" local-macos="false":
+    gh workflow run release.yml --repo JSchoreels/anki --ref {{ quote(ref) }} \
+        -f version="{{ version }}" \
+        -f rebuild-draft-id={{ quote(draft-id) }} \
+        -f local-macos={{ local-macos }}
+
+# Build and verify the Mac packages for a numbered unsigned release workflow run
+[arg("run-id", long)]
+local-mac run-id:
+    {{ python }} .github/scripts/local_mac.py {{ quote(run-id) }}
+
+# Create an unsigned draft, optionally completing a run with verified local Mac packages
+[arg("ref", long)]
+[arg("local-run", long)]
+draft ref="main" local-run="": (check-draft-ci ref)
+    {{ if local-run == "" { "just release::_draft-remote " + quote(ref) } else { python + " .github/scripts/local_draft.py " + quote(ref) + " " + quote(local-run) } }}
+
+[private]
+_draft-remote ref:
+    gh workflow run release.yml --repo JSchoreels/anki --ref {{ quote(ref) }} \
         -f version="{{ version }}" \
         -f sign=false \
         -f draft-release=true \

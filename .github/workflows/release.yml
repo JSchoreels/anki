@@ -8,6 +8,14 @@ on:
         description: "Version for draft release/PyPI (must match .version)"
         required: true
         type: string
+      local-macos:
+        description: "Build only, with Apple Silicon packages built locally"
+        default: false
+        type: boolean
+      rebuild-draft-id:
+        description: "Build only, reusing an existing unsigned draft's source and tag"
+        required: false
+        type: string
       skip-ci-check:
         description: "Skip the CI status check for a release run without a draft"
         default: false
@@ -52,11 +60,12 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     outputs:
+      source_sha: ${{ steps.validate.outputs.source_sha }}
       public_release: ${{ steps.validate.outputs.public_release }}
       pep440_version: ${{ steps.validate.outputs.pep440_version }}
       app_version: ${{ steps.validate.outputs.app_version }}
-      tag_name: ${{ steps.validate.outputs.tag_name }}
-      release_name: ${{ steps.validate.outputs.release_name }}
+      tag_name: ${{ steps.validate.outputs.pep440_version }}
+      release_name: ${{ steps.validate.outputs.pep440_version }}
       is_prerelease: ${{ steps.validate.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v4
@@ -68,83 +77,16 @@ jobs:
         id: validate
         run: |
           pip install --break-system-packages 'packaging>=24,<26'
-          file_version=$(cat .version)
-
-          public_release=false
-          if [ "$DRAFT_RELEASE" = "true" ] || [ "$PUBLISH_PYPI" = "true" ]; then
-            public_release=true
-          fi
-          unsigned_draft_release=false
-          if [ "$DRAFT_RELEASE" = "true" ] && [ "$SIGN" != "true" ] && [ "$PUBLISH_PYPI" != "true" ]; then
-            unsigned_draft_release=true
-          fi
-
-          if [ "$public_release" = "true" ] && [ "$file_version" != "$INPUT_VERSION" ]; then
-            echo "::error::Input version '$INPUT_VERSION' does not match .version '$file_version'"
-            exit 1
-          fi
-
-          # Use .version for non-release runs so builds work without a prepare step
-          version="$INPUT_VERSION"
-          if [ "$public_release" != "true" ]; then
-            echo "::notice::Non-release run — ignoring version input '$INPUT_VERSION', using .version='$file_version'"
-            version="$file_version"
-          fi
-
-          if [ "$unsigned_draft_release" = "true" ]; then
-            if [[ "$version" != *+* ]]; then
-              echo "::error::Unsigned draft auto-increment requires a local version suffix, like '+fsrs7'"
-              exit 1
-            fi
-
-            git fetch --tags origin
-            base_version="$version"
-            version="${base_version}.build.${GITHUB_RUN_NUMBER}"
-
-            if git rev-parse "refs/tags/$version" >/dev/null 2>&1 || gh release view "$version" >/dev/null 2>&1; then
-              suffix="${GITHUB_RUN_ATTEMPT:-1}"
-              version="${base_version}.build.${GITHUB_RUN_NUMBER}.${suffix}"
-            fi
-
-            while git rev-parse "refs/tags/$version" >/dev/null 2>&1 || gh release view "$version" >/dev/null 2>&1; do
-              suffix=$((suffix + 1))
-              version="${base_version}.build.${GITHUB_RUN_NUMBER}.${suffix}"
-            done
-
-            echo "::notice::Unsigned draft release version resolved to '$version'"
-          fi
-
-          app_version="$version"
-          if [[ "$app_version" == *+*.build.* ]]; then
-            app_version="${app_version%%.build.*}"
-          fi
-
-          # "0.0" skips the ordering check — non-release builds only need format validation
-          is_prerelease=$(python3 tools/validate_version.py "$version" "0.0")
-          echo "Version check passed: $version (prerelease=$is_prerelease)"
-
-          {
-            echo "### Release version"
-            echo
-            echo "- Input version: \`$INPUT_VERSION\`"
-            echo "- Resolved version: \`$version\`"
-            echo "- App version: \`$app_version\`"
-            echo "- GitHub run number: \`$GITHUB_RUN_NUMBER\`"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          {
-            echo "pep440_version=$version"
-            echo "app_version=$app_version"
-            echo "tag_name=$version"
-            echo "release_name=$version"
-            echo "public_release=$public_release"
-            echo "is_prerelease=$is_prerelease"
-          } >> "$GITHUB_OUTPUT"
+          python3 .github/scripts/release_build.py
         env:
           INPUT_VERSION: ${{ inputs.version }}
           DRAFT_RELEASE: ${{ inputs['draft-release'] }}
           PUBLISH_PYPI: ${{ inputs['publish-pypi'] }}
+          PUBLISH_TESTPYPI: ${{ inputs['publish-testpypi'] }}
           SIGN: ${{ inputs.sign }}
+          REBUILD_DRAFT_ID: ${{ inputs['rebuild-draft-id'] }}
+          LOCAL_MACOS: ${{ inputs['local-macos'] }}
+          SKIP_CI: ${{ inputs['skip-ci-check'] }}
           GH_TOKEN: ${{ github.token }}
 
       - name: Check CI passed
@@ -177,7 +119,15 @@ jobs:
           fi
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ steps.validate.outputs.tag_name }}
+          TAG_NAME: ${{ steps.validate.outputs.pep440_version }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 #v7.0.2
+        if: ${{ hashFiles('macos-build.json') != '' }}
+        with:
+          name: macos-build
+          path: macos-build.json
+          overwrite: true
+          if-no-files-found: error
 
   # macOS ARM and Intel are kept as separate jobs rather than a matrix because
   # they are likely to diverge (signing quirks, Xcode versions, cross-compilation
@@ -185,6 +135,7 @@ jobs:
   # already complex enough without adding matrix dimensions.
   build-and-sign-mac:
     needs: prepare
+    if: ${{ !inputs['local-macos'] }}
     runs-on: macos-15
     timeout-minutes: 120
     environment: ${{ inputs.sign == true && 'release' || '' }}
@@ -193,7 +144,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.prepare.outputs.source_sha }}
 
       - name: Use app version
         shell: bash
@@ -271,7 +222,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.prepare.outputs.source_sha }}
 
       - name: Use app version
         shell: bash
@@ -349,7 +300,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.prepare.outputs.source_sha }}
 
       - name: Use app version
         shell: bash
@@ -486,10 +437,12 @@ jobs:
     needs: prepare
     runs-on: windows-11-vs2026-arm
     timeout-minutes: 120
+    env:
+      ANKI_ARTIFACT_VERSION: ${{ needs.prepare.outputs.pep440_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.prepare.outputs.source_sha }}
 
       - name: Use app version
         shell: bash
@@ -541,7 +494,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.prepare.outputs.source_sha }}
           sparse-checkout: .github/scripts
           persist-credentials: false
 
@@ -619,7 +572,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.prepare.outputs.source_sha }}
 
       - name: Use app version
         shell: bash
@@ -716,7 +669,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.prepare.outputs.source_sha }}
 
       - name: Use app version
         shell: bash
@@ -797,10 +750,12 @@ jobs:
     needs: prepare
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    env:
+      ANKI_ARTIFACT_VERSION: ${{ needs.prepare.outputs.pep440_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.prepare.outputs.source_sha }}
 
       - name: Use app version
         shell: bash
@@ -832,7 +787,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.prepare.outputs.source_sha }}
 
       - name: Use app version
         shell: bash
