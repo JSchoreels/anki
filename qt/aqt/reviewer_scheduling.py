@@ -48,6 +48,11 @@ class V3CardInfo:
     def top_card(self) -> QueuedCards.QueuedCard:
         return self.queued_cards.cards[0]
 
+    def scheduling_snapshot(self) -> bytes:
+        return SchedulingStatesWithContext(
+            states=self.states, context=self.context
+        ).SerializeToString()
+
     def counts(self) -> tuple[int, list[int]]:
         "Returns (idx, counts)."
         counts = [
@@ -85,12 +90,7 @@ class StateMutation:
 
     @classmethod
     def for_card(cls, info: V3CardInfo) -> StateMutation:
-        return cls(
-            key=secrets.token_hex(16),
-            payload=SchedulingStatesWithContext(
-                states=info.states, context=info.context
-            ).SerializeToString(),
-        )
+        return cls(key=secrets.token_hex(16), payload=info.scheduling_snapshot())
 
 
 # The separate line after the user script protects against trailing JS comments.

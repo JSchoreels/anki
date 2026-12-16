@@ -45,7 +45,8 @@ Changes since the last published release, [build 125](https://github.com/JSchore
 
 #### Fixes
 
-- **Reviewing** no longer raises an error when add-ons check whether custom scheduling has finished before showing the answer buttons.
+- **Reviewing** works again with add-ons that check whether custom scheduling has finished before showing the answer buttons. Older add-ons can also read the current card’s scheduling choices.
+- **RWKV** restores the model names that add-ons and scripts could import in build 124. This leaves your selected models unchanged.
 - **Update checks** use the full build number in both installed and portable editions, so a newer test build no longer offers an older published build of the same version.
 
 ## 26.11b1+fsrs7.build.125 — 2026-12-16

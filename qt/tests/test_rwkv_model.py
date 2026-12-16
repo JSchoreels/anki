@@ -588,6 +588,20 @@ def test_older_tiny_instant_models_stay_bundled_and_instant_only():
     assert (root / "sm115" / "architecture.json").exists()
 
 
+def test_build_124_model_imports_still_identify_the_same_checkpoints():
+    from aqt import rwkv_model as models
+
+    assert models.RWKV_NEXT_FAMILY_SIZE_MODELS == {
+        "legacy": ("sm187", "sm188"),
+        "sm72e25": ("sm195th", "sm197sio"),
+        "tiny": ("sm197tth", "sm189tio"),
+    }
+    for size, name in (("legacy", "BIG"), ("sm72e25", "SMALL"), ("tiny", "TINY")):
+        pair = models.RWKV_NEXT_FAMILY_SIZE_MODELS[size]
+        assert getattr(models, f"RWKV_NEXT_{name}_TWO_HEAD_MODEL") == pair.two_head
+        assert getattr(models, f"RWKV_NEXT_{name}_INSTANT_MODEL") == pair.instant
+
+
 def test_session_models_are_bundled_with_session_inputs():
     # Session models (SM179) are bundled and loadable by key,
     # never a profile's model key; the Instant-Only ones serve no curve.

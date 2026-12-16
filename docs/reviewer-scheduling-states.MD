@@ -27,6 +27,13 @@ release only the invocation that failed. Leaving review or displaying another
 card retires the previous key. The script arguments remain `states`,
 `customData` and `ctx`.
 
+For older add-ons, an empty `GetSchedulingStatesWithContext` request reads
+the current display's immutable snapshot, including answer choices updated by
+hooks. It returns an empty response after review ends. An empty key never
+authorizes a write. The read-only `Reviewer._state_mutation_key` exposes the
+pending invocation's key and otherwise returns an empty string.
+`Reviewer._states_mutated` is true whenever no invocation is pending.
+
 ## Answer completion
 
 The scheduler increments the timebox count once the backend accepts an

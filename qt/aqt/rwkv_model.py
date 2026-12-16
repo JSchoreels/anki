@@ -107,6 +107,26 @@ RWKV_SIZE_MODELS = {
     RWKV_MODEL_TINY: RwkvSizeModels(RWKV_TINY_TWO_HEAD_MODEL, RWKV_TINY_INSTANT_MODEL),
 }
 
+# Build 124 exposed these candidate checkpoints to add-ons and scripts.
+# Keep their original identities independent of the active family.
+RWKV_NEXT_BIG_TWO_HEAD_MODEL = RWKV_BIG_TWO_HEAD_MODEL
+RWKV_NEXT_BIG_INSTANT_MODEL = RWKV_BIG_INSTANT_MODEL
+RWKV_NEXT_SMALL_TWO_HEAD_MODEL = RWKV_SMALL_TWO_HEAD_MODEL
+RWKV_NEXT_SMALL_INSTANT_MODEL = RWKV_SMALL_INSTANT_MODEL_SM197
+RWKV_NEXT_TINY_TWO_HEAD_MODEL = RWKV_TINY_TWO_HEAD_MODEL_SM197
+RWKV_NEXT_TINY_INSTANT_MODEL = RWKV_TINY_INSTANT_MODEL_SM189
+RWKV_NEXT_FAMILY_SIZE_MODELS = {
+    RWKV_MODEL_BIG: RwkvSizeModels(
+        RWKV_NEXT_BIG_TWO_HEAD_MODEL, RWKV_NEXT_BIG_INSTANT_MODEL
+    ),
+    RWKV_MODEL_SMALL: RwkvSizeModels(
+        RWKV_NEXT_SMALL_TWO_HEAD_MODEL, RWKV_NEXT_SMALL_INSTANT_MODEL
+    ),
+    RWKV_MODEL_TINY: RwkvSizeModels(
+        RWKV_NEXT_TINY_TWO_HEAD_MODEL, RWKV_NEXT_TINY_INSTANT_MODEL
+    ),
+}
+
 # Profile opt-out (default off): with both schedulers, the size's two-head
 # model alone for both instead of the pair, about half the memory with
 # slightly worse RWKV-Instant predictions. Only matters when presets use both

@@ -84,6 +84,46 @@ def test_addon_answer_buttons_can_read_legacy_states_mutated(review: Reviewer) -
     assert ready == [False, True]
 
 
+def test_legacy_scheduling_reads_follow_the_display_but_cannot_write_without_a_key(
+    review: Reviewer,
+) -> None:
+    app = Flask(__name__)
+
+    def read() -> SchedulingStatesWithContext:
+        with app.test_request_context(method="POST", data=b""):
+            return SchedulingStatesWithContext.FromString(
+                mediasrv.get_scheduling_states_with_context()
+            )
+
+    col = review.mw.col
+    note = col.new_note(col.models.current())
+    note.fields[0] = "question"
+    col.add_note(note, 1)
+    review.nextCard()
+    initial = read()
+    assert initial.states == review.get_scheduling_states()
+    assert initial.context == review.get_scheduling_context()
+
+    review._state_mutation_js = "customData.good.source = 'addon'"
+    review._run_state_mutation_hook()
+    key = review._state_mutation_key
+    assert key and key in review.web.evalWithCallback.call_args.args[0]
+    request = SetSchedulingStatesRequest(states=read().states)
+    request.states.good.custom_data = '{"source":"addon"}'
+    review.set_scheduling_states(request)
+    assert not review._states_mutated
+    assert review.get_scheduling_states() == initial.states
+
+    request.key = key
+    review.set_scheduling_states(request)
+    assert review._states_mutated
+    assert not review._state_mutation_key
+    assert not review.scheduling_states_for_mutation(key)
+    assert read().states.good.custom_data == '{"source":"addon"}'
+    review.cleanup()
+    assert not read().HasField("states")
+
+
 def test_delayed_transform_cannot_read_or_change_a_sibling(review: Reviewer) -> None:
     col = review.mw.col
     # Stock names are localized. The reversed model has two fields and two cards.
@@ -98,7 +138,7 @@ def test_delayed_transform_cannot_read_or_change_a_sibling(review: Reviewer) -> 
     review._state_mutation_js = "customData.good.source = 'first'"
     review.nextCard()
     first = review.card.id
-    key = review._state_mutation.key
+    key = review._state_mutation_key
     on_eval = review.web.evalWithCallback.call_args.args[1]
     app = Flask(__name__)
 
@@ -138,7 +178,8 @@ def test_delayed_transform_cannot_read_or_change_a_sibling(review: Reviewer) -> 
     review.mw.taskman.with_progress.assert_not_called()
     assert not review.get_scheduling_states().good.custom_data
 
-    current_key = review._state_mutation.key
+    current_key = review._state_mutation_key
+    assert current_key != key
     current = read(current_key)
     current.states.current.Clear()
     current.states.good.custom_data = '{"source":"second"}'
@@ -205,6 +246,10 @@ def test_scheduling_hook_can_only_change_answer_choices(
     review._answerButtons()
     assert review.get_scheduling_states().current.SerializeToString() == current
     assert review.get_scheduling_states().good.custom_data == '{"choice":"good"}'
+    snapshot = SchedulingStatesWithContext.FromString(
+        review.scheduling_states_for_mutation("")
+    )
+    assert snapshot.states == review.get_scheduling_states()
 
 
 def test_late_answer_callback_preserves_newer_transition(

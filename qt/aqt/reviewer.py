@@ -168,6 +168,7 @@ class QuestionAction(Enum):
 
 class Reviewer:
     _state_mutation: StateMutation | None = None
+    _legacy_scheduling_snapshot: bytes = b""
 
     def __init__(self, mw: AnkiQt) -> None:
         self.mw = mw
@@ -219,6 +220,7 @@ class Reviewer:
 
     def _advance_card_generation(self) -> None:
         self._state_mutation = None
+        self._legacy_scheduling_snapshot = b""
         self._review_card_generation = getattr(self, "_review_card_generation", 0) + 1
 
     def show(self) -> None:
@@ -701,9 +703,19 @@ class Reviewer:
         """Legacy flag for add-ons that wait for custom scheduling to finish."""
         return self._state_mutation is None
 
+    @property
+    def _state_mutation_key(self) -> str:
+        """Expose only the active invocation's key to legacy add-ons."""
+        pending = self._state_mutation
+        return pending.key if pending else ""
+
     def scheduling_states_for_mutation(self, key: str) -> bytes:
         # Called on the HTTP thread. Read one immutable snapshot, never the
         # reviewer's live card or its mutable protobuf fields.
+        if not key:
+            # Older clients sent an empty protobuf for a read. Writes still
+            # require a nonempty key matching the pending invocation.
+            return self._legacy_scheduling_snapshot
         pending = self._state_mutation
         return pending.payload if pending and pending.key == key else b""
 
@@ -721,6 +733,7 @@ class Reviewer:
             # current state against the card when committing.
             states.current.CopyFrom(self._v3.states.current)
             self._v3.states = states
+            self._legacy_scheduling_snapshot = self._v3.scheduling_snapshot()
         self._state_mutation = None
         if self.state == "answer" and self._answer_rendered:
             self._showEaseButtons()
@@ -771,8 +784,10 @@ class Reviewer:
     def _run_state_mutation_hook(self) -> None:
         if not (js := self._state_mutation_js):
             self._state_mutation = None
+            self._legacy_scheduling_snapshot = self._v3.scheduling_snapshot()
             return
         pending = self._state_mutation = StateMutation.for_card(self._v3)
+        self._legacy_scheduling_snapshot = pending.payload
 
         def on_eval(result: Any) -> None:
             if result is None:
@@ -2426,6 +2441,7 @@ timeboxReps = 0;
                 with_collapsed_whitespace(repr(self._v3.states.current)),
             )
             self._v3.states.current.CopyFrom(current_before_hooks)
+        self._legacy_scheduling_snapshot = self._v3.scheduling_snapshot()
         labels = self.mw.col.sched.describe_next_states(self._v3.states)
 
         def but(i: int, label: str) -> str:
