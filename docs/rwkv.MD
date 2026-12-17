@@ -2588,6 +2588,12 @@ rerun **Prepare Calibration Data** to complete it. Neither maintenance action
 reschedules cards or changes review history. Live review answers still write their
 pre-answer prediction with source `rwkv_review` and role `post_optimization`.
 
+The progress dialog in Deck Options and the RWKV dashboard shows the current
+FSRS preset and its validation progress. The bar starts over for each preset.
+During RWKV replay it tracks reviews processed and estimates the remaining
+replay time. Steps without a known total, such as matching validation folds
+and saving predictions, display the current activity.
+
 Historical calibration predictions live in the profile-local
 `search_stats_rwkv_review_retrievability` table, attached from
 `rwkv-state-cache/collection.retrievability-cache.sqlite`; they are not synced.

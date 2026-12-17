@@ -188,12 +188,16 @@ class ProgressManager:
         progress_update: Callable[[Progress, ProgressUpdate], None],
         start_label: str | None = None,
         parent: QWidget | None = None,
+        title: str = "Anki",
     ) -> None:
         self._backend_timer = QTimer()
         self._backend_timer.setSingleShot(False)
         self._backend_timer.setInterval(100)
 
-        if not (dialog := self.start(immediate=True, label=start_label, parent=parent)):
+        dialog = self.start(
+            immediate=True, label=start_label, parent=parent, title=title
+        )
+        if not dialog:
             print("Progress dialog already running; aborting will not work")
 
         def on_progress() -> None:

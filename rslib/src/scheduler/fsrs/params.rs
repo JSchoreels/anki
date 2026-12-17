@@ -1227,9 +1227,9 @@ pub struct ComputeParamsProgress {
     pub long_term_reviews: u32,
     /// Targets where delta_t < 1 day
     pub short_term_reviews: u32,
-    /// Only used in 'compute all params' case
+    /// One-based preset index when processing multiple presets.
     pub current_preset: u32,
-    /// Only used in 'compute all params' case
+    /// Number of presets being processed.
     pub total_presets: u32,
     pub phase: ComputeParamsProgressPhase,
 }
@@ -1368,8 +1368,6 @@ fn create_fsrs_review_retrievability_progress_thread(
         p.reviews = target_counts.total_targets as u32;
         p.long_term_reviews = target_counts.long_term_targets as u32;
         p.short_term_reviews = target_counts.short_term_targets as u32;
-        p.current_preset = 1;
-        p.total_presets = 1;
     })?;
 
     let progress = FsrsReviewRetrievabilityProgress {

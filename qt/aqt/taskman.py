@@ -127,11 +127,13 @@ class TaskManager(QObject):
         parent: QWidget | None = None,
         start_label: str | None = None,
         uses_collection=True,
+        title: str = "Anki",
     ) -> None:
         self.mw.progress.start_with_backend_updates(
             progress_update,
             parent=parent,
             start_label=start_label,
+            title=title,
         )
 
         def wrapped_done(fut: Future) -> None:

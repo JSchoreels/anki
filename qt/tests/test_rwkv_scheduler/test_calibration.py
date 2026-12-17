@@ -14,7 +14,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import anki.lang
+from anki.collection import Progress
 from aqt import rwkv_scheduler
+from aqt.progress import ProgressUpdate
 from aqt.rwkv import (
     cache_files,
     cache_metadata,
@@ -29,6 +32,7 @@ from aqt.rwkv import (
     warmup,
 )
 from aqt.rwkv_scheduler import RwkvStatefulReviewerBackend, set_reviewer_backend
+from aqt.utils import tr
 
 from .reviewers import (
     _attach_progress_taskman,
@@ -45,25 +49,57 @@ from .runtimes import (
 )
 
 
+def _calibration_dialog(mw):
+    anki.lang.set_lang("en")
+    taskman, _ = _attach_progress_taskman(mw)
+
+    def with_backend_progress(task, progress_update, on_done, **kwargs):
+        taskman.poll = progress_update
+        taskman.with_progress(task, on_done, **kwargs)
+
+    taskman.with_backend_progress = with_backend_progress
+    return taskman
+
+
 @pytest.mark.parametrize("calibration_ready", [True, False])
 def test_calibration_preparation_refreshes_both_predictions_without_state_build(
     monkeypatch, tmp_path, calibration_ready
 ) -> None:
     steps: list[str] = []
     reviewer = _rwkv_cache_reviewer(profile_folder=tmp_path, rows=[])
-    taskman, progress = _attach_progress_taskman(reviewer.mw)
+    taskman = _calibration_dialog(reviewer.mw)
+    backend_progress = Progress()
+    preset = backend_progress.compute_params
+    preset.current_preset = 2
+    preset.total_presets = 3
+    preset.current = 125
+    preset.total = 500
+    updates: list[ProgressUpdate] = []
+
+    def poll() -> None:
+        update = ProgressUpdate()
+        taskman.poll(backend_progress, update)
+        updates.append(update)
+
+    def rebuild() -> None:
+        steps.append("fsrs")
+        poll()
+
     cache_dir = tmp_path / "rwkv-state-cache"
     cache_dir.mkdir()
     epoch_path = cache_dir / rwkv_scheduler._RWKV_CALIBRATION_EPOCH_FILE
     epoch_path.write_text("stale")
     reviewer.mw.col._backend = SimpleNamespace(
         clear_review_retrievability_cache=lambda: steps.append("clear"),
-        rebuild_fsrs_review_retrievability_cache=lambda: steps.append("fsrs"),
+        rebuild_fsrs_review_retrievability_cache=rebuild,
     )
 
-    def recompute(_mw, **_kwargs):
+    def recompute(_mw, *, progress):
         assert not epoch_path.exists()
         steps.append("rwkv")
+        poll()
+        progress("Replaying reviews", 40, 80)
+        poll()
         return calibration_ready
 
     warm_up = MagicMock()
@@ -79,10 +115,16 @@ def test_calibration_preparation_refreshes_both_predictions_without_state_build(
     assert steps == ["clear", "fsrs", "rwkv"]
     warm_up.assert_not_called()
     assert taskman.with_progress_kwargs["title"] == "Calibration Data"
-    assert [update["label"] for update in progress] == [
-        "Clearing historical prediction caches...",
-        "Rebuilding FSRS calibration predictions...",
-    ]
+    fsrs, loading, replay = updates
+    assert fsrs.label == (
+        tr.statistics_rwkv_fsrs_preset(current_count=2, total_count=3)
+        + "\n"
+        + tr.statistics_rwkv_fsrs_validation(percent=25)
+    )
+    assert (fsrs.value, fsrs.max) == (125, 500)
+    assert loading.label == "Loading RWKV review history..."
+    assert loading.max is None
+    assert (replay.label, replay.value, replay.max) == ("Replaying reviews", 40, 80)
     assert tooltips == [
         "Calibration data prepared."
         if calibration_ready
@@ -94,7 +136,7 @@ def test_calibration_preparation_stops_when_fsrs_rebuild_fails(
     monkeypatch, tmp_path
 ) -> None:
     reviewer = _rwkv_cache_reviewer(profile_folder=tmp_path, rows=[])
-    _attach_progress_taskman(reviewer.mw)
+    _calibration_dialog(reviewer.mw)
     reviewer.mw.col._backend = SimpleNamespace(
         clear_review_retrievability_cache=MagicMock(),
         rebuild_fsrs_review_retrievability_cache=MagicMock(

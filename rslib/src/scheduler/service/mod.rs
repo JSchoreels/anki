@@ -67,11 +67,13 @@ use crate::deckconfig::fsrs7_enable_scheduling_penalties;
 use crate::deckconfig::fsrs7_optimize_include_same_day_reviews;
 use crate::deckconfig::FsrsVersion;
 use crate::prelude::*;
+use crate::progress::ThrottlingProgressHandler;
 use crate::scheduler::answering::PreviewDelays;
 use crate::scheduler::fsrs::batch::ComputeParamsBatchInput;
 use crate::scheduler::fsrs::memory_state::fsrs_memory_state_for_params;
 use crate::scheduler::fsrs::params::compute_fsrs_review_retrievability_calibration_rows;
 use crate::scheduler::fsrs::params::ignore_revlogs_before_ms_from_config;
+use crate::scheduler::fsrs::params::ComputeParamsProgress;
 use crate::scheduler::fsrs::params::ComputeParamsRequest;
 use crate::scheduler::fsrs::params::DynamicDesiredRetentionSimulatorOptions;
 use crate::scheduler::fsrs::params::FsrsReviewPredictionContext;
@@ -1346,8 +1348,77 @@ fn fsrs_calibration_search_for_config(
     (!deck_ids.is_empty()).then(|| SearchNode::DeckIdsWithoutChildren(deck_ids.join(",")))
 }
 
+fn start_fsrs_calibration_preset(
+    progress: &mut ThrottlingProgressHandler<ComputeParamsProgress>,
+    current_preset: u32,
+    total_presets: u32,
+) -> Result<()> {
+    progress.set(ComputeParamsProgress {
+        current_preset,
+        total_presets,
+        ..Default::default()
+    })
+}
+
+impl Backend {
+    fn compute_fsrs_review_retrievability_calibration_with_progress(
+        &self,
+        input: scheduler::ComputeFsrsReviewRetrievabilityCalibrationRequest,
+        mut progress: ThrottlingProgressHandler<ComputeParamsProgress>,
+    ) -> Result<(u32, ThrottlingProgressHandler<ComputeParamsProgress>)> {
+        let (revlogs, next_day_at, session) = self.with_col(|col| {
+            progress.check_cancelled()?;
+            let next_day_at = col.timing_today()?.next_day_at;
+            let revlogs = col.revlog_for_srs(&input.search)?;
+            Ok((revlogs, next_day_at, col.session_id.clone()))
+        })?;
+        progress.check_cancelled()?;
+        let context = FsrsReviewPredictionContext::from_revlogs(
+            revlogs,
+            next_day_at,
+            PrepareComputeParamsInput {
+                search: &input.search,
+                ignore_revlogs_before: input.ignore_revlogs_before_ms.into(),
+                current_params: &input.params,
+                num_of_relearning_steps: input.num_of_relearning_steps as usize,
+                include_same_day_reviews: input.include_same_day_reviews,
+                enable_scheduling_penalties: input.enable_scheduling_penalties,
+                model_version_override: input.fsrs_version.map(health_check_model_version),
+                dynamic_desired_retention_enabled: false,
+                historical_retention: 0.9,
+                desired_retention: 0.9,
+                dynamic_desired_retention_simulator_options:
+                    DynamicDesiredRetentionSimulatorOptions::default(),
+            },
+            &mut progress,
+        )?;
+        let (mut rows, mut progress) = compute_fsrs_review_retrievability_calibration_rows(
+            &input.params,
+            &context,
+            input.include_validation_folds,
+            progress,
+        )?;
+        drop(context);
+        progress.check_cancelled()?;
+        // Visit cache pages in review-id order, so small transactions do not
+        // repeatedly dirty the same pages for different cards' histories.
+        rows.sort_unstable_by_key(|row| (row.revlog_id, row.fold_index));
+        // Saving derived cache rows in bounded transactions lets collection
+        // reads and cancellation run between batches. Interrupted callers must
+        // retry the job instead of treating the partial cache as complete.
+        let stored =
+            save_fsrs_calibration_rows(self, &session, &rows, || progress.check_cancelled())?;
+        tracing::debug!(
+            predictions = stored,
+            "stored FSRS review retrievability calibration cache"
+        );
+        Ok((stored as u32, progress))
+    }
+}
+
 impl crate::services::BackendSchedulerService for Backend {
     fn rebuild_fsrs_review_retrievability_cache(&self) -> Result<generic::UInt32> {
+        let mut progress = self.new_progress_handler();
         let (requests, session) = self.with_col(|col| {
             let decks = col.storage.get_all_decks()?;
             let mut requests = Vec::new();
@@ -1372,8 +1443,11 @@ impl crate::services::BackendSchedulerService for Backend {
             }
             Ok((requests, col.session_id.clone()))
         })?;
+        progress.check_cancelled()?;
+        let total_presets = requests.len() as u32;
         let mut count = 0;
-        for request in requests {
+        for (index, request) in requests.into_iter().enumerate() {
+            start_fsrs_calibration_preset(&mut progress, index as u32 + 1, total_presets)?;
             self.with_col(|col| {
                 require!(
                     Arc::ptr_eq(&col.session_id, &session),
@@ -1381,9 +1455,10 @@ impl crate::services::BackendSchedulerService for Backend {
                 );
                 Ok(())
             })?;
-            count += self
-                .compute_fsrs_review_retrievability_calibration(request)?
-                .val;
+            let (stored, next_progress) = self
+                .compute_fsrs_review_retrievability_calibration_with_progress(request, progress)?;
+            count += stored;
+            progress = next_progress;
         }
         Ok(generic::UInt32 { val: count })
     }
@@ -1397,6 +1472,7 @@ impl crate::services::BackendSchedulerService for Backend {
             "FSRS-6 comparison requires 21 saved parameters"
         );
         let mut progress = self.new_progress_handler();
+        start_fsrs_calibration_preset(&mut progress, 1, 1)?;
         let (revlogs, next_day_at) = self.with_col(|col| {
             progress.check_cancelled()?;
             Ok((
@@ -1457,53 +1533,10 @@ impl crate::services::BackendSchedulerService for Backend {
         // Reset stale progress before any work, so cancellation during input
         // preparation survives the transition into training.
         let mut progress = self.new_progress_handler();
-        let (revlogs, next_day_at, session) = self.with_col(|col| {
-            progress.check_cancelled()?;
-            let next_day_at = col.timing_today()?.next_day_at;
-            let revlogs = col.revlog_for_srs(&input.search)?;
-            Ok((revlogs, next_day_at, col.session_id.clone()))
-        })?;
-        progress.check_cancelled()?;
-        let context = FsrsReviewPredictionContext::from_revlogs(
-            revlogs,
-            next_day_at,
-            PrepareComputeParamsInput {
-                search: &input.search,
-                ignore_revlogs_before: input.ignore_revlogs_before_ms.into(),
-                current_params: &input.params,
-                num_of_relearning_steps: input.num_of_relearning_steps as usize,
-                include_same_day_reviews: input.include_same_day_reviews,
-                enable_scheduling_penalties: input.enable_scheduling_penalties,
-                model_version_override: input.fsrs_version.map(health_check_model_version),
-                dynamic_desired_retention_enabled: false,
-                historical_retention: 0.9,
-                desired_retention: 0.9,
-                dynamic_desired_retention_simulator_options:
-                    DynamicDesiredRetentionSimulatorOptions::default(),
-            },
-            &mut progress,
-        )?;
-        let (mut rows, mut progress) = compute_fsrs_review_retrievability_calibration_rows(
-            &input.params,
-            &context,
-            input.include_validation_folds,
-            progress,
-        )?;
-        drop(context);
-        progress.check_cancelled()?;
-        // Visit cache pages in review-id order, so small transactions do not
-        // repeatedly dirty the same pages for different cards' histories.
-        rows.sort_unstable_by_key(|row| (row.revlog_id, row.fold_index));
-        // Saving derived cache rows in bounded transactions lets collection
-        // reads and cancellation run between batches. Interrupted callers must
-        // retry the job instead of treating the partial cache as complete.
-        let stored =
-            save_fsrs_calibration_rows(self, &session, &rows, || progress.check_cancelled())?;
-        tracing::debug!(
-            predictions = stored,
-            "stored FSRS review retrievability calibration cache"
-        );
-        Ok(generic::UInt32 { val: stored as u32 })
+        start_fsrs_calibration_preset(&mut progress, 1, 1)?;
+        let (stored, _) =
+            self.compute_fsrs_review_retrievability_calibration_with_progress(input, progress)?;
+        Ok(generic::UInt32 { val: stored })
     }
 
     fn compute_fsrs_params_from_items(
@@ -1859,5 +1892,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod calibration_tests;
 #[cfg(test)]
 mod upstream_tests;

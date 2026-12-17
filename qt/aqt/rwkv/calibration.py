@@ -12,6 +12,8 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 from anki import scheduler_pb2
+from anki.collection import Progress
+from aqt.progress import ProgressUpdate
 from aqt.qt import QWidget
 from aqt.rwkv import (
     backend_access,
@@ -40,6 +42,7 @@ from aqt.rwkv_types import (
     RwkvStateCacheProgressCallback,
     RwkvWarmUpProgress,
 )
+from aqt.utils import tr
 
 
 def _rwkv_temporary_replay_snapshot_callables(
@@ -199,6 +202,8 @@ def _recompute_rwkv_calibration_data(
             )
             with backend_access._rwkv_exclusive_replay():
                 reset_cache_snapshot()
+                if progress:
+                    current_progress(tr.statistics_rwkv_aligning())
                 sample_role_by_review_id, fold_index_by_review_id = (
                     _rwkv_calibration_fold_role_maps(reviewer, history)
                 )
@@ -227,6 +232,8 @@ def _recompute_rwkv_calibration_data(
                         progress=replay_progress,
                     )
                     operation.require_current()
+                    if progress:
+                        current_progress(tr.statistics_rwkv_saving())
                 finally:
                     writer.flush()
             _prune_superseded_rwkv_calibration_rows(
@@ -528,6 +535,47 @@ def ensure_rwkv_calibration_data(
         common._release_rwkv_free_memory()
 
 
+_FSRS_LABEL = "Rebuilding FSRS calibration predictions..."
+
+
+class CalibrationProgress:
+    """Sample the worker's latest stage from the progress dialog's Qt timer."""
+
+    def __init__(self) -> None:
+        self._latest: tuple[str, int | None, int | None] | None = None
+
+    def report(
+        self, label: str, value: int | None = None, maximum: int | None = None
+    ) -> None:
+        # History loading initially reports 0/0 while Rust counts the reviews.
+        if maximum == 0:
+            return
+        # Publish one snapshot so a timer tick never mixes two stages.
+        self._latest = (label, value, maximum)
+
+    def update(self, progress: Progress, update: ProgressUpdate) -> None:
+        latest = self._latest
+        if latest is None:
+            return
+        update.label, update.value, update.max = latest
+        # Rust retains its last progress after the rebuild. Only consume it
+        # while FSRS owns the dialog, never during RWKV replay.
+        if update.label != _FSRS_LABEL or not progress.HasField("compute_params"):
+            return
+        preset = progress.compute_params
+        if not preset.total_presets:
+            return
+        update.label = tr.statistics_rwkv_fsrs_preset(
+            current_count=preset.current_preset, total_count=preset.total_presets
+        )
+        if preset.total:
+            update.value = preset.current
+            update.max = preset.total
+            update.label += "\n" + tr.statistics_rwkv_fsrs_validation(
+                percent=100 * preset.current // preset.total
+            )
+
+
 def prepare_rwkv_calibration_data(
     mw: object,
     *,
@@ -547,10 +595,9 @@ def prepare_rwkv_calibration_data(
     cache_dir = cache_metadata._rwkv_state_cache_dir(reviewer)
     if cache_dir is not None:
         (cache_dir / constants._RWKV_CALIBRATION_EPOCH_FILE).unlink(missing_ok=True)
-    common._report_rwkv_state_cache_progress(
-        progress, "Rebuilding FSRS calibration predictions..."
-    )
+    common._report_rwkv_state_cache_progress(progress, _FSRS_LABEL)
     backend.rebuild_fsrs_review_retrievability_cache()
+    common._report_rwkv_state_cache_progress(progress, "Loading RWKV review history...")
     return recompute_rwkv_calibration_data(mw, progress=progress)
 
 
@@ -560,8 +607,8 @@ def prepare_rwkv_calibration_data_with_progress(mw: object) -> None:
     from aqt.utils import tooltip
 
     taskman = getattr(mw, "taskman", None)
-    with_progress = getattr(taskman, "with_progress", None)
-    if not callable(with_progress):
+    with_backend_progress = getattr(taskman, "with_backend_progress", None)
+    if not callable(with_backend_progress):
         prepare_rwkv_calibration_data(mw)
         return
 
@@ -575,23 +622,10 @@ def prepare_rwkv_calibration_data_with_progress(mw: object) -> None:
         parent = cast(QWidget | None, mw)
         start = time.monotonic()
 
-        def progress(
-            label: str,
-            value: int | None,
-            maximum: int | None,
-        ) -> None:
-            def update() -> None:
-                if not operation.is_current():
-                    return
-                progress_manager = getattr(mw, "progress", None)
-                update_progress = getattr(progress_manager, "update", None)
-                if callable(update_progress):
-                    update_progress(label=label, value=value, max=maximum)
-
-            common._run_on_main(mw, update)
+        progress = CalibrationProgress()
 
         def prepare() -> bool:
-            return prepare_rwkv_calibration_data(mw, progress=progress)
+            return prepare_rwkv_calibration_data(mw, progress=progress.report)
 
         def done(future: Future[bool]) -> None:
             try:
@@ -614,14 +648,17 @@ def prepare_rwkv_calibration_data_with_progress(mw: object) -> None:
                     parent=parent,
                 )
 
-        operation.with_progress(
+        operation.submit(
+            lambda run, finished: with_backend_progress(
+                run,
+                progress.update,
+                on_done=finished,
+                parent=parent,
+                start_label=tr.statistics_rwkv_preparing(),
+                title="Calibration Data",
+            ),
             prepare,
             done,
-            parent=parent,
-            label="Preparing calibration data...",
-            immediate=True,
-            uses_collection=True,
-            title="Calibration Data",
         )
 
     common._run_on_main(mw, start_preparation)

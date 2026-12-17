@@ -15,6 +15,7 @@ from aqt import gui_hooks
 from aqt import rwkv_scheduler as scheduler
 from aqt.operations import QueryOp
 from aqt.qt import QDialog, Qt, QVBoxLayout, qconnect
+from aqt.rwkv.calibration import CalibrationProgress
 from aqt.rwkv_metrics import ReviewMetrics, read_metrics
 from aqt.rwkv_model import (
     RWKV_MODEL_BIG,
@@ -223,12 +224,17 @@ class RwkvDashboardDialog(QDialog):
             return
         self.preparing = prepare
         self.send("phase", "preparing" if prepare else "reading")
+        progress = CalibrationProgress() if prepare else None
 
         def load(col: Collection) -> ReviewMetrics | None:
             if col is not self.col or not self.ready:
                 return None
-            if prepare and not scheduler.prepare_rwkv_calibration_data(self.mw):
-                raise RuntimeError("RWKV calibration failed")
+            if progress:
+                if not scheduler.prepare_rwkv_calibration_data(
+                    self.mw, progress=progress.report
+                ):
+                    raise RuntimeError("RWKV calibration failed")
+                progress.report(tr.statistics_rwkv_reading())
             if not scheduler._rwkv_calibration_epoch_current(
                 SimpleNamespace(mw=self.mw)
             ):
@@ -265,6 +271,8 @@ class RwkvDashboardDialog(QDialog):
                 done(None)
 
         op = QueryOp(parent=self, op=load, success=done).failure(failed)
-        if prepare:
-            op.with_progress(tr.statistics_rwkv_preparing())
+        if progress:
+            op.with_progress(tr.statistics_rwkv_preparing()).with_backend_progress(
+                progress.update
+            )
         op.run_in_background()
