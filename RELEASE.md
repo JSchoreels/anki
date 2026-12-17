@@ -41,10 +41,15 @@ repeated here unless they materially affect a fork feature.
 
 - **Beta updates.** Turn on **Include beta releases** in **Preferences → Appearance → Updates** to try betas. Choose **Skip this beta** to stop reminders for that beta and get a new prompt when it becomes stable.
 
+#### Fixes
+
+- **Calibration.** Fixed a stall when running **Prepare Calibration Data** from Deck Options or the RWKV dashboard.
+
 <details>
 <summary><strong>Technical details</strong></summary>
 
 - Installed and portable editions check for stable releases by default. Automatic and manual checks use GitHub’s prerelease flag to label updates, even when a stable fork build has an upstream beta suffix. Manual checks can offer skipped betas again. Promoting an installed build to stable does not trigger a reinstall.
+- FSRS and RWKV now use a window function to find the latest eligible prediction for each review. With stale SQLite statistics, the old join could rescan the cache for every fold. On a synthetic 2,000-review cache with stale statistics, the fold lookup fell from about 1.2 seconds to 2 milliseconds for each model.
 
 </details>
 

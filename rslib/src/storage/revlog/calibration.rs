@@ -41,17 +41,17 @@ impl SqliteStorage {
         role: &str,
     ) -> Result<HashMap<i64, u32>> {
         let table = Self::qualified_retrievability_cache_table(table);
+        // With stale statistics SQLite can rerun a grouped join for every fold.
+        // Compute the latest timestamp before filtering to the requested role.
         let sql = format!(
-            "with latest as (
-               select revlog_id, max(updated_at) as updated_at
+            "with predictions as (
+               select revlog_id, sample_role, fold_index, updated_at,
+                      max(updated_at) over (partition by revlog_id) as latest
                from {table}
                where revlog_id between 1 and ?1 and ({eligible})
-               group by revlog_id
              )
-             select revlog_id, cache.fold_index
-             from {table} cache join latest using (revlog_id, updated_at)
-             where cache.sample_role = ?2 and cache.fold_index >= 0
-             order by revlog_id"
+             select revlog_id, fold_index from predictions
+             where updated_at = latest and sample_role = ?2 and fold_index >= 0"
         );
         let mut stmt = self.db.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params![through, role], |row| {

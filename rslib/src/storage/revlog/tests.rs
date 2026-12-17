@@ -3,9 +3,15 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicI32;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Instant;
 
 use rusqlite::params;
+use rusqlite::trace::TraceEvent;
+use rusqlite::trace::TraceEventCodes;
+use rusqlite::StatementStatus;
 use tempfile::tempdir;
 use tempfile::TempDir;
 
@@ -51,6 +57,41 @@ fn calibration_folds_follow_graph_role_precedence() -> Result<()> {
         storage.active_rwkv_test_folds(3000)?,
         HashMap::from([(1000, 2)])
     );
+    Ok(())
+}
+
+#[test]
+fn calibration_folds_avoid_repeated_scans_with_stale_statistics() -> Result<()> {
+    let (mut col, _dir, _) = temp_collection("calibration-stale-stats")?;
+    let storage = &mut col.storage;
+    storage.ensure_fsrs_review_retrievability_cache_schema()?;
+    // Analyze a tiny cache, then repopulate it as Prepare Calibration Data does.
+    storage.db.execute_batch(
+        "insert into search_stats_fsrs_review_retrievability values
+           (1, 0.5, 'test', 10, 'final_fit', -1);
+         analyze retrievability_cache;
+         with recursive reviews(id) as (
+           values(1) union all select id + 1 from reviews where id < 256
+         )
+         insert into search_stats_fsrs_review_retrievability
+           select id, 0.5, 'test', 10, 'validation_fold', id % 5 from reviews;",
+    )?;
+
+    let steps = Arc::new(AtomicI32::new(0));
+    let counter = Arc::clone(&steps);
+    storage.db.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_PROFILE,
+        Some(move |event: TraceEvent<'_>| {
+            if let TraceEvent::Profile(stmt, _) = event {
+                counter.fetch_add(stmt.get_status(StatementStatus::VmStep), Ordering::Relaxed);
+            }
+        }),
+    )?;
+    let folds = storage.active_fsrs_validation_folds(256)?;
+    assert_eq!(folds, (1..=256).map(|id| (id, (id % 5) as u32)).collect());
+    // Allow ample room for plan changes, but reject a full scan per fold.
+    let steps = steps.load(Ordering::Relaxed);
+    assert!((1..100_000).contains(&steps), "SQLite took {steps} steps");
     Ok(())
 }
 
