@@ -44,11 +44,16 @@ older published build of the same application version. A matching release commit
 also suppresses the prompt. Local builds without `ANKI_ARTIFACT_VERSION` use the
 base application version for update comparisons.
 
-Automatic and manual checks use GitHub's `releases/latest` endpoint for both
-installed and portable editions. GitHub excludes drafts and prereleases.
-The upstream beta or RC suffix in the version does not opt users into
-prereleases. Older beta-based builds can still offer published prereleases,
-so keep a build in draft if it must stay out of their update prompts.
+Automatic and manual checks in both editions use GitHub's `releases/latest`
+endpoint by default. **Preferences → Appearance → Updates → Include beta
+releases** switches both checks to the published releases list. The prompt
+uses GitHub's prerelease flag, so even a tag containing an upstream beta or
+RC suffix can be a stable fork update. Drafts are excluded.
+
+**Skip this beta** silences automatic prompts for that tag while it is a
+prerelease. Manual checks can offer it again. Promoting a skipped beta to
+the latest full release makes it eligible for a stable prompt with the same
+tag. Users who already installed that build keep it without reinstalling.
 
 ## Local Mac fallback for unsigned builds
 
@@ -121,10 +126,12 @@ Use this process whenever this fork is aligned to a new official Anki release:
 8. Verify the workflow, installers, draft target commit, and release assets.
    Link the official release and explain the fork changes. Keep the source
    commit and full changelog links when editing the draft.
-9. When publishing for in-app updates, mark the verified build as a full
+9. When publishing for stable updates, mark the verified build as a full
    release and verify that `repos/JSchoreels/anki/releases/latest` returns its
    tag. For a public test build, mark it as a prerelease and verify that the
-   endpoint still returns the previous full release.
+   endpoint still returns the previous full release. Users who opt into beta
+   updates can receive the prerelease, as can some older beta-based builds
+   without the preference. Keep private test builds in draft.
 
 If the draft build fails, fix the release commit, push it, wait for CI again,
 and dispatch a new draft. Do not publish the failed draft or reuse its build

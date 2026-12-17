@@ -50,8 +50,15 @@ def translations(monkeypatch):
     yield
 
 
-def release(tag: str, target: str) -> GithubRelease:
-    return GithubRelease(tag_name=tag, target_commitish=target)
+def release(tag: str, target: str, *, prerelease: bool = False) -> GithubRelease:
+    return GithubRelease(tag_name=tag, target_commitish=target, prerelease=prerelease)
+
+
+@pytest.fixture
+def profile(tmp_path):
+    pm = ProfileManager(tmp_path)
+    pm.meta = {}
+    return pm
 
 
 def test_release_is_newer_uses_version_and_release_commit() -> None:
@@ -105,7 +112,7 @@ def test_fork_update_requires_a_newer_version_or_build(tag, target, expected):
 @pytest.mark.parametrize("build", [102, 107, 108])
 @pytest.mark.parametrize("version", ["26.09.3+fsrs7", "26.11b1+fsrs7"])
 def test_update_check_compares_the_packaged_build(
-    manual, build, version, monkeypatch, query_op, translations
+    manual, build, version, monkeypatch, query_op, translations, profile
 ):
     monkeypatch.setattr(aqt.update, "artifact_version", f"{version}.build.107")
     prompt = MagicMock()
@@ -114,11 +121,12 @@ def test_update_check_compares_the_packaged_build(
     monkeypatch.setattr(aqt.update, "tooltip", tooltip)
     update = release(f"{version}.build.{build}", "bbbbbbbb1234")
 
-    aqt.update.check_for_update(parent=None, manual=manual)
+    window = SimpleNamespace(pm=profile)
+    aqt.update.check_for_update(parent=window, manual=manual)
     query_op.call_args.kwargs["success"](update)
 
     if build > 107:
-        prompt.assert_called_once_with(None, update)
+        prompt.assert_called_once_with(window, update)
     else:
         prompt.assert_not_called()
     assert tooltip.call_count == int(manual and build <= 107)
@@ -126,19 +134,106 @@ def test_update_check_compares_the_packaged_build(
 
 @pytest.mark.parametrize("portable", [False, True])
 @pytest.mark.parametrize("manual", [False, True])
-def test_beta_based_build_checks_only_full_releases_for_its_edition(
-    portable, manual, monkeypatch, query_op
+@pytest.mark.parametrize("beta", [False, True])
+def test_beta_based_build_respects_update_preference_for_its_edition(
+    portable, manual, beta, monkeypatch, query_op, profile
 ):
     monkeypatch.setattr(aqt.update, "artifact_version", "26.11b1+fsrs7.build.124")
     monkeypatch.setattr(aqt, "is_portable", lambda: portable)
     backend = MagicMock()
 
-    aqt.update.check_for_update(parent=None, manual=manual)
+    if beta:
+        profile.set_include_beta_releases(True)
+    aqt.update.check_for_update(parent=SimpleNamespace(pm=profile), manual=manual)
     query_op.call_args.kwargs["op"](SimpleNamespace(_backend=backend))
 
     backend.get_latest_release.assert_called_once_with(
-        include_prerelease=False, portable=portable
+        include_prerelease=beta, portable=portable
     )
+
+
+@pytest.mark.parametrize("portable", [False, True])
+def test_skip_beta_allows_manual_check_new_beta_and_same_tag_stable_release(
+    portable, monkeypatch, query_op, profile, translations, app, tmp_path
+):
+    installed = "26.11b1+fsrs7.build.126"
+    monkeypatch.setattr(aqt.update, "artifact_version", installed)
+    monkeypatch.setattr(aqt, "is_portable", lambda: portable)
+    download = MagicMock()
+    monkeypatch.setattr(aqt.update, "_download_github_update_and_install", download)
+    profile.setupMeta()
+    profile.create("Test")
+    profile.load("Test")
+    profile.set_include_beta_releases(True)
+    window = QWidget()
+    window.pm = profile
+    tag = "26.11b1+fsrs7.build.127"
+    beta = release(tag, "bbbbbbbb1234", prerelease=True)
+    stable = release(installed, "aaaaaaaa1234")
+
+    def check(latest, *, manual=False):
+        backend = MagicMock()
+        backend.get_latest_release.side_effect = [latest, stable]
+        aqt.update.check_for_update(parent=window, manual=manual)
+        callbacks = query_op.call_args.kwargs
+        result = callbacks["op"](SimpleNamespace(_backend=backend))
+        callbacks["success"](result)
+        return [box for box in window.findChildren(QMessageBox) if box.isVisible()]
+
+    try:
+        (dialog,) = check(beta)
+        assert "beta release" in dialog.text()
+        assert "may contain bugs" in dialog.text()
+        skip = dialog.button(QMessageBox.StandardButton.No)
+        assert skip.text() == "Skip this beta"
+        skip.click()
+        profile.save()
+        profile.close()
+        window.pm = ProfileManager(tmp_path)
+        window.pm.setupMeta()
+        assert window.pm.include_beta_releases()
+        assert check(beta) == []
+        (dialog,) = check(beta, manual=True)
+        dialog.button(QMessageBox.StandardButton.No).click()
+        (dialog,) = check(release("26.11b1+fsrs7.build.128", "cccc", prerelease=True))
+        dialog.button(QMessageBox.StandardButton.No).click()
+        assert check(beta) == []
+        download.assert_not_called()
+
+        stable = release(tag, beta.target_commitish)
+        (dialog,) = check(stable)
+        assert "stable release" in dialog.text()
+        assert dialog.button(QMessageBox.StandardButton.No).text() == "Later"
+        dialog.button(QMessageBox.StandardButton.No).click()
+        (dialog,) = check(stable)
+        dialog.button(QMessageBox.StandardButton.Yes).click()
+        download.assert_called_once_with(stable)
+        monkeypatch.setattr(aqt.update, "artifact_version", tag)
+        assert check(stable) == []
+    finally:
+        window.pm.close()
+        window.close()
+
+
+def test_skipped_beta_does_not_hide_a_newer_stable_update(
+    monkeypatch, query_op, profile
+):
+    monkeypatch.setattr(aqt.update, "artifact_version", "26.11b1+fsrs7.build.126")
+    profile.set_include_beta_releases(True)
+    beta = release("26.11b1+fsrs7.build.128", "cccc", prerelease=True)
+    profile.skip_beta_release(beta.tag_name)
+    stable = release("26.11b1+fsrs7.build.127", "bbbb")
+    backend = MagicMock()
+    backend.get_latest_release.side_effect = [beta, stable]
+    window = SimpleNamespace(pm=profile)
+    prompt = MagicMock()
+    monkeypatch.setattr(aqt.update, "prompt_and_install_github_update", prompt)
+
+    aqt.update.check_for_update(parent=window, manual=False)
+    callbacks = query_op.call_args.kwargs
+    callbacks["success"](callbacks["op"](SimpleNamespace(_backend=backend)))
+    assert backend.get_latest_release.call_args.kwargs["include_prerelease"] is False
+    prompt.assert_called_once_with(window, stable)
 
 
 @pytest.mark.parametrize("portable", [False, True])
@@ -151,22 +246,29 @@ def test_update_preference_applies_to_both_editions(portable, enabled, monkeypat
     assert pm.check_for_updates() is (enabled is not False)
 
 
-def test_portable_update_checkbox_can_disable_checks(monkeypatch, app, translations):
+def test_portable_update_preferences_are_independent(
+    monkeypatch, app, translations, profile
+):
     monkeypatch.setattr(aqt, "is_portable", lambda: True)
-    profile = ProfileManager.__new__(ProfileManager)
-    profile.meta = {}
     dialog = MagicMock()
     checkbox = QCheckBox()
     dialog.form.check_for_updates = checkbox
+    beta = QCheckBox()
+    dialog.form.include_beta_releases = beta
+    dialog.mw.pm.include_beta_releases = profile.include_beta_releases
+    dialog.mw.pm.set_include_beta_releases = profile.set_include_beta_releases
     dialog.mw.pm.check_for_updates = profile.check_for_updates
     dialog.mw.pm.set_update_check = profile.set_update_check
 
     Preferences.setup_network(dialog)
     assert checkbox.isChecked()
     assert checkbox.isEnabled()
+    assert not beta.isChecked()
+    beta.click()
     checkbox.click()
 
     assert not profile.check_for_updates()
+    assert profile.include_beta_releases()
 
 
 @pytest.mark.parametrize("filename", ["portable.zip", "portable.tar.zst"])

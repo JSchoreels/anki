@@ -57,6 +57,68 @@ fn find_platform_release_asset<'a>(
     })
 }
 
+fn release_for_platform(
+    response: &Value,
+    suffix: &str,
+    input: &LatestReleaseRequest,
+    no_updates: &str,
+) -> Result<GithubRelease> {
+    let releases = if input.include_prerelease {
+        response
+            .as_array()
+            .or_invalid("expected an array")?
+            .as_slice()
+    } else {
+        std::slice::from_ref(response)
+    };
+    for release in releases {
+        if release["draft"]
+            .as_bool()
+            .or_invalid("missing draft status")?
+        {
+            continue;
+        }
+        let prerelease = release["prerelease"]
+            .as_bool()
+            .or_invalid("missing prerelease status")?;
+        if prerelease && !input.include_prerelease {
+            continue;
+        }
+        let assets = release["assets"]
+            .as_array()
+            .or_invalid("assets should be an array")?;
+        let Some(asset) = find_platform_release_asset(assets, suffix, input.portable) else {
+            continue;
+        };
+        return Ok(GithubRelease {
+            tag_name: release["tag_name"]
+                .as_str()
+                .or_invalid("release tag not found")?
+                .into(),
+            target_commitish: release["target_commitish"]
+                .as_str()
+                .or_invalid("release target commit not found")?
+                .into(),
+            prerelease,
+            filename: asset["name"]
+                .as_str()
+                .or_invalid("release name not found")?
+                .into(),
+            url: asset["browser_download_url"]
+                .as_str()
+                .or_invalid("download URL not found")?
+                .into(),
+            checksum: asset["digest"]
+                .as_str()
+                .or_invalid("release digest not found")?
+                .strip_prefix("sha256:")
+                .or_invalid("sha256 prefix not found")?
+                .into(),
+        });
+    }
+    invalid_input!("{no_updates}")
+}
+
 fn release_is_downloaded(filename: &str, checksum: &str) -> Result<bool> {
     let output_path = release_path(filename)?;
     if output_path.exists() {
@@ -112,43 +174,8 @@ impl BackendGithubService for Backend {
                 .map_err(reqwest_error_to_anki_error)?
                 .error_for_status()
                 .map_err(reqwest_error_to_anki_error)?;
-            let release_info: Value = if input.include_prerelease {
-                let json: Value = response.json().await?;
-                let releases = json.as_array().or_invalid("expected an array")?;
-                releases.first().or_invalid("no releases found")?.clone()
-            } else {
-                response.json().await?
-            };
-            let tag_name = release_info["tag_name"]
-                .as_str()
-                .or_invalid("release tag not found")?;
-            let target_commitish = release_info["target_commitish"]
-                .as_str()
-                .or_invalid("release target commit not found")?;
-            let assets = release_info["assets"]
-                .as_array()
-                .or_invalid("assets should be an array")?;
-            let asset = find_platform_release_asset(assets, suffix, input.portable)
-                .or_invalid(no_updates_msg)?;
-            let filename = asset["name"]
-                .as_str()
-                .or_invalid("release name not found")?;
-            let url = asset["browser_download_url"]
-                .as_str()
-                .or_invalid("download URL not found")?;
-            let checksum = asset["digest"]
-                .as_str()
-                .or_invalid("release digest not found")?
-                .split_once("sha256:")
-                .or_invalid("sha256 suffix not found")?
-                .1;
-            Ok(GithubRelease {
-                tag_name: tag_name.into(),
-                filename: filename.into(),
-                url: url.into(),
-                checksum: checksum.into(),
-                target_commitish: target_commitish.into(),
-            })
+            let json: Value = response.json().await?;
+            release_for_platform(&json, suffix, &input, &no_updates_msg)
         })
     }
 
@@ -191,6 +218,43 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn github_status_distinguishes_a_beta_from_its_stable_promotion() {
+        let suffix = "-win-x64.msi";
+        let mut release = json!({
+            "tag_name": "26.11b1+fsrs7.build.127",
+            "target_commitish": "abcdef",
+            "draft": false,
+            "prerelease": true,
+            "assets": [{
+                "name": "anki-win-x64.msi",
+                "browser_download_url": "https://example.com/anki-win-x64.msi",
+                "digest": "sha256:abc"
+            }]
+        });
+        let stable_only = LatestReleaseRequest::default();
+        let with_betas = LatestReleaseRequest {
+            include_prerelease: true,
+            portable: false,
+        };
+        assert!(release_for_platform(&release, suffix, &stable_only, "no updates").is_err());
+        let releases = json!([
+            { "draft": true },
+            { "draft": false, "prerelease": true, "assets": [] },
+            release
+        ]);
+        let beta = release_for_platform(&releases, suffix, &with_betas, "no updates").unwrap();
+        assert!(beta.prerelease);
+
+        release["prerelease"] = json!(false);
+        let stable = release_for_platform(&release, suffix, &stable_only, "no updates").unwrap();
+        assert!(!stable.prerelease);
+        assert_eq!(stable.tag_name, beta.tag_name);
+        let promoted =
+            release_for_platform(&json!([release]), suffix, &with_betas, "no updates").unwrap();
+        assert_eq!(promoted, stable);
+    }
 
     #[test]
     fn update_asset_selection_matches_edition_platform_and_architecture() {

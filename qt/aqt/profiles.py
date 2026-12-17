@@ -685,6 +685,20 @@ create table if not exists profiles
     def set_update_check(self, on: bool) -> None:
         self.meta["check_for_updates"] = on
 
+    def include_beta_releases(self) -> bool:
+        return self.meta.get("include_beta_releases", False)
+
+    def set_include_beta_releases(self, on: bool) -> None:
+        self.meta["include_beta_releases"] = on
+
+    def skipped_beta_releases(self) -> list[str]:
+        return self.meta.get("skipped_beta_releases", [])
+
+    def skip_beta_release(self, tag: str) -> None:
+        skipped = self.meta.setdefault("skipped_beta_releases", [])
+        if tag not in skipped:
+            skipped.append(tag)
+
     def media_syncing_enabled(self) -> bool:
         return self.profile.get("syncMedia", True)
 

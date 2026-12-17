@@ -7,7 +7,7 @@ from typing import Callable
 
 import aqt
 from anki.buildinfo import artifact_version, buildhash
-from anki.collection import GithubRelease
+from anki.collection import Collection, GithubRelease
 from aqt.operations import QueryOp
 from aqt.package import (
     download_github_update_and_install as _download_github_update_and_install,
@@ -55,8 +55,8 @@ def check_for_update(*, parent: aqt.AnkiQt, manual: bool) -> None:
 
     op = get_latest_release_op(
         parent=parent,
-        # A full fork release can be based on an upstream beta.
-        include_prerelease=False,
+        include_prerelease=parent.pm.include_beta_releases(),
+        skipped_betas=() if manual else tuple(parent.pm.skipped_beta_releases()),
         on_success=on_success,
     ).failure(on_failure)
     if manual:
@@ -67,7 +67,10 @@ def check_for_update(*, parent: aqt.AnkiQt, manual: bool) -> None:
 def prompt_and_install_github_update(
     mw: aqt.AnkiQt, release: GithubRelease
 ) -> QMessageBox:
-    msg = tr.qt_misc_anki_updatedanki_has_been_released(val=release.tag_name)
+    if release.prerelease:
+        msg = tr.qt_misc_beta_update_available(version=release.tag_name)
+    else:
+        msg = tr.qt_misc_stable_update_available(version=release.tag_name)
     if aqt.is_portable():
         msg += tr.qt_misc_portable_update_download() + "<br><br>"
     msg += tr.qt_misc_would_you_like_to_download_it()
@@ -79,11 +82,20 @@ def prompt_and_install_github_update(
     msgbox.setStandardButtons(
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
     )
+    download = msgbox.button(QMessageBox.StandardButton.Yes)
+    dismiss = msgbox.button(QMessageBox.StandardButton.No)
+    assert download and dismiss
+    download.setText(tr.qt_misc_download_update())
+    dismiss.setText(
+        tr.qt_misc_skip_beta() if release.prerelease else tr.qt_misc_update_later()
+    )
     msgbox.setDefaultButton(QMessageBox.StandardButton.Yes)
 
     def on_finished(_result: int) -> None:
-        if msgbox.clickedButton() is msgbox.button(QMessageBox.StandardButton.Yes):
+        if msgbox.clickedButton() is download:
             _download_github_update_and_install(release)
+        elif release.prerelease and msgbox.clickedButton() is dismiss:
+            mw.pm.skip_beta_release(release.tag_name)
 
     msgbox.finished.connect(on_finished)
     # Non-modal, shown without exec()/open(): the check finishes in the
@@ -100,11 +112,19 @@ def get_latest_release_op(
     parent: QWidget,
     include_prerelease: bool,
     on_success: Callable[[GithubRelease], None],
+    skipped_betas: tuple[str, ...] = (),
 ) -> QueryOp:
-    return QueryOp(
-        parent=parent,
-        op=lambda col: col._backend.get_latest_release(
-            include_prerelease=include_prerelease, portable=aqt.is_portable()
-        ),
-        success=on_success,
-    )
+    portable = aqt.is_portable()
+
+    def latest_release(col: Collection) -> GithubRelease:
+        release = col._backend.get_latest_release(
+            include_prerelease=include_prerelease, portable=portable
+        )
+        # A skipped beta must not hide an available stable update.
+        if release.prerelease and release.tag_name in skipped_betas:
+            return col._backend.get_latest_release(
+                include_prerelease=False, portable=portable
+            )
+        return release
+
+    return QueryOp(parent=parent, op=latest_release, success=on_success)

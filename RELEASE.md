@@ -35,6 +35,19 @@ repeated here unless they materially affect a fork feature.
 
 ## Unreleased
 
+### User facing changes
+
+#### New Features
+
+- **Beta updates.** Turn on **Include beta releases** in **Preferences → Appearance → Updates** to try betas. Choose **Skip this beta** to stop reminders for that beta and get a new prompt when it becomes stable.
+
+<details>
+<summary><strong>Technical details</strong></summary>
+
+- Installed and portable editions check for stable releases by default. Automatic and manual checks use GitHub’s prerelease flag to label updates, even when a stable fork build has an upstream beta suffix. Manual checks can offer skipped betas again. Promoting an installed build to stable does not trigger a reinstall.
+
+</details>
+
 ## 26.11b1+fsrs7.build.126 — 2026-12-16
 
 Changes since [build 124](https://github.com/JSchoreels/anki/releases/tag/26.11b1%2Bfsrs7.build.124), the last public release.

@@ -264,6 +264,12 @@ class Preferences(QDialog):
         self.form.check_for_updates.setChecked(self.mw.pm.check_for_updates())
         qconnect(self.form.check_for_updates.stateChanged, self.mw.pm.set_update_check)
 
+        self.form.include_beta_releases.setChecked(self.mw.pm.include_beta_releases())
+        qconnect(
+            self.form.include_beta_releases.toggled,
+            self.mw.pm.set_include_beta_releases,
+        )
+
         self.form.check_for_addon_updates.setChecked(
             self.mw.pm.check_for_addon_updates()
         )

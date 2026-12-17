@@ -29,6 +29,7 @@ message GithubRelease {
   string url = 3;
   string checksum = 4;
   string target_commitish = 5;
+  bool prerelease = 6;
 }
 
 message ExtractPortableUpdateRequest {

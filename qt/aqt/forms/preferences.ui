@@ -99,6 +99,13 @@
            </widget>
           </item>
           <item>
+           <widget class="QCheckBox" name="include_beta_releases">
+            <property name="text">
+             <string>qt_misc_include_beta_releases</string>
+            </property>
+           </widget>
+          </item>
+          <item>
            <widget class="QCheckBox" name="check_for_addon_updates">
             <property name="text">
              <string>preferences_check_for_addon_updates</string>
@@ -1323,6 +1330,7 @@
   <tabstop>lang</tabstop>
   <tabstop>video_driver</tabstop>
   <tabstop>check_for_updates</tabstop>
+  <tabstop>include_beta_releases</tabstop>
   <tabstop>check_for_addon_updates</tabstop>
   <tabstop>theme</tabstop>
   <tabstop>styleComboBox</tabstop>

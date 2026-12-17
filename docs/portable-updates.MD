@@ -6,10 +6,16 @@ archive for the running application's platform and CPU architecture. Windows
 and macOS use ZIP; Linux uses `.tar.zst`. Installed builds retain their normal
 assets. Neither edition falls back to the other edition's download.
 
-Automatic and manual checks in both editions use GitHub's latest full release.
-They skip drafts and releases marked as prereleases on GitHub, even when the
-installed build uses an upstream beta version. A full fork release with a
-beta version such as `26.11b1+fsrs7.build.124` remains eligible.
+Automatic and manual checks in both editions use GitHub's latest full release
+by default. Turn on **Include beta releases** in **Preferences → Appearance →
+Updates** to include published prereleases. The prompt identifies beta and
+stable releases using GitHub's prerelease flag. A full fork release with a
+beta version such as `26.11b1+fsrs7.build.124` remains stable. Drafts are excluded.
+
+**Skip this beta** stops automatic reminders for that beta. Automatic checks
+still look for stable updates, including the same tag promoted to stable.
+Use **Tools → Check for Updates** to reconsider a skipped beta. The beta
+preference and skipped tags apply across profiles in the same data folder.
 
 Both editions compare the release tag with the full artifact version embedded at
 build time, including the fork build number. Automatic and manual checks offer
