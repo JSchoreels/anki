@@ -1,8 +1,9 @@
 # Copyright: Anki Software, LLC and contributors
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
-import pytest
+import re
 
+import pytest
 from release_notes import draft_release_notes, extract_release_notes
 
 
@@ -65,6 +66,37 @@ BASE = "b" * 40
 HEAD = "a" * 40
 LINK = f"https://github.com/{REPO}/compare/{BASE}...{HEAD}"
 CHANGELOG = "## Unreleased\n\n- Review minimum for today."
+
+
+def test_draft_links_both_editions_for_each_processor_before_changes(mocker):
+    mocker.patch("release_notes.output", side_effect=[CHANGELOG, "", ""])
+
+    notes = draft_release_notes(REPO, TAG + ".2", HEAD)
+
+    assert notes.index("**Source commit**") < notes.index("### Downloads")
+    assert notes.index("Installer (recommended)") < notes.index("Review minimum")
+    encoded = "26.11b1%2Bfsrs7.build.125.2"
+    prefix = f"https://github.com/{REPO}/releases/download/{encoded}/anki-{encoded}-"
+    rows = [
+        line for line in notes.splitlines() if line.startswith("|") and "](" in line
+    ]
+    for row, (platform, cpu, installer, portable) in zip(
+        rows,
+        [
+            ("Windows", "x64", "win-x64.msi", "win-x64.zip"),
+            ("Windows", "ARM64", "win-arm64.msi", "win-arm64.zip"),
+            ("macOS", "Apple Silicon", "mac-apple.dmg", "mac-apple.zip"),
+            ("macOS", "Intel", "mac-intel.dmg", "mac-intel.zip"),
+            ("Linux", "x86_64", "linux-x86_64.tar.zst", "linux-x86_64.tar.zst"),
+            ("Linux", "ARM64", "linux-aarch64.tar.zst", "linux-aarch64.tar.zst"),
+        ],
+        strict=True,
+    ):
+        assert platform in row and cpu in row
+        assert re.findall(r"\]\(([^)]+)\)", row) == [
+            prefix + installer,
+            prefix + "portable-" + portable,
+        ]
 
 
 def test_draft_pins_links_and_preserves_generated_credits(mocker):

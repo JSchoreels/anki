@@ -13,37 +13,24 @@ from pathlib import Path
 from urllib.parse import quote
 
 from local_mac import REPO, check_checkout, load_run, verify_packages
+from release_assets import PLATFORMS
 from release_build import output
 from release_notes import draft_release_notes
 from wait_for_ci import resolve_commit, wait_for_ci
-
-# Actions artifact, final build job, installer and portable suffixes.
-PLATFORMS = {
-    "macos": ("build-and-sign-mac", "mac-apple.dmg", "mac-apple.zip"),
-    "macos-intel": ("build-and-sign-mac-intel", "mac-intel.dmg", "mac-intel.zip"),
-    "windows": ("build-and-sign-windows", "win-x64.msi", "win-x64.zip"),
-    "windows-arm": ("sign-msi-windows-arm", "win-arm64.msi", "win-arm64.zip"),
-    "linux-x86": ("build-linux-x86", "linux-x86_64.tar.zst", "linux-x86_64.tar.zst"),
-    "linux-arm": (
-        "build-linux-arm-installer",
-        "linux-aarch64.tar.zst",
-        "linux-aarch64.tar.zst",
-    ),
-}
 
 
 def remote_packages(arch: str, tag: str, jobs: dict[str, str]) -> dict[str, str]:
     local = "macos" if arch == "arm64" else "macos-intel"
     assets = {}
-    for platform, (job, installer, portable) in PLATFORMS.items():
-        if platform == local:
+    for key, platform in PLATFORMS.items():
+        job = platform.job
+        if key == local:
             if jobs.get(job) not in ("skipped", "cancelled"):
                 raise ValueError(f"{job} must have been skipped or cancelled")
             continue
         if jobs.get(job) != "success":
             raise ValueError(f"{job} has not passed")
-        assets[f"installer-{platform}"] = f"anki-{tag}-{installer}"
-        assets[f"portable-{platform}"] = f"anki-{tag}-portable-{portable}"
+        assets[f"installer-{key}"], assets[f"portable-{key}"] = platform.filenames(tag)
     return assets
 
 

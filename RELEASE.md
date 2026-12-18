@@ -39,6 +39,7 @@ repeated here unless they materially affect a fork feature.
 
 #### New Features
 
+- **Desktop downloads.** The Downloads table at the top of each GitHub release links to the installer and portable edition for your operating system and processor.
 - **Beta updates.** Turn on **Include beta releases** in **Preferences → Appearance → Updates** to try betas. Choose **Skip this beta** to stop reminders for that beta and get a new prompt when it becomes stable.
 
 #### Fixes

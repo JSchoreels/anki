@@ -366,11 +366,18 @@ the push-triggered CI run omits some platforms.
 Run `just --list --list-submodules` to see all available recipes and their
 arguments.
 
-## Draft source and comparison links
+## Draft downloads and commit links
 
 Hosted drafts and the local Mac fallback use the same release notes generator.
 It reads `RELEASE.md` from the exact build commit and puts a link to that
-commit above the notes. It keeps GitHub's generated pull requests and credits.
+commit above the notes. The **Downloads** table follows the source link and
+lists the installer and portable package for each platform and processor.
+The links use the full release tag and filenames from
+`.github/scripts/release_assets.py`. Check the filenames against the draft's
+twelve assets before publishing. The public download links may only work
+after publication.
+
+The generator keeps GitHub's generated pull requests and credits.
 The **Full Changelog** link compares the latest published stable release's
 commit with the build commit using their full SHAs. This works before the
 draft tag exists and stays valid when the branch moves.
@@ -378,13 +385,14 @@ draft tag exists and stays valid when the branch moves.
 The generator verifies the comparison with GitHub before creating the draft.
 If the stable tag cannot be resolved or the comparison fails, fix the
 reference or access error and retry. A repository with no stable release yet
-gets the source link alone.
+gets the source link and downloads without a comparison.
 
 To preview the notes without creating a release, run
 `just release::notes <version> <output> --draft-sha <full-commit-sha>` with
 the commit available locally and GitHub CLI authenticated. Omit
-`--draft-sha` for offline extraction from the working tree. After editing a
-draft, verify both links again and confirm that the target and assets match.
+`--draft-sha` to extract just the curated changelog from the working tree
+offline. After editing a draft, verify the source and comparison links again
+and confirm that the target and assets match.
 
 ## Testing the release workflow from a feature branch
 

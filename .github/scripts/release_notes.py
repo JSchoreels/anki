@@ -8,7 +8,9 @@ from __future__ import annotations
 import argparse
 import re
 from pathlib import Path
+from urllib.parse import quote
 
+from release_assets import PLATFORMS
 from release_build import output
 from wait_for_ci import FULL_COMMIT_SHA, resolve_commit
 
@@ -40,6 +42,34 @@ def latest_stable_tag(repo: str) -> str | None:
         return None
     _, tag = max(releases.splitlines()).split("\t")
     return tag
+
+
+def downloads(root: str, tag: str) -> str:
+    base = f"{root}/releases/download/{quote(tag, safe='')}"
+    rows = [
+        "| Platform | Processor | Installer (recommended) | Portable |",
+        "| --- | --- | --- | --- |",
+    ]
+    for platform in PLATFORMS.values():
+        installer, portable = platform.filenames(tag)
+        rows.append(
+            f"| {platform.system} | {platform.processor} "
+            f"| [Download `.{platform.installer}`]({base}/{quote(installer, safe='')}) "
+            f"| [Download `.{platform.portable}`]({base}/{quote(portable, safe='')}) |"
+        )
+    table = "\n".join(rows)
+    return f"""### Downloads
+
+**Choose Installer for everyday use.** Choose Portable to try the fork with separate local data.
+
+{table}
+
+#### Which edition should I choose?
+
+- **Installer** uses your existing Anki profiles, collections, media and add-ons by default. No manual transfer is needed. Some add-ons may require compatible versions.
+- **Portable** keeps its own profiles, collections, media and add-ons in the `Anki Portable Data` folder beside the app. If you sign in to the same AnkiWeb account, syncing can still share changes between editions.
+
+> **Before installing**, back up your collection and close Anki. To include media, choose **File → Export → Anki Collection Package (.colpkg)** and enable **Include media**."""
 
 
 def draft_release_notes(repo: str, tag: str, source: str) -> str:
@@ -74,7 +104,7 @@ def draft_release_notes(repo: str, tag: str, source: str) -> str:
     body = re.sub(
         r"(?m)^\*\*Full Changelog\*\*[: ].*$", "", f"{curated}\n{generated}"
     ).strip()
-    return "\n\n".join(filter(None, (header, body, footer)))
+    return "\n\n".join(filter(None, (header, downloads(root, tag), body, footer)))
 
 
 def main() -> None:

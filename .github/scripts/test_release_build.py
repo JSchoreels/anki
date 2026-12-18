@@ -160,7 +160,7 @@ def test_hosted_draft_uses_pinned_notes_without_an_extra_tag_comparison():
 
 
 def completed_jobs():
-    jobs = {job: "success" for job, _, _ in local_draft.PLATFORMS.values()}
+    jobs = {platform.job: "success" for platform in local_draft.PLATFORMS.values()}
     jobs["build-and-sign-mac"] = "skipped"
     return jobs
 

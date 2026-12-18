@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from release_assets import PLATFORMS
 from release_build import check_build_tag, output
 
 REPO = "JSchoreels/anki"
@@ -65,9 +66,10 @@ def verify_bundle(bundle: Path, arch: str, head: str, tag: str) -> None:
 
 
 def verify_packages(arch: str, tag: str) -> tuple[Path, Path]:
-    cpu = "apple" if arch == "arm64" else "intel"
-    dmg = Path(f"out/installer/dist/anki-{tag}-mac-{cpu}.dmg")
-    archive = Path(f"out/portable/dist/anki-{tag}-portable-mac-{cpu}.zip")
+    target = PLATFORMS["macos" if arch == "arm64" else "macos-intel"]
+    installer, portable = target.filenames(tag)
+    dmg = Path("out/installer/dist") / installer
+    archive = Path("out/portable/dist") / portable
     short_sha = output("git", "rev-parse", "--short=8", "HEAD")
     with tempfile.TemporaryDirectory() as work:
         mount = Path(work) / "image"
