@@ -186,7 +186,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             </section>
         {:else if phase !== "loaded"}
             <section class="notice" role="status">
-                {#if phase === "unavailable"}
+                {#if status?.state === "disabled"}
+                    <span class="setup">{tr.statisticsRwkvSetup()}</span>
+                {:else if phase === "unavailable"}
                     {status?.message}
                 {:else if phase === "failed"}
                     {tr.statisticsRwkvReadFailed()}
@@ -323,6 +325,10 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         display: grid;
         place-content: center;
         text-align: center;
+    }
+    .setup {
+        max-width: 52ch;
+        white-space: pre-line;
     }
     table {
         width: 100%;

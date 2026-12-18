@@ -303,6 +303,12 @@ statistics-title = Statistics
 
 statistics-rwkv-ready = Context loaded
 statistics-rwkv-disabled = RWKV is disabled in all presets.
+statistics-rwkv-setup =
+    Reviewing cards won’t turn on RWKV automatically.
+
+    On the Decks screen, click the gear next to your deck and choose Options. Under Review scheduler, select RWKV-Instant (recommended) or RWKV-Curve, then click Save.
+
+    This applies to all decks using that preset. Repeat for other presets as needed.
 statistics-rwkv-loading = Preparing RWKV state…
 statistics-rwkv-missing = State files are missing or unreadable.
 statistics-rwkv-declined = The state build was postponed.

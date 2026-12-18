@@ -41,6 +41,7 @@ repeated here unless they materially affect a fork feature.
 
 - **Desktop downloads.** The Downloads table at the top of each GitHub release links to the installer and portable edition for your operating system and processor.
 - **Beta updates.** Turn on **Include beta releases** in **Preferences → Appearance → Updates** to try betas. Choose **Skip this beta** to stop reminders for that beta and get a new prompt when it becomes stable.
+- **RWKV dashboard.** When no preset uses RWKV, the dashboard now explains how to enable it in Deck Options.
 
 #### Fixes
 

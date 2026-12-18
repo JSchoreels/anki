@@ -31,6 +31,19 @@ test.beforeEach(async ({ page }) => {
     await send(page, { status });
 });
 
+test("the dashboard explains setup only while all presets have RWKV disabled", async ({ page }) => {
+    const message = "RWKV is disabled in all presets.";
+    await send(page, { phase: "unavailable", status: { ...status, state: "disabled", message } });
+    await expect(page.getByText(message, { exact: true })).toHaveCount(1);
+    const guidance = page.getByText(/Review scheduler.*RWKV-Instant.*RWKV-Curve.*Save/);
+    await expect(guidance).toBeVisible();
+    await expect(guidance).toContainText("all decks using that preset");
+
+    await send(page, { status: { ...status, state: "loading", message: "Building" } });
+    await expect(guidance).toBeHidden();
+    await expect(page.getByText("Building").first()).toBeVisible();
+});
+
 test("Back returns from diagnostics without closing the dashboard", async ({ page }) => {
     await send(page, { report: "{}" });
     await page.getByRole("button", { name: "Back to dashboard" }).click();
