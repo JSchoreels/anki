@@ -1,0 +1,10 @@
+#!/bin/bash
+# The Flatpak build has no Lua/ytdl support. Anki's Linux player normally
+# passes --no-ytdl, which mpv rejects when that feature is compiled out.
+args=()
+for arg in "$@"; do
+    if [[ "$arg" != --no-ytdl ]]; then
+        args+=("$arg")
+    fi
+done
+exec /app/bin/mpv-real "${args[@]}"

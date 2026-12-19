@@ -6,6 +6,25 @@
 from typing import NamedTuple
 
 
+class LinuxBundle(NamedTuple):
+    artifact: str
+    filename: str
+    label: str
+
+
+def linux_bundles(tag: str) -> list[LinuxBundle]:
+    return [
+        LinuxBundle(
+            f"experimental-{key}-{extension}",
+            f"anki-{tag}-{platform.target}.{extension}",
+            f"{label} ({platform.target.removeprefix('linux-')})",
+        )
+        for key, platform in PLATFORMS.items()
+        if platform.system == "Linux"
+        for extension, label in (("AppImage", "AppImage"), ("flatpak", "Flatpak"))
+    ]
+
+
 class Platform(NamedTuple):
     system: str
     processor: str

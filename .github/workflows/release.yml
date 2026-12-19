@@ -830,8 +830,16 @@ jobs:
           name: portable-linux-arm
           path: out/portable/dist/
 
+  linux-bundles:
+    needs: [prepare, build-linux-x86, build-linux-arm-installer]
+    if: github.repository == 'JSchoreels/anki'
+    uses: ./.github/workflows/linux-bundles.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag_name }}
+      source: ${{ needs.prepare.outputs.source_sha }}
+
   release:
-    needs: [prepare, build-and-sign-mac, build-and-sign-mac-intel, build-and-sign-windows, sign-msi-windows-arm, build-linux-x86, build-linux-arm-wheels, build-linux-arm-installer]
+    needs: [prepare, build-and-sign-mac, build-and-sign-mac-intel, build-and-sign-windows, sign-msi-windows-arm, build-linux-x86, build-linux-arm-wheels, build-linux-arm-installer, linux-bundles]
     if: >-
       ${{ always()
       && inputs['draft-release'] == true
@@ -865,6 +873,13 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # Only packages that passed their own launch test are uploaded.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 #v8.0.2
+        with:
+          pattern: experimental-linux-*
+          path: dist
+          merge-multiple: true
+
       - name: Create draft release
         run: |
           prerelease_flag=""
@@ -873,7 +888,7 @@ jobs:
           fi
 
           python3 .github/scripts/release_notes.py --version "$TAG_NAME" \
-            --draft "$GITHUB_REPOSITORY" "$RELEASE_SHA" --output release-notes.md
+            --draft "$GITHUB_REPOSITORY" "$RELEASE_SHA" --assets dist --output release-notes.md
 
           gh release create "$TAG_NAME" \
             dist/* \

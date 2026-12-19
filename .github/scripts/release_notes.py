@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from release_assets import PLATFORMS
+from release_assets import PLATFORMS, linux_bundles
 from release_build import output
 from wait_for_ci import FULL_COMMIT_SHA, resolve_commit
 
@@ -44,7 +44,7 @@ def latest_stable_tag(repo: str) -> str | None:
     return tag
 
 
-def downloads(root: str, tag: str) -> str:
+def downloads(root: str, tag: str, assets: set[str]) -> str:
     base = f"{root}/releases/download/{quote(tag, safe='')}"
     rows = [
         "| Platform | Processor | Installer (recommended) | Portable |",
@@ -58,6 +58,14 @@ def downloads(root: str, tag: str) -> str:
             f"| [Download `.{platform.portable}`]({base}/{quote(portable, safe='')}) |"
         )
     table = "\n".join(rows)
+    bundles = [
+        f"[{bundle.label}]({base}/{quote(bundle.filename, safe='')})"
+        for bundle in linux_bundles(tag)
+        if bundle.filename in assets
+    ]
+    if bundles:
+        table += "\n\n**Experimental Linux downloads** · " + " · ".join(bundles)
+        table += "\n\nEach format uses its own profile folder. Download updates manually from GitHub Releases."
     return f"""### Downloads
 
 **Choose Installer for everyday use.** Choose Portable to try the fork with separate local data.
@@ -72,7 +80,9 @@ def downloads(root: str, tag: str) -> str:
 > **Before installing**, back up your collection and close Anki. To include media, choose **File → Export → Anki Collection Package (.colpkg)** and enable **Include media**."""
 
 
-def draft_release_notes(repo: str, tag: str, source: str) -> str:
+def draft_release_notes(
+    repo: str, tag: str, source: str, assets: set[str] | None = None
+) -> str:
     if not FULL_COMMIT_SHA.fullmatch(source):
         raise ValueError("Draft notes require the full build commit SHA")
     curated = extract_release_notes(output("git", "show", f"{source}:RELEASE.md"), tag)
@@ -93,7 +103,9 @@ def draft_release_notes(repo: str, tag: str, source: str) -> str:
         if verified != base:
             raise ValueError("Could not verify the draft comparison on GitHub")
         fields.extend(["-f", f"previous_tag_name={previous}"])
-        footer = f"**Full Changelog** [`{base[:9]}` → `{source[:9]}`]({root}/{comparison})"
+        footer = (
+            f"**Full Changelog** [`{base[:9]}` → `{source[:9]}`]({root}/{comparison})"
+        )
 
     # Keep GitHub's PR list and credits, but its footer targets a tag that
     # does not yet exist. Generate the text before creating the draft.
@@ -104,7 +116,8 @@ def draft_release_notes(repo: str, tag: str, source: str) -> str:
     body = re.sub(
         r"(?m)^\*\*Full Changelog\*\*[: ].*$", "", f"{curated}\n{generated}"
     ).strip()
-    return "\n\n".join(filter(None, (header, downloads(root, tag), body, footer)))
+    links = downloads(root, tag, assets or set())
+    return "\n\n".join(filter(None, (header, links, body, footer)))
 
 
 def main() -> None:
@@ -112,11 +125,17 @@ def main() -> None:
     parser.add_argument("--version", required=True)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--draft", nargs=2, metavar=("REPO", "SOURCE_SHA"))
+    parser.add_argument("--assets", type=Path)
     args = parser.parse_args()
     try:
         if args.draft:
             repo, source = args.draft
-            notes = draft_release_notes(repo, args.version, source)
+            assets = (
+                {p.name for p in args.assets.iterdir() if p.is_file()}
+                if args.assets
+                else set()
+            )
+            notes = draft_release_notes(repo, args.version, source, assets)
         else:
             notes = extract_release_notes(
                 Path("RELEASE.md").read_text(encoding="utf-8"), args.version

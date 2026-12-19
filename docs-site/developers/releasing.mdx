@@ -67,8 +67,9 @@ and its Mac job was cancelled, continue with the same run.
 2. After all six CI checks pass on that commit and the other five builds
    succeed, run `just release::draft --ref main --local-run <id>` on that Mac.
    The command rechecks the local packages, downloads the ten matching files
-   from the same run and creates an unpublished draft with curated notes.
-   Verify all twelve assets before publishing. A failed build must be fixed
+   and any tested Linux bundles from the same run and creates an unpublished
+   draft with curated notes. Verify all twelve required assets and any optional
+   bundles before publishing. A failed required build must be fixed
    and rebuilt. Only a skipped or cancelled Mac job can be replaced.
 
 The fallback never replaces a CI check. Signed releases and PyPI uploads
@@ -368,8 +369,16 @@ commit above the notes. The **Downloads** table follows the source link and
 lists the installer and portable package for each platform and processor.
 The links use the full release tag and filenames from
 `.github/scripts/release_assets.py`. Check the filenames against the draft's
-twelve assets before publishing. The public download links may only work
+assets before publishing. The public download links may only work
 after publication.
+
+The fork's release workflow also packages experimental AppImage and Flatpak
+downloads for both Linux architectures. Only bundles that pass the native
+launch, deck rendering and player checks appear in the draft. A failed bundle
+does not block the twelve required downloads. The standalone **Experimental
+Linux bundles** workflow tests the latest published release and only produces
+Actions artifacts. It never uploads files to a release. Both formats update
+manually through GitHub Releases.
 
 The generator keeps GitHub's generated pull requests and credits.
 The **Full Changelog** link compares the latest published stable release's

@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from local_mac import REPO, check_checkout, load_run, verify_packages
-from release_assets import PLATFORMS
+from release_assets import PLATFORMS, linux_bundles
 from release_build import output
 from release_notes import draft_release_notes
 from wait_for_ci import resolve_commit, wait_for_ci
@@ -61,8 +61,19 @@ def create_draft(ref: str, run_id: int) -> None:
         raise ValueError("Wait for the release run to finish")
     jobs = {job["name"]: job["conclusion"] for job in run["jobs"]}
     assets = remote_packages(arch, tag, jobs)
+    available = output(
+        "gh",
+        "api",
+        "--paginate",
+        f"repos/{REPO}/actions/runs/{run_id}/artifacts?per_page=100",
+        "--jq",
+        ".artifacts[] | select(.expired == false) | .name",
+    ).splitlines()
+    for bundle in linux_bundles(tag):
+        if bundle.artifact in available:
+            assets[bundle.artifact] = bundle.filename
     local = verify_packages(arch, tag)
-    notes = draft_release_notes(REPO, tag, head)
+    notes = draft_release_notes(REPO, tag, head, set(assets.values()))
     with tempfile.TemporaryDirectory() as work:
         paths = download_packages(run_id, assets, Path(work))
         check_checkout(head)

@@ -99,6 +99,23 @@ def test_draft_links_both_editions_for_each_processor_before_changes(mocker):
         ]
 
 
+def test_draft_links_only_linux_bundles_available_for_this_build(mocker):
+    mocker.patch("release_notes.output", side_effect=[CHANGELOG, "", ""])
+    assets = {
+        f"anki-{TAG}-linux-x86_64.AppImage",
+        f"anki-{TAG}-linux-aarch64.flatpak",
+        f"anki-{PREVIOUS}-linux-x86_64.flatpak",
+    }
+
+    notes = draft_release_notes(REPO, TAG, HEAD, assets)
+
+    assert "[AppImage (x86_64)]" in notes
+    assert "[Flatpak (aarch64)]" in notes
+    assert "anki-26.11b1%2Bfsrs7.build.125-linux-aarch64.flatpak)" in notes
+    assert "[Flatpak (x86_64)]" not in notes
+    assert "[AppImage (aarch64)]" not in notes
+
+
 def test_draft_pins_links_and_preserves_generated_credits(mocker):
     credits = "## New Contributors\n* @alice in https://github.com/owner/anki/pull/42"
     generated = (
@@ -127,7 +144,8 @@ def test_draft_pins_links_and_preserves_generated_credits(mocker):
 
 def test_draft_replaces_an_archived_comparison_even_without_generated_notes(mocker):
     archived = (
-        CHANGELOG + "\n\n**Full Changelog**: https://github.com/owner/anki/compare/v1...v2"
+        CHANGELOG
+        + "\n\n**Full Changelog**: https://github.com/owner/anki/compare/v1...v2"
     )
     mocker.patch("release_notes.resolve_commit", return_value=BASE)
     mocker.patch(
@@ -151,7 +169,9 @@ def test_first_stable_release_has_source_without_inventing_a_base(mocker):
     notes = draft_release_notes(REPO, TAG, HEAD)
     assert f"/commit/{HEAD}" in notes
     assert "/compare/" not in notes
-    assert not any(arg.startswith("previous_tag_name=") for arg in output.call_args.args)
+    assert not any(
+        arg.startswith("previous_tag_name=") for arg in output.call_args.args
+    )
 
 
 def test_draft_refuses_an_unverified_comparison(mocker):

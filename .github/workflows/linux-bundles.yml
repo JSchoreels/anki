@@ -1,0 +1,91 @@
+name: Experimental Linux bundles
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      source:
+        type: string
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    # Standalone tests report failures. A release can omit a failed bundle.
+    continue-on-error: ${{ inputs.tag != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [AppImage, flatpak]
+        platform: [linux-x86, linux-arm]
+        include:
+          - platform: linux-x86
+            runner: ubuntu-24.04
+          - platform: linux-arm
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v4
+        with:
+          persist-credentials: false
+          sparse-checkout: qt/installer/linux-bundles
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 #v8.0.2
+        if: inputs.tag != ''
+        with:
+          name: installer-${{ matrix.platform }}
+          path: out/installer/dist
+
+      - name: Select and verify Linux input
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SOURCE: ${{ inputs.source }}
+        run: |
+          if [[ -z "$TAG" ]]; then
+            # Standalone tests only read the latest published release.
+            gh api "repos/$GITHUB_REPOSITORY/releases/latest" > release.json
+            TAG=$(jq -er .tag_name release.json)
+            SOURCE=$(jq -er .target_commitish release.json)
+            [[ "$TAG" =~ ^[0-9][a-zA-Z0-9.+-]*$ && "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
+            name="anki-$TAG-linux-$(uname -m).tar.zst"
+            digest=$(jq -er --arg name "$name" '.assets[] | select(.name==$name) | .digest' release.json)
+            gh release download "$TAG" --pattern "$name" --dir out/installer/dist
+            echo "${digest#sha256:}  out/installer/dist/$name" | sha256sum -c -
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "SOURCE=$SOURCE" >> "$GITHUB_ENV"
+
+      - name: Install packaging and headless test tools
+        env:
+          FORMAT: ${{ matrix.format }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils zstd xvfb xauth xdotool dbus-x11
+          if [[ "$FORMAT" == flatpak ]]; then
+            sudo apt-get install -y flatpak flatpak-builder elfutils
+            flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          else
+            sudo apt-get install -y --no-install-recommends squashfs-tools libxcb-cursor0 \
+              libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxkbcommon-x11-0 libnss3 \
+              libxcomposite1 libxdamage1 libxtst6 libwebpdemux2 libminizip1t64 mpv lame
+          fi
+
+      - name: Package native Linux build
+        run: bash qt/installer/linux-bundles/package.sh "${{ matrix.format }}" "$TAG" "$SOURCE"
+
+      - name: Open a fresh profile and render the deck browser
+        run: timeout 180s dbus-run-session -- xvfb-run -a bash qt/installer/linux-bundles/smoke.sh "${{ matrix.format }}" "$TAG"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 #v7.0.2
+        with:
+          name: experimental-${{ matrix.platform }}-${{ matrix.format }}
+          path: out/linux-bundles/*.${{ matrix.format }}
+          if-no-files-found: error
+          compression-level: 0

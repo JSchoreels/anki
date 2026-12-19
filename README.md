@@ -44,6 +44,26 @@ of FSRS7 settings before committing to them:
   and short model intervals as timed reviews. FSRS and RWKV-Curve can schedule
   intervals under one day when same-day reviews are enabled.
 
+## Experimental Linux downloads
+
+On the [GitHub Releases page](https://github.com/JSchoreels/anki/releases),
+choose the file for your processor (`uname -m`). Each format starts with
+separate local profiles. Signing in to the same AnkiWeb account can still
+share changes through sync. Back up your collection before trying the fork.
+
+- **Flatpak** — Install the downloaded file with
+  `flatpak install --user ./filename.flatpak`, then open **Anki FSRS7** or run
+  `flatpak run io.github.JSchoreels.AnkiFSRS7`. Flatpak may download a shared
+  runtime. Add-ons that need host files or system commands may be restricted.
+- **AppImage** — Run `chmod +x ./filename.AppImage`, then `./filename.AppImage`.
+  If FUSE is unavailable, try `./filename.AppImage --appimage-extract-and-run`.
+  The desktop needs compatible Linux libraries, mpv for playback and LAME
+  for MP3 recording.
+
+Replace `filename` with the actual download name. For updates, quit Anki
+and install the new Flatpak bundle or replace the AppImage. **Tools → Check
+for Updates** opens GitHub Releases. These packages have no update repository.
+
 ## Before You Use It
 
 This fork changes scheduling behavior. Before relying on it for an important

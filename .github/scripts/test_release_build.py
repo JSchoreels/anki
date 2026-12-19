@@ -185,7 +185,8 @@ def test_local_draft_needs_full_matrix_on_exact_commit(mocker):
     gh.assert_not_called()
 
 
-def test_local_draft_attaches_both_editions_for_each_platform(mocker):
+@pytest.mark.parametrize("optional", ["", "experimental-linux-arm-flatpak"])
+def test_local_draft_attaches_both_editions_for_each_platform(mocker, optional):
     mocker.patch("local_draft.load_run", return_value=("arm64", HEAD, TAG))
     mocker.patch("local_draft.resolve_commit", return_value=HEAD)
     mocker.patch("local_draft.wait_for_ci", return_value=True)
@@ -195,7 +196,13 @@ def test_local_draft_attaches_both_editions_for_each_platform(mocker):
     ]
     mocker.patch(
         "local_draft.output",
-        side_effect=[json.dumps(dict(status="completed", jobs=jobs)), "", "", "true"],
+        side_effect=[
+            json.dumps(dict(status="completed", jobs=jobs)),
+            optional,
+            "",
+            "",
+            "true",
+        ],
     )
     mocker.patch(
         "local_draft.verify_packages",
@@ -219,10 +226,16 @@ def test_local_draft_attaches_both_editions_for_each_platform(mocker):
     assert "--draft" in command and "--prerelease" in command
     assert command[command.index("--target") + 1] == HEAD
     assert "--generate-notes" not in command
-    notes.assert_called_once_with(local_draft.REPO, TAG, HEAD)
     assert create.call_args.kwargs["input"] == "Pinned notes"
     names = {path.name for path in command if isinstance(path, Path)}
-    assert len(names) == 12
+    assert len(names) == 12 + bool(optional)
+    assert (f"anki-{TAG}-linux-aarch64.flatpak" in names) == bool(optional)
+    notes.assert_called_once_with(
+        local_draft.REPO,
+        TAG,
+        HEAD,
+        {name for name in names if "-mac-apple." not in name},
+    )
     assert all(name.startswith(f"anki-{TAG}-") for name in names)
     assert sum("-portable-" in name for name in names) == 6
     assert f"anki-{TAG}-win-arm64.msi" in names
