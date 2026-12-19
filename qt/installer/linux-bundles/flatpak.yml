@@ -29,7 +29,8 @@ modules:
         sha256: ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e
   - name: libplacebo
     buildsystem: meson
-    config-opts: [-Ddemos=false]
+    # Meson otherwise defaults to lib64 on x86_64, outside Flatpak's search path.
+    config-opts: [--libdir=lib, -Ddemos=false]
     sources:
       - type: git
         url: https://github.com/haasn/libplacebo.git
