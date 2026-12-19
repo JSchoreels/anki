@@ -73,6 +73,7 @@ case "$format" in
     flatpak)
         # Use the runtime's matching Qt and Flatpak-aware Chromium sandbox.
         rm -r "$app/app_packages/PyQt6/Qt6"
+        install -m755 "$src/mpv" prefix/bin/mpv
         cp "$src/flatpak.yml" .
         flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
             --repo=repo build flatpak.yml
