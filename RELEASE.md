@@ -39,6 +39,7 @@ repeated here unless they materially affect a fork feature.
 
 #### New Features
 
+- **Immutable Linux desktops.** Look for experimental AppImage and Flatpak downloads on GitHub Releases. Each format keeps its own profiles and requires manual updates.
 - **Beta updates.** Turn on **Include beta releases** in **Preferences → Appearance → Updates** to try betas. Choose **Skip this beta** to stop reminders for that beta and get a new prompt when it becomes stable.
 
 #### Fixes
@@ -48,6 +49,7 @@ repeated here unless they materially affect a fork feature.
 <details>
 <summary><strong>Technical details</strong></summary>
 
+- The Linux bundles reuse the corresponding x86_64 or ARM64 installer archive. Packaging checks its embedded commit and build number, then opens a temporary collection and checks that Qt WebEngine renders the deck list. The AppImage uses the host’s audio tools. The Flatpak includes mpv and LAME and limits file access to its sandbox and desktop portals.
 - Installed and portable editions check for stable releases by default. Automatic and manual checks use GitHub’s prerelease flag to label updates, even when a stable fork build has an upstream beta suffix. Manual checks can offer skipped betas again. Promoting an installed build to stable does not trigger a reinstall.
 - FSRS and RWKV now use a window function to find the latest eligible prediction for each review. With stale SQLite statistics, the old join could rescan the cache for every fold. On a synthetic 2,000-review cache with stale statistics, the fold lookup fell from about 1.2 seconds to 2 milliseconds for each model.
 

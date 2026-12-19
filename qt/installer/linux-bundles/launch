@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+unset ANKI_PORTABLE ANKI_PORTABLE_ROOT ANKI_PORTABLE_UPDATE_PLAN
+if [ -n "${APPDIR:-}" ] && [ -x "$APPDIR/lib/anki/anki" ]; then
+    prefix=$APPDIR
+    edition=AppImage
+    export LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+else
+    prefix=/app
+    edition=Flatpak
+fi
+export ANKI_BASE="${XDG_DATA_HOME:-$HOME/.local/share}/AnkiFSRS7-$edition"
+export ANKI_SINGLE_INSTANCE_KEY="anki-fsrs7-$edition-$(id -u)"
+exec "$prefix/lib/anki/anki" "$@"
