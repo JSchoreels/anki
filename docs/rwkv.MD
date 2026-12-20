@@ -2062,11 +2062,16 @@ add-on's separate refresh fix, 80 completed and the longest wait was 1.1 ms.
 The scenarios took 39.61 and 20.07 seconds respectively. This measures one
 collection and computer, and requires the updated add-on as well as this API.
 
-### Workload Forecast (add-on API)
+### Workload Forecast (dashboard and add-on API)
 
-The workload forecast answers "how many reviews will I have tomorrow, the day
-after, ..." with a mean line and widening confidence bands. It is a backend
-for add-ons such as Search Stats Extended; Anki itself shows no graph for it.
+The RWKV dashboard and Search Stats Extended call the same background forecast
+API. The graph starts with the rest of today. Instant shows the central answer
+scenario and shades the ranges between ranked daily outcomes. The total range
+uses the lowest and highest whole-path totals. Curve shows the daily mean.
+With three Curve paths, the estimated range is one sample standard deviation
+on either side of the mean, clipped to the simulated extremes recovered from
+the 1st, 50th and 99th percentiles. With five or seven Curve paths, the dashed
+line is the median and the shading spans the 5th to 95th percentiles.
 
 **Instant algorithm.** When the search includes a deck studied with
 RWKV-Instant, each path starts from the resident Instant model state and
@@ -2560,8 +2565,18 @@ to know when preparation succeeds can continue using `rwkv_state_did_prepare`.
 Rebuilding the toolbar restores the current indicator without publishing another
 change or reloading the dashboard graphs.
 
-The graphs use the same local prediction tables as Search Stats Extended and
-work without the add-on. Opening the dashboard does not rebuild calibration data.
+**Workload** works without preparing calibration data. Leave the search empty
+for the whole collection or enter an Anki search such as `deck:French`. Choose
+the number of days and paths (defaults of 7 and 3) and click **Run projection**.
+Switch between reviews done, reviews due, new cards, lapses and study minutes
+without running the simulation again. Instant shows preliminary results as
+days finish. Switching tabs keeps the run active. **Cancel** or closing the
+window stops it. The dashboard and Search Stats Extended share one forecast
+slot, so starting a new projection supersedes any previous run.
+
+The historical graphs use the same local prediction tables as Search Stats
+Extended and work without the add-on. Opening the dashboard does not rebuild
+calibration data.
 **Daily recall** plots the last 30 study days, using the collection's day boundary.
 Each observation covers either that day's graded answers or the last N graded
 answers through the end of that day, including earlier days when needed.

@@ -14,7 +14,7 @@ from anki.collection import Collection
 from aqt import gui_hooks
 from aqt import rwkv_scheduler as scheduler
 from aqt.operations import QueryOp
-from aqt.qt import QDialog, Qt, QVBoxLayout, qconnect
+from aqt.qt import QDialog, Qt, QTimer, QVBoxLayout, qconnect
 from aqt.rwkv.calibration import CalibrationProgress
 from aqt.rwkv.daily_recall import DailyReplay, Forecasts
 from aqt.rwkv_metrics import ReviewMetrics, read_metrics
@@ -96,6 +96,10 @@ class RwkvDashboardDialog(QDialog):
         self.request = 0
         self.ready = False
         self.preparing = False
+        self.workload_job: int | None = None
+        self.workload_timer = QTimer(self)
+        self.workload_timer.setInterval(1000)
+        qconnect(self.workload_timer.timeout, self._poll_workload)
         self.failure: str | None = None
         self.report = ""
         self.setWindowTitle("RWKV")
@@ -114,6 +118,7 @@ class RwkvDashboardDialog(QDialog):
 
     def _finished(self, _result: int) -> None:
         self.ready = False
+        self._cancel_workload()
         saveGeom(self, self.DIALOG_KEY)
         aqt.dialogs.markClosed(self.DIALOG_KEY)
         self.web.cleanup()
@@ -178,8 +183,14 @@ class RwkvDashboardDialog(QDialog):
         if self.owner.dialog is not self or self.mw.col is not self.col:
             return
         if command == "rwkv:ready":
+            self._cancel_workload()
             self.ready = True
             self.refresh()
+        elif command == "rwkv:cancel":
+            self._cancel_workload()
+            self.send("workload", {"phase": "idle"})
+        elif command.startswith("rwkv:workload:"):
+            self._start_workload(command.removeprefix("rwkv:workload:"))
         elif command == "rwkv:diagnostics":
             self.report = self._report()
             self.send("report", self.report)
@@ -194,7 +205,11 @@ class RwkvDashboardDialog(QDialog):
                 self._send_days()
         elif command in ("rwkv:build", "rwkv:prepare"):
             self.monitor.refresh()
-            if self.preparing or not self.monitor.current:
+            if (
+                self.preparing
+                or self.workload_job is not None
+                or not self.monitor.current
+            ):
                 return
             state = self.monitor.current[0]
             if command == "rwkv:build" and state == "error":
@@ -204,6 +219,69 @@ class RwkvDashboardDialog(QDialog):
                 self.monitor.refresh()
             elif command == "rwkv:prepare" and state == "ready":
                 self.refresh(prepare=True)
+
+    def _start_workload(self, request: str) -> None:
+        if self.workload_job is not None:
+            return
+        try:
+            days, paths, search = request.split(":", 2)
+            if not 1 <= int(days) <= 365 or int(paths) not in (3, 5, 7):
+                raise ValueError("Invalid workload settings")
+            if (
+                self.preparing
+                or not self.monitor.current
+                or self.monitor.current[0] != "ready"
+                or not scheduler.rwkv_workload_forecast_available(self.mw)
+            ):
+                self.send(
+                    "workload",
+                    {"phase": "failed", "error": tr.statistics_rwkv_unavailable()},
+                )
+                return
+            progress = scheduler.start_rwkv_workload_forecast(
+                self.mw, days=int(days), paths=int(paths), search=search
+            )
+        except Exception as exc:
+            logger.warning("RWKV workload: %s", exc)
+            self.send("workload", {"phase": "failed"})
+            return
+        self._send_workload(progress)
+
+    def _poll_workload(self) -> None:
+        if self.mw.col is not self.col:
+            self._cancel_workload()
+        elif self.workload_job is not None:
+            self._send_workload(
+                scheduler.rwkv_workload_forecast_progress(self.workload_job)
+            )
+
+    def _send_workload(self, progress: dict[str, Any]) -> None:
+        if progress["phase"] == "running":
+            self.workload_job = progress["job_id"]
+            self.workload_timer.start()
+        else:
+            self.workload_job = None
+            self.workload_timer.stop()
+        # Per-deck arrays can dwarf the graph for large collections.
+        result = progress.get("result") or progress.get("partial_result")
+        self.send(
+            "workload",
+            {
+                "phase": progress["phase"],
+                "current": progress.get("current"),
+                "total": progress.get("total"),
+                "error": progress.get("error"),
+                "result": {k: v for k, v in result.items() if k != "groups"}
+                if result
+                else None,
+            },
+        )
+
+    def _cancel_workload(self) -> None:
+        self.workload_timer.stop()
+        if self.workload_job is not None:
+            scheduler.cancel_rwkv_workload_forecast(self.workload_job)
+            self.workload_job = None
 
     def _send_days(self) -> None:
         if self.metrics:

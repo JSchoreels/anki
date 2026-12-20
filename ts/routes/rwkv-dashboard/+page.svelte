@@ -9,8 +9,10 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     import type { ChartKind } from "./chart";
     import type { Comparison, Day } from "./metrics";
     import Metrics from "./Metrics.svelte";
+    import type { WorkloadUpdate } from "./workload";
+    import Workload from "./Workload.svelte";
 
-    type Tab = ChartKind | "files";
+    type Tab = ChartKind | "files" | "workload";
     type Phase =
         "reading" | "preparing" | "unavailable" | "failed" | "empty" | "loaded";
     interface Status {
@@ -29,10 +31,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         copied?: boolean;
         comparison?: Comparison;
         daily?: Day[];
+        workload?: WorkloadUpdate;
     }
 
     const tabs: [Tab, string][] = [
         ["daily", tr.statisticsRwkvDaily()],
+        ["workload", tr.statisticsRwkvWorkload()],
         ["calibration", tr.statisticsRwkvCalibration()],
         ["um", "UM+"],
         ["files", tr.statisticsRwkvFiles()],
@@ -46,6 +50,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     let comparison: Comparison = { rwkv: [], fsrs: [], um: [] };
     let daily: Day[] = [];
     let reviewWindow = 0;
+    let workload: WorkloadUpdate = { phase: "idle" };
+    $: projecting = workload.phase === "running";
+    $: showWorkload = tab === "workload" && (status?.state === "ready" || projecting);
     $: busy = status?.state === "loading" || phase === "preparing";
     $: canPrepare =
         status?.state === "ready" &&
@@ -81,6 +88,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         }
         if (update.phase) {
             phase = update.phase;
+        }
+        if (update.workload) {
+            workload = update.workload;
         }
         if (update.progress) {
             progress = update.progress;
@@ -184,7 +194,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     </tbody>
                 </table>
             </section>
-        {:else if phase !== "loaded"}
+        {:else if !showWorkload && phase !== "loaded"}
             <section class="notice" role="status">
                 {#if status?.state === "disabled"}
                     <span class="setup">{tr.statisticsRwkvSetup()}</span>
@@ -201,7 +211,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 {/if}
             </section>
         {/if}
-        {#if phase === "loaded"}
+        {#if phase === "loaded" && tab !== "workload"}
             <section hidden={tab === "files"}>
                 <Metrics
                     kind={tab === "files" ? "daily" : tab}
@@ -211,13 +221,18 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 />
             </section>
         {/if}
-        {#if canPrepare && tab !== "files"}
+        {#if canPrepare && !projecting && tab !== "files" && tab !== "workload"}
             <div class="action">
                 <button on:click={() => bridgeCommand("rwkv:prepare")}>
                     {tr.statisticsRwkvPrepare()}
                 </button>
             </div>
         {/if}
+    {/if}
+    <section hidden={!!report || !showWorkload}>
+        <Workload bind:workload {busy} />
+    </section>
+    {#if !report}
         <footer>
             <span>{tr.statisticsRwkvCache()}</span>
             <button on:click={() => bridgeCommand("rwkv:diagnostics")}>

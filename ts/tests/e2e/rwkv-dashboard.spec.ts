@@ -44,6 +44,66 @@ test("the dashboard explains setup only while all presets have RWKV disabled", a
     await expect(page.getByText("Building").first()).toBeVisible();
 });
 
+test(
+    "workload runs without cached calibration and keeps partial results while RWKV is busy",
+    async ({ page }, testInfo) => {
+        await send(page, { phase: "empty" });
+        await page.getByRole("button", { name: "Workload" }).click();
+        await page.getByRole("searchbox").fill("deck:French");
+        await page.getByRole("button", { name: "Run projection" }).click();
+        await expect.poll(() => calls(page)).toContain("rwkv:workload:7:3:deck:French");
+
+        const scenario_daily = [10, 25, 16, 20, 12, 14, 17].map((n, day) => ({
+            day,
+            done: [n + 4, n, n - 2],
+            seconds: [120, 90, 60],
+        }));
+        const result = { paths: 3, days: 7, scenario_daily, daily: [] };
+        await send(page, {
+            status: { ...status, state: "loading" },
+            phase: "unavailable",
+            workload: {
+                phase: "running",
+                result: { ...result, partial: true, scenario_daily: scenario_daily.slice(0, 1) },
+            },
+        });
+        await expect(page.getByText("Preliminary results")).toBeVisible();
+        await expect(page.getByRole("img", { name: "Reviews done" })).toBeVisible();
+        await expect(page.getByText(/Total over/)).toHaveCount(0);
+        await send(page, { status, phase: "empty", workload: { phase: "complete", result } });
+        await expect(page.getByText(/Total over/)).toContainText("114");
+        await page.screenshot({ path: testInfo.outputPath("workload.png") });
+        await page.getByRole("button", { name: "Next observation" }).click();
+        await expect(page.getByText(/Central scenario/)).toContainText("25");
+        await page.getByRole("combobox", { name: "Workload" }).selectOption("seconds");
+        await expect(page.getByText(/Central scenario/)).toContainText("1.5");
+        await expect(page.getByText(/Total over/)).toContainText("10.5");
+        await page.getByRole("combobox", { name: "Days" }).selectOption("14");
+        await expect(page.getByText(/Total over/)).toHaveCount(0);
+        await page.getByRole("button", { name: "Run projection" }).click();
+        await expect.poll(() => calls(page)).toContain("rwkv:workload:14:3:deck:French");
+        await page.getByRole("button", { name: "Cancel" }).click();
+        await expect.poll(() => calls(page)).toContain("rwkv:cancel");
+    },
+);
+
+test("a failed projection can be retried with a narrower search", async ({ page }) => {
+    await page.getByRole("button", { name: "Workload" }).click();
+    const run = page.getByRole("button", { name: "Run projection" });
+    await run.click();
+    await send(page, { workload: { phase: "failed", error: "Unsupported deck mix" } });
+    await expect(page.getByRole("alert")).toHaveText("Unsupported deck mix");
+    await page.getByRole("searchbox").fill("deck:Curve");
+    await page.getByRole("combobox", { name: "Paths" }).selectOption("5");
+    await run.click();
+    await expect.poll(() => calls(page)).toContain("rwkv:workload:7:5:deck:Curve");
+    const done = { mean: 12, p1: 2, p5: 3, p50: 10, p95: 20, p99: 21 };
+    const daily = Array.from({ length: 7 }, (_, day) => ({ day, done }));
+    await send(page, { workload: { phase: "complete", result: { days: 7, paths: 5, daily } } });
+    await expect(page.getByText(/5th–95th percentile/)).toContainText("3–20");
+    await expect(page.getByText(/Total over/)).toContainText("84");
+});
+
 test("Back returns from diagnostics without closing the dashboard", async ({ page }) => {
     await send(page, { report: "{}" });
     await page.getByRole("button", { name: "Back to dashboard" }).click();

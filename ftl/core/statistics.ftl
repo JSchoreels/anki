@@ -365,6 +365,27 @@ statistics-rwkv-disagreement = RWKV − FSRS (pp)
 statistics-rwkv-filter = Hide groups with fewer than 200 reviews
 statistics-rwkv-hidden = { $count } reviews hidden
 statistics-rwkv-all-hidden = No groups have 200 reviews yet. Clear the filter to show all groups.
+statistics-rwkv-workload = Workload
+statistics-rwkv-horizon = Days
+statistics-rwkv-paths = Paths
+statistics-rwkv-project = Run projection
+statistics-rwkv-projecting = Projecting workload…
+statistics-rwkv-projection-help = Project daily workload starting with the rest of today. Reviews due include backlog. Reviews done account for deck limits. Longer periods and more paths take more time.
+statistics-rwkv-projection-failed = Could not finish the projection. Try again.
+statistics-rwkv-no-cards = No eligible cards match this search.
+statistics-rwkv-partial = Preliminary results
+statistics-rwkv-done = Reviews done
+statistics-rwkv-due = Reviews due
+statistics-rwkv-minutes = Study time (min)
+statistics-rwkv-total = Total over { $days } days
+statistics-rwkv-central = Central scenario
+statistics-rwkv-range = Scenario range
+statistics-rwkv-mean = Mean
+statistics-rwkv-estimate = Estimated range
+statistics-rwkv-percentiles = 5th–95th percentile
+statistics-rwkv-instant-help = The line follows the central answer scenario. Shading shows the spread of simulated workloads for each day. The total range compares whole paths.
+statistics-rwkv-insufficient = Too little history to calibrate answer variability. The projection uses model probabilities.
+statistics-rwkv-curve-help = The line shows the daily mean. Shading estimates the spread from simulated answers. Actual workload can fall outside this range.
 
 ## These strings are no longer used - you do not need to translate them if they
 ## are not already translated.

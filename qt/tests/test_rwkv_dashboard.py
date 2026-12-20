@@ -231,9 +231,10 @@ def test_toolbar_tracks_rwkv_presets_on_profile_open_edit_and_sync(
     assert not mw.rwkv_status.timer.isActive()
 
 
-def test_dashboard_opens_one_nonmodal_window_with_native_controls(
+@pytest.fixture
+def open_dashboard(
     dashboard_window: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> Iterator[Any]:
     mw = dashboard_window
     mw.pm = SimpleNamespace(profile={})
     mw.garbage_collect_on_dialog_finish = Mock()
@@ -242,6 +243,7 @@ def test_dashboard_opens_one_nonmodal_window_with_native_controls(
     web.hide_while_preserving_layout = web.hide
     web.load_sveltekit_page = Mock()
     web.cleanup = Mock()
+    web.eval = Mock()
     monkeypatch.setattr(dashboard, "AnkiWebView", Mock(return_value=web))
     controller = mw.rwkv_dashboard
     mw.rwkv_status.folder = tmp_path
@@ -249,23 +251,68 @@ def test_dashboard_opens_one_nonmodal_window_with_native_controls(
 
     try:
         controller.open()
-        window = controller.dialog
-        assert window is not None and window.isVisible()
-        assert window.windowType() == Qt.WindowType.Window
-        assert window.windowModality() == Qt.WindowModality.NonModal
-        assert window.windowFlags() & Qt.WindowType.WindowCloseButtonHint
-
-        window.showMinimized()
-        controller.open()
-        assert controller.dialog is window
-        assert not window.isMinimized()
-
-        assert window.close()
-        assert controller.dialog is None
-        web.cleanup.assert_called_once()
+        yield controller.dialog
     finally:
         if dialog := controller.dialog:
             dialog.close()
+
+
+def test_dashboard_opens_one_nonmodal_window_with_native_controls(
+    open_dashboard: Any,
+) -> None:
+    window = open_dashboard
+    controller = window.owner
+    assert window.isVisible()
+    assert window.windowType() == Qt.WindowType.Window
+    assert window.windowModality() == Qt.WindowModality.NonModal
+    assert window.windowFlags() & Qt.WindowType.WindowCloseButtonHint
+
+    window.showMinimized()
+    controller.open()
+    assert controller.dialog is window
+    assert not window.isMinimized()
+
+    assert window.close()
+    assert controller.dialog is None
+    window.web.cleanup.assert_called_once()
+
+
+def test_workload_streams_results_and_cancels_only_its_active_job(
+    open_dashboard: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = open_dashboard
+    window.ready = True
+    window.monitor.current = ("ready", "Context loaded")
+    start = Mock(side_effect=[{"phase": "running", "job_id": n} for n in (1, 2, 3)])
+    cancel = Mock()
+    poll = Mock(
+        side_effect=[
+            {"phase": "running", "job_id": 1, "partial_result": {"partial": True}},
+            {"phase": "complete", "result": {"days": 14, "groups": []}},
+        ]
+    )
+    monkeypatch.setattr(scheduler, "rwkv_workload_forecast_available", lambda mw: True)
+    monkeypatch.setattr(scheduler, "start_rwkv_workload_forecast", start)
+    monkeypatch.setattr(scheduler, "rwkv_workload_forecast_progress", poll)
+    monkeypatch.setattr(scheduler, "cancel_rwkv_workload_forecast", cancel)
+    command = window.web.set_bridge_command.call_args.args[0]
+    command("rwkv:workload:14:5:deck:French")
+    start.assert_called_once_with(window.mw, days=14, paths=5, search="deck:French")
+    window.workload_timer.timeout.emit()
+    poll.assert_called_once_with(1)
+    assert '"partial": true' in window.web.eval.call_args.args[0]
+    window.workload_timer.timeout.emit()
+    assert '"days": 14' in window.web.eval.call_args.args[0]
+    assert not window.workload_timer.isActive()
+    cancel.assert_not_called()
+
+    command("rwkv:workload:7:3:")
+    command("rwkv:cancel")
+    cancel.assert_called_once_with(2)
+    assert not window.workload_timer.isActive()
+    command("rwkv:workload:7:3:")
+    window.close()
+    cancel.assert_called_with(3)
 
 
 def test_daily_windows_include_partial_days_and_history_before_plot() -> None:
