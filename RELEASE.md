@@ -46,6 +46,7 @@ repeated here unless they materially affect a fork feature.
 
 #### Fixes
 
+- **RWKV workload.** The dashboard and Search Stats Extended can now forecast RWKV-Instant decks that use RWKV-Curve for fallback due dates.
 - **Calibration.** Fixed a stall when running **Prepare Calibration Data** from Deck Options or the RWKV dashboard. Both now show validation progress for each FSRS preset, then the number of reviews processed and estimated time remaining during RWKV replay.
 
 <details>

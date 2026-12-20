@@ -2139,8 +2139,11 @@ generation, so repeated forecasts do not replay the whole history again.
 New, learning and relearning cards use Anki scheduling states and the preset's
 FSRS or SM-2 settings. Intraday learning does not consume a review limit;
 interday learning does. Future Dynamic DR targets are held at their initial
-resolved values. Searches containing cards scheduled with RWKV-Curve are not
-yet supported by the Instant forecast and return a message. Suspended and
+resolved values. An Instant deck can use RWKV-Curve as its fallback due-date
+calculator. The forecast uses Instant eligibility and keeps the simulator's
+FSRS or SM-2 interval updates without recalculating Curve fallback dates.
+If the search also includes decks whose reviews become eligible by Curve due
+date, forecast those decks separately. Suspended and
 filtered cards, reviews outside the search, sibling burying, future collection changes, load balancing,
 and custom review-fuzz settings are not modeled. A run may be slow when it
 must refresh a large queue after every answer. The simulation does not predict

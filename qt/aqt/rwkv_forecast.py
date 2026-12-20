@@ -483,9 +483,11 @@ def _rwkv_instant_forecast_scope(
             ].config.rwkv_review_instant_order_enabled
         )
     }
+    # Instant eligibility takes precedence over Curve fallback dates, including
+    # for RWKV subdecks studied through an Instant parent.
     curve_decks = {
         deck_id
-        for deck_id in card_decks
+        for deck_id in card_decks - instant_decks
         if configs[int(deck_by_id[deck_id].normal.config_id)].config.rwkv_review_enabled
     }
     return _RwkvInstantForecastScope(

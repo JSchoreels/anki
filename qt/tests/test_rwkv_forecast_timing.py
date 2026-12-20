@@ -538,6 +538,18 @@ def test_instant_scope_keeps_independent_deck_trees() -> None:
     assert scope.curve_decks == set()
     assert [decks_pb2.Deck.FromString(item).id for item in scope.decks] == [1, 2, 3]
 
+    # Curve supplies fallback dates for Alpha, but determines eligibility in Zeta.
+    configs[1].config.rwkv_review_enabled = True
+    configs[3].config.rwkv_review_enabled = True
+    scope = rwkv_scheduler._rwkv_instant_forecast_scope(
+        col,
+        [SimpleNamespace(group=2), SimpleNamespace(group=3)],  # type: ignore[list-item]
+    )
+    assert scope.instant_decks == {2}
+    assert scope.curve_decks == {3}
+    configs[1].config.rwkv_review_enabled = False
+    configs[3].config.rwkv_review_enabled = False
+
     # A whole-collection search can contain an Instant subdeck under a
     # non-Instant root while a different deck is selected.
     configs[1].config.rwkv_review_instant_order_enabled = False
@@ -567,12 +579,14 @@ def test_instant_scope_keeps_independent_deck_trees() -> None:
     assert scope.instant_decks == set()
 
 
+@pytest.mark.parametrize("curve_fallback", [False, True])
 @pytest.mark.parametrize(
     ("precompute", "refresh_interval", "candidate_refresh"),
     [(True, 5, True), (False, 1, False)],
 )
 def test_forecast_dispatches_instant_with_history_and_scheduler_settings(
     monkeypatch: pytest.MonkeyPatch,
+    curve_fallback: bool,
     precompute: bool,
     refresh_interval: int,
     candidate_refresh: bool,
@@ -585,6 +599,7 @@ def test_forecast_dispatches_instant_with_history_and_scheduler_settings(
         id=1,
         config=deck_config_pb2.DeckConfig.Config(
             rwkv_review_instant_order_enabled=True,
+            rwkv_review_enabled=curve_fallback,
             rwkv_review_min_intervening_reviews=2,
             rwkv_review_min_elapsed_secs=30,
             reviews_per_day=17,
@@ -599,6 +614,7 @@ def test_forecast_dispatches_instant_with_history_and_scheduler_settings(
         "new": {"perDay": 2},
         "jschoreels.rwkv": {
             "rwkv_review_instant_order_enabled": True,
+            "rwkv_review_enabled": curve_fallback,
             "rwkv_review_refresh_interval": 5,
             "rwkv_review_candidate_refresh_enabled": True,
             "rwkv_review_batch_size": 64,
@@ -727,6 +743,7 @@ def test_forecast_dispatches_instant_with_history_and_scheduler_settings(
     )
     (call,) = calls
     assert result["model"] == "instant"
+    assert call["instant_decks"] == {1}
     assert len(call["cards"]) == 2
     assert call["cards"][0].review_input.current_elapsed_seconds == 86_400
     assert call["cards"][0].review_input.current_elapsed_days == 1
