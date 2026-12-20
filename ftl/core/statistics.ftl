@@ -349,7 +349,11 @@ statistics-rwkv-previous = Previous observation
 statistics-rwkv-next = Next observation
 statistics-rwkv-recall = Actual recall
 statistics-rwkv-predicted = RWKV prediction
-statistics-rwkv-predictions = { $count } predictions
+statistics-rwkv-matched =
+    { $total ->
+        [one] { $count } of { $total } review matched
+       *[other] { $count } of { $total } reviews matched
+    }
 statistics-rwkv-skipped = No reviews
 statistics-rwkv-simulated = { $count } predictions for cards from the next study day
 statistics-rwkv-simulating = Estimating recall for days without reviews…

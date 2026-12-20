@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from anki.collection import Collection
+from aqt.rwkv import review_history
 from aqt.rwkv.daily_recall import Forecasts, SkippedDays
 
 # Select one version per answer *before* checking roles. A later fit must
@@ -87,7 +88,7 @@ class ReviewMetrics:
         self.forecasts: Forecasts | None = None
         self._days: list[date] = []
         self._ends: list[int] = []
-        self._successes = array("I", [0])
+        self._matched_successes = array("I", [0])
         self._predictions = array("I", [0])
         self._probabilities = array("d", [0])
         self._rwkv = [_Bin() for _ in range(20)]
@@ -100,9 +101,13 @@ class ReviewMetrics:
         if not self._days or day != self._days[-1]:
             self._days.append(day)
             self._ends.append(0)
-        self._ends[-1] = len(self._successes)
-        self._successes.append(self._successes[-1] + remembered)
-        self._predictions.append(self._predictions[-1] + (rwkv is not None))
+        # Every answer advances the window, but both rates use the same matches.
+        self._ends[-1] = len(self._predictions)
+        matched = rwkv is not None
+        self._matched_successes.append(
+            self._matched_successes[-1] + (matched and remembered)
+        )
+        self._predictions.append(self._predictions[-1] + matched)
         self._probabilities.append(self._probabilities[-1] + (rwkv or 0))
         if rwkv is None or fsrs is None:
             return
@@ -139,8 +144,12 @@ class ReviewMetrics:
             if window:
                 start = max(0, end - window)
             predictions = self._predictions[end] - self._predictions[start]
+            actual = None
             forecast = None
             if predictions:
+                actual = (
+                    self._matched_successes[end] - self._matched_successes[start]
+                ) / predictions
                 forecast = (
                     self._probabilities[end] - self._probabilities[start]
                 ) / predictions
@@ -154,7 +163,7 @@ class ReviewMetrics:
                         self._days[bisect_right(self._ends, start)] if window else day
                     ).isoformat(),
                     "count": end - start,
-                    "remembered": self._successes[end] - self._successes[start],
+                    "actual": actual,
                     "predictions": predictions,
                     "forecast": forecast,
                 }
@@ -174,11 +183,18 @@ def read_metrics(
         return (datetime.fromtimestamp(timestamp / 1000) - rollover).date()
 
     result = ReviewMetrics(study_day(now))
-    # A reset invalidates earlier calibration samples, but not actual recall.
+    # Pre-reset answers still count towards the review window.
     resets = {
         cid: rid
         for cid, rid in col.db.all(
-            "select cid, max(id) from revlog where type=4 and factor=0 and id <= ? group by cid",
+            f"""
+            select cid, max(reset_id) from (
+              select cid, id as reset_id from revlog
+              where {review_history._FORGET_MARKER_SQL} and id <= ?
+              union all
+              select c.id, {review_history._rwkv_history_reset_after_sql()} from cards c
+            ) where reset_id > 0 group by cid
+            """,
             now,
         )
     }

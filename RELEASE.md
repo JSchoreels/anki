@@ -46,6 +46,8 @@ repeated here unless they materially affect a fork feature.
 
 #### Fixes
 
+- **RWKV → Daily recall.** **Per day** and **Last N reviews** now compare actual and predicted recall on the same reviews and show how many matched. Thanks to [@fuyumatsuri](https://github.com/fuyumatsuri) for reporting that new cards and same-day repeats could skew the gap.
+- **RWKV dashboard.** The recall, calibration and UM+ graphs now respect history resets from importing cards without scheduling. Hovering over an FSRS calibration point now shows the correct group's results.
 - **RWKV workload.** Fixed a 403 error that prevented **RWKV → Workload** from loading the deck list and selecting the current deck. The dashboard and Search Stats Extended can now forecast RWKV-Instant decks that use RWKV-Curve for fallback due dates.
 - **Calibration.** Fixed a stall when running **Prepare Calibration Data** from Deck Options or the RWKV dashboard. Both now show validation progress for each FSRS preset, then the number of reviews processed and estimated time remaining during RWKV replay.
 
@@ -57,6 +59,7 @@ repeated here unless they materially affect a fork feature.
 - Installed and portable editions check for stable releases by default. Automatic and manual checks use GitHub’s prerelease flag to label updates, even when a stable fork build has an upstream beta suffix. Manual checks can offer skipped betas again. Promoting an installed build to stable does not trigger a reinstall.
 - FSRS and RWKV now use a window function to find the latest eligible prediction for each review. With stale SQLite statistics, the old join could rescan the cache for every fold. On a synthetic 2,000-review cache with stale statistics, the fold lookup fell from about 1.2 seconds to 2 milliseconds for each model.
 - In **Per day**, RWKV estimates recall for skipped days using the next study day's eligible cards and the model state before that session. These background estimates leave observed recall and the gap blank. **Last N reviews** keeps both lines solid and carries the window forward until the next review.
+- The RWKV first-review elapsed-time diagnostic scores both policies on shared predictions and reports the comparison as unavailable when there are no matches.
 
 </details>
 

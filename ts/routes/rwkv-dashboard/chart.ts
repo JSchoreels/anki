@@ -122,7 +122,10 @@ export function nearestPointIndex(points: Point[], coordinate: number): number {
     let selected = -1;
     let distance = Infinity;
     points.forEach((point, index) => {
-        const current = Math.abs(point.x - coordinate);
+        const current = Math.min(
+            Math.abs(point.x - coordinate),
+            Math.abs((point.secondX ?? point.x) - coordinate),
+        );
         if (current < distance) {
             selected = index;
             distance = current;

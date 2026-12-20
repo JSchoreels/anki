@@ -2605,10 +2605,15 @@ calibration data.
 **Daily recall** plots the last 30 study days, using the collection's day boundary.
 Each observation covers either that day's graded answers or the last N graded
 answers through the end of that day, including earlier days when needed.
-Actual recall includes same-day and filtered reviews. The estimate averages
-available RWKV predictions in that window. The displayed counts show coverage.
-The gap is actual minus predicted recall in percentage points. It stays blank
-when either value is unavailable.
+The dashboard shows how many of those answers have eligible RWKV predictions.
+It calculates actual recall and mean predicted recall on exactly those answers.
+First answers, same-day repeats and answers without eligible predictions still
+count toward the window size. The gap is actual minus predicted recall in
+percentage points. With no matches, both rates and the gap stay blank.
+
+All three historical graphs respect Forget markers and the history boundaries
+recorded when importing cards without scheduling. The first answer after a
+reset starts a new history and cannot qualify as an interday review.
 
 In **Per day**, blue dots connect the measured recall rates across days without
 reviews. The solid gray line shows RWKV predictions. For a skipped day between
@@ -2629,7 +2634,8 @@ values through today, so both lines remain solid.
 
 **Calibration** and **UM+** compare the same eligible reviews with predictions
 from both models. Calibration groups predictions separately for each model and
-plots observed recall against mean predicted recall. UM+ groups reviews by
+plots observed recall against mean predicted recall. Hovering over either
+model's point highlights both available points in that group. UM+ groups reviews by
 RWKV minus FSRS prediction in five-point steps and shows each model's mean
 prediction minus actual recall. The two UM+ scores include every group, even
 when the default display filter hides groups with fewer than 200 reviews.

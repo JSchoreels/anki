@@ -185,17 +185,20 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     row.date,
                 )}
             </b>
-            <span>
-                {row.count
-                    ? tr.statisticsReviews({ reviews: row.count })
-                    : tr.statisticsRwkvSkipped()}
-            </span>
-            {#if !row.count && row.predictions}
-                <span>· {tr.statisticsRwkvSimulated({ count: row.predictions })}</span>
-            {:else if row.count !== row.predictions}
+            {#if row.count}
                 <span>
-                    · {tr.statisticsRwkvPredictions({ count: row.predictions })}
+                    {tr.statisticsRwkvMatched({
+                        count: row.predictions,
+                        total: row.count,
+                    })}
                 </span>
+            {:else}
+                <span>{tr.statisticsRwkvSkipped()}</span>
+                {#if row.predictions}
+                    <span>
+                        · {tr.statisticsRwkvSimulated({ count: row.predictions })}
+                    </span>
+                {/if}
             {/if}
         {:else if kind === "calibration"}
             <span class="key">RWKV</span>
@@ -219,9 +222,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             {#if !gapOnly}
                 <div>
                     <span class="key">{tr.statisticsRwkvRecall()}</span>
-                    <b>
-                        {row.count ? percent.format(row.remembered / row.count) : "—"}
-                    </b>
+                    <b>{row.actual === null ? "—" : percent.format(row.actual)}</b>
                 </div>
                 <div>
                     <span class="key prediction">{tr.statisticsRwkvPredicted()}</span>

@@ -76,3 +76,12 @@ test("pointer selection follows actual dates across gaps", () => {
     expect(nearestPointIndex(points, -3)).toBe(0);
     expect(nearestPointIndex([], 8)).toBe(-1);
 });
+
+test("hovering either model's prediction selects its calibration group", () => {
+    const points = [
+        { x: 23, secondX: 35, first: 20, second: 30 },
+        { x: 37, secondX: 39, first: 40, second: 42 },
+    ];
+    expect(nearestPointIndex(points, 35)).toBe(0);
+    expect(nearestPointIndex(points, 37)).toBe(1);
+});

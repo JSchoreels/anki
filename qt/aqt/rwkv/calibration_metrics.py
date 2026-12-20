@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -147,16 +147,22 @@ def compare_rwkv_first_review_elapsed_metrics(
             current_progress(
                 "Computing RWKV first-review elapsed comparison metrics...",
             )
+            if missing_predictions.keys().isdisjoint(card_creation_predictions):
+                return _rwkv_unavailable_metric_comparison(
+                    "No reviews have predictions from both elapsed-time policies."
+                )
             comparison = {
                 "available": True,
                 "deckId": deck_id or 0,
                 "missing": _rwkv_calibration_metrics_for_history(
                     missing_history,
                     missing_predictions,
+                    matched_ids=card_creation_predictions.keys(),
                 ),
                 "cardCreation": _rwkv_calibration_metrics_for_history(
                     card_creation_history,
                     card_creation_predictions,
+                    matched_ids=missing_predictions.keys(),
                 ),
             }
             operation.require_current()
@@ -259,6 +265,8 @@ def _rwkv_calibration_predictions_for_history(
 def _rwkv_calibration_metrics_for_history(
     history: RwkvHistoricalReviewInputs,
     predictions_by_review_id: Mapping[int, float],
+    *,
+    matched_ids: Container[int] | None = None,
 ) -> dict[str, float | int]:
     prior_long_term_reviews_by_card: dict[int, int] = {}
     prior_lapses_by_card: dict[int, int] = {}
@@ -270,7 +278,11 @@ def _rwkv_calibration_metrics_for_history(
         strict=True,
     ):
         prediction = predictions_by_review_id.get(review_id)
-        if prediction is None or review_input.ease is None:
+        if (
+            prediction is None
+            or review_input.ease is None
+            or (matched_ids is not None and review_id not in matched_ids)
+        ):
             continue
 
         card_id = review_input.identity.card_id

@@ -329,18 +329,43 @@ def test_daily_windows_include_partial_days_and_history_before_plot() -> None:
     assert daily[1]["count"] == daily[1]["predictions"] == 0
     assert daily[1]["forecast"] is None
     assert daily[-1]["forecast"] is None
+    assert daily[-1]["actual"] is None
+    assert daily[0]["actual"] == 0.5
     assert daily[0]["forecast"] == pytest.approx(0.8)
     assert metrics.daily(2)[-1] == {
         "day": 0,
         "date": "2026-12-12",
         "start": "2026-12-10",
         "count": 2,
-        "remembered": 1,
+        "actual": 0.0,
         "predictions": 1,
         "forecast": pytest.approx(0.9),
     }
     assert metrics.daily(10)[0]["count"] == 3
     assert metrics.daily(10)[-1]["start"] == "2026-11-10"
+
+
+def test_daily_and_rolling_recall_only_use_answers_with_rwkv_predictions() -> None:
+    today = date(2026, 12, 12)
+    metrics = ReviewMetrics(today)
+    metrics.add(today - timedelta(days=1), True, 0.9, None)
+    metrics.add(today - timedelta(days=1), False, 0.6, None)
+    metrics.add(today, True, 0.0, None)
+    metrics.add(today, False, None, 0.8)
+    metrics.add(today, True, None, None)
+
+    daily = metrics.daily()[-1]
+    assert daily["count"] == 3
+    assert daily["predictions"] == 1
+    assert daily["actual"] == 1.0
+    assert daily["forecast"] == 0.0
+
+    rolling = metrics.daily(4)[-1]
+    assert rolling["count"] == 4
+    assert rolling["predictions"] == 2
+    assert rolling["actual"] == 0.5
+    assert rolling["forecast"] == pytest.approx(0.3)
+    assert metrics.daily(2)[-1]["actual"] is None
 
 
 def test_rolling_window_is_unchanged_on_days_without_reviews() -> None:
@@ -414,6 +439,7 @@ def test_skipped_days_use_the_next_sessions_cards_before_any_answers(
         assert [row["count"] for row in rows] == [1, 1, 0, 0, 2, 0, 1]
         assert [row["predictions"] for row in rows] == [0, 1, 1, 1, 1, 1, 1]
         assert 0 < rows[2]["forecast"] < 1
+        assert rows[2]["actual"] is None
         assert rows[2]["forecast"] != rows[3]["forecast"]
         assert rows[4]["forecast"] == pytest.approx(0.8)
         assert metrics.daily(1)[3]["forecast"] == pytest.approx(0.8)
@@ -421,6 +447,7 @@ def test_skipped_days_use_the_next_sessions_cards_before_any_answers(
 
         col.db.execute("update revlog set ease=1 where id=?", next_session)
         changed = project().daily()
+        assert changed[4]["actual"] == 0.0
         assert changed[2:4] == rows[2:4]
         assert changed[5]["forecast"] != rows[5]["forecast"]
         assert col.db.scalar("select count(*) from revlog") == 5
@@ -503,8 +530,57 @@ def test_read_profile_caches_excludes_training_same_day_and_mismatched_folds(
         cache("rwkv", replay, "final_fit", 0.7, "rwkv_calibration_recompute")
         metrics = read_metrics(col)
         assert [row["predictions"] for row in metrics.daily()] == [0, 1, 0, 1, 1]
+        assert [row["actual"] for row in metrics.daily()] == [None, 1, None, 1, 1]
         assert metrics.daily()[1]["forecast"] == pytest.approx(0.9)
         assert sum(b["count"] for b in metrics.comparison()["um"]) == 2
+    finally:
+        col.close()
+
+
+def test_dashboard_respects_imported_history_boundaries_and_their_removal(
+    tmp_path: Path,
+) -> None:
+    col = Collection(str(tmp_path / "collection.anki2"))
+    try:
+        notetype = col.models.current()
+        assert notetype
+        note = col.new_note(notetype)
+        note.fields[0] = "reimported"
+        col.add_note(note, DeckId(1))
+        cid = note.cards()[0].id
+        first = datetime.now().replace(hour=12) - timedelta(days=5)
+        ids = [int((first + timedelta(days=i)).timestamp() * 1000) for i in range(3)]
+        for rid, ease in zip(ids, [3, 1, 3], strict=True):
+            col.db.execute(
+                "insert into revlog values (?,?,0,?,1,1,2500,1000,1)", rid, cid, ease
+            )
+            for model in ("fsrs", "rwkv"):
+                col.db.execute(
+                    f"insert into retrievability_cache.search_stats_{model}_review_retrievability "
+                    "values (?,0.8,'rwkv_review',1,'post_optimization',-1)",
+                    rid,
+                )
+
+        def check_matches(expected: int) -> None:
+            metrics = read_metrics(col)
+            window = metrics.daily(3)[-1]
+            assert window["count"] == 3
+            assert window["predictions"] == expected
+            assert window["actual"] == 1 / expected
+            assert sum(b["count"] for b in metrics.comparison()["um"]) == expected
+
+        key = f"rwkvHistoryReset_{cid}"
+        col.set_config(key, {"after": ids[0]})
+        check_matches(1)
+        col.remove_config(key)
+        col.db.execute(
+            "update cards set data=json_object('rwkv_reset_after', ?) where id=?",
+            ids[0],
+            cid,
+        )
+        check_matches(1)
+        col.set_config(key, {"after": 0})
+        check_matches(2)
     finally:
         col.close()
 

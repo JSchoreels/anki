@@ -127,8 +127,8 @@ test("daily recall switches between days and review windows, and isolates the ga
         date: "2026-12-0" + n,
         start: "2026-12-0" + n,
         count: 100,
-        remembered: 87 + n,
-        predictions: 90,
+        actual: (87 + n) / 100,
+        predictions: 100,
         forecast: 0.88,
     }));
     await send(page, { phase: "loaded", daily });
@@ -145,8 +145,28 @@ test("daily recall switches between days and review windows, and isolates the ga
     await expect(page.getByRole("alert")).toBeVisible();
     await page.getByRole("spinbutton").fill("250");
     await expect.poll(() => calls(page)).toContain("rwkv:window:250");
+    await send(page, { daily: [{ ...daily[2], count: 250, predictions: 0, actual: null, forecast: null }] });
+    await expect(page.getByText(/0\u2069? of \u2068?250\u2069? reviews matched/)).toBeVisible();
+    await expect(page.locator(".values b")).toHaveText(["—"]);
+    await expect(page.locator("rect.difference")).toHaveCount(0);
     await page.getByRole("radio", { name: "Per day" }).check();
     await expect.poll(async () => (await calls(page)).at(-1)).toBe("rwkv:window:0");
+});
+
+test("daily recall shows the gap for matched reviews and the total reviewed", async ({ page }) => {
+    const row = {
+        day: 0,
+        date: "2026-12-03",
+        start: "2026-12-03",
+        count: 62,
+        predictions: 31,
+        actual: 26 / 31,
+        forecast: 0.845,
+    };
+    await send(page, { phase: "loaded", daily: [row] });
+    await expect(page.getByText(/31\u2069? of \u2068?62\u2069? reviews matched/)).toBeVisible();
+    await expect(page.locator(".values b")).toHaveText(["83.9%", "84.5%", "-0.6 pp"]);
+    await expect(page.locator("rect.difference")).toHaveCount(1);
 });
 
 test("daily recall bridges a skipped day without inventing a recall rate or gap", async ({ page }) => {
@@ -155,7 +175,7 @@ test("daily recall bridges a skipped day without inventing a recall rate or gap"
         date: "2026-12-0" + n,
         start: "2026-12-0" + n,
         count: n === 2 ? 0 : 100,
-        remembered: n === 2 ? 0 : 90,
+        actual: n === 2 ? null : 0.9,
         predictions: 100,
         forecast: n === 2 ? 0.82 : 0.8,
     }));
@@ -180,6 +200,22 @@ test("daily recall bridges a skipped day without inventing a recall rate or gap"
     await expect(page.locator("path.first")).toHaveCSS("stroke-dasharray", "none");
     await expect(prediction).toHaveCSS("stroke-dasharray", "none");
     await expect(page.locator("rect.difference")).toHaveCount(3);
+});
+
+test("hovering an FSRS point selects its group even near another RWKV point", async ({ page }) => {
+    const comparison = {
+        rwkv: [{ count: 10, first: 0.23, second: 0.2 }, { count: 10, first: 0.37, second: 0.4 }],
+        fsrs: [{ count: 10, first: 0.35, second: 0.3 }, { count: 10, first: 0.39, second: 0.3 }],
+        um: [{ count: 20, first: 0, second: 0.07 }],
+    };
+    await send(page, { phase: "loaded", comparison });
+    await page.getByRole("button", { name: "Calibration", exact: true }).click();
+    const line = page.locator("path.second");
+    await expect(line).toBeAttached();
+    const start = await line.evaluate((path) => path.getBoundingClientRect().toJSON());
+    await page.mouse.move(start.left, start.top);
+    await expect(page.getByText("35.0% → 30.0% (10)")).toBeVisible();
+    await expect(page.getByText("23.0% → 20.0% (10)")).toBeVisible();
 });
 
 test("calibration lines and UM+ share matched reviews and filtering only changes the plot", async ({ page }) => {

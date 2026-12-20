@@ -165,7 +165,24 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             {/if}
         {/if}
 
-        {#if selectedPoint}
+        {#if selectedPoint && kind === "calibration"}
+            {#if selectedPoint.first !== null}
+                <circle
+                    class="isolated first"
+                    cx={x(selectedPoint.x)}
+                    cy={y(selectedPoint.first)}
+                    r="4"
+                />
+            {/if}
+            {#if selectedPoint.second !== null}
+                <circle
+                    class="isolated second"
+                    cx={x(selectedPoint.secondX ?? selectedPoint.x)}
+                    cy={y(selectedPoint.second)}
+                    r="4"
+                />
+            {/if}
+        {:else if selectedPoint}
             <rect
                 class="selection"
                 x={Math.max(left, x(selectedPoint.x) - Math.max(barWidth / 2, 6))}

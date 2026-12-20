@@ -169,7 +169,10 @@ def test_historical_rwkv_inputs_use_scheduler_days_for_elapsed_days() -> None:
     assert history.reviews[1].current_elapsed_days == 1
 
 
-def test_compare_rwkv_first_review_elapsed_metrics_reports_logloss_change() -> None:
+@pytest.mark.parametrize("shared_prediction", [True, False])
+def test_first_review_elapsed_metrics_compare_only_shared_predictions(
+    shared_prediction: bool,
+) -> None:
     class ElapsedRuntime:
         def review(
             self,
@@ -183,6 +186,10 @@ def test_compare_rwkv_first_review_elapsed_metrics_reports_logloss_change() -> N
         ) -> RwkvReviewTransition:
             del card_state, note_state, deck_state, preset_state, global_state
             if review_input.ease is None:
+                if review_input.current_elapsed_seconds != -1 and (
+                    not shared_prediction or review_input.identity.card_id != card_id
+                ):
+                    return RwkvReviewTransition()
                 return RwkvReviewTransition(
                     prediction=RwkvReviewPrediction(
                         retrievability=(
@@ -199,6 +206,7 @@ def test_compare_rwkv_first_review_elapsed_metrics_reports_logloss_change() -> N
     reviewer = _rwkv_reviewer(
         historical_review_rows=[
             (first_review, card_id, 10, 100, 1, 1234, 0, 3, 2500),
+            (first_review + 1, card_id + 1, 11, 100, 3, 1234, 0, 3, 2500),
         ],
     )
 
@@ -206,13 +214,16 @@ def test_compare_rwkv_first_review_elapsed_metrics_reports_logloss_change() -> N
         reviewer.mw,
     )
 
-    assert comparison["available"] is True
+    assert comparison["available"] is shared_prediction
+    if not shared_prediction:
+        return
     missing = comparison["missing"]
     card_creation = comparison["cardCreation"]
     assert isinstance(missing, dict)
     assert isinstance(card_creation, dict)
     assert missing["count"] == 1
     assert card_creation["count"] == 1
+    assert missing["recallRate"] == card_creation["recallRate"] == 0
     assert missing["logLoss"] > card_creation["logLoss"]
 
 
