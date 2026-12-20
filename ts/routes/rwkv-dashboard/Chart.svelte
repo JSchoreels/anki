@@ -93,6 +93,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     {#if yLabel}<div class="y-label">{yLabel}</div>{/if}
     <svg
         bind:this={svg}
+        class:daily={kind === "daily"}
         {width}
         {height}
         role="img"
@@ -189,11 +190,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         {#if kind !== "daily" || !gapOnly}
             {#each secondSegments as segment}
                 {#if segment.length > 1}
-                    <path
-                        class="series second"
-                        class:dashed={kind === "daily"}
-                        d={segmentPath(segment)}
-                    />
+                    <path class="series second" d={segmentPath(segment)} />
                 {:else if segment.length}
                     <circle
                         class="isolated second"
@@ -203,7 +200,14 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     />
                 {/if}
             {/each}
-            {#each firstSegments as segment}
+            {#each firstSegments as segment, index}
+                {#if kind === "daily" && index > 0}
+                    {@const previous = firstSegments[index - 1]}
+                    <path
+                        class="series first dotted"
+                        d={segmentPath([previous[previous.length - 1], segment[0]])}
+                    />
+                {/if}
                 {#if segment.length > 1}
                     <path class="series first" d={segmentPath(segment)} />
                 {:else if segment.length}
@@ -301,8 +305,8 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         stroke: var(--rwkv-gold);
     }
 
-    .dashed {
-        stroke-dasharray: 6 5;
+    .dotted {
+        stroke-dasharray: 0.5 5;
     }
 
     .isolated.first {
@@ -311,6 +315,14 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
     .isolated.second {
         fill: var(--rwkv-gold);
+    }
+
+    .daily .series.second {
+        stroke: var(--rwkv-prediction);
+    }
+
+    .daily .isolated.second {
+        fill: var(--rwkv-prediction);
     }
 
     .difference {

@@ -2561,14 +2561,31 @@ Rebuilding the toolbar restores the current indicator without publishing another
 change or reloading the dashboard graphs.
 
 The graphs use the same local prediction tables as Search Stats Extended and
-work without the add-on. Opening the dashboard does not trigger a replay.
+work without the add-on. Opening the dashboard does not rebuild calibration data.
 **Daily recall** plots the last 30 study days, using the collection's day boundary.
 Each observation covers either that day's graded answers or the last N graded
 answers through the end of that day, including earlier days when needed.
 Actual recall includes same-day and filtered reviews. The estimate averages
 available RWKV predictions in that window. The displayed counts show coverage.
-The gap is actual minus predicted recall in percentage points and stays blank
-when no estimate is available.
+The gap is actual minus predicted recall in percentage points. It stays blank
+when either value is unavailable.
+
+In **Per day**, blue dots connect the measured recall rates across days without
+reviews. The solid gray line shows RWKV predictions. For a skipped day between
+two study sessions, the dashboard estimates recall on the eligible cards from
+the next study day, at their local times shifted back to the skipped day.
+It uses the same interday reviews that have eligible RWKV predictions on that
+next day. The count shown on a skipped day refers to simulated predictions.
+There is no observed recall or gap for that day.
+
+The dashboard displays cached results first. When there are skipped days with
+eligible cards, a separate instance of the embedded model replays the history
+in the background. At each break it queries every skipped day from the same
+state, before applying any answers from the next session. These estimates live
+only in the dialog and never enter calibration, UM+, or the review history.
+Without an eligible next session or a usable model, the estimate stays blank.
+In **Last N reviews**, days without reviews retain the previous window's
+values through today, so both lines remain solid.
 
 **Calibration** and **UM+** compare the same eligible reviews with predictions
 from both models. Calibration groups predictions separately for each model and

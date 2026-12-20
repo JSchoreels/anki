@@ -8,13 +8,14 @@ from __future__ import annotations
 import math
 import time
 from array import array
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
 from anki.collection import Collection
+from aqt.rwkv.daily_recall import Forecasts, SkippedDays
 
 # Select one version per answer *before* checking roles. A later fit must
 # suppress a former held-out prediction. For live answers prefer the captured
@@ -81,6 +82,9 @@ class ReviewMetrics:
 
     def __init__(self, today: date) -> None:
         self.today = today
+        self.first_day = today - timedelta(days=29)
+        self.gaps: list[SkippedDays] = []
+        self.forecasts: Forecasts | None = None
         self._days: list[date] = []
         self._ends: list[int] = []
         self._successes = array("I", [0])
@@ -121,29 +125,43 @@ class ReviewMetrics:
 
     def daily(self, window: int = 0) -> list[dict[str, Any]]:
         result = []
-        for i in range(len(self._days) - 1, -1, -1):
-            day = self._days[i]
-            offset = (day - self.today).days
-            if offset < -29:
-                break
+        first = bisect_left(self._days, self.first_day)
+        if first == len(self._days):
+            return []
+        end = self._ends[first - 1] if first else 0
+        first_offset = (self._days[first] - self.today).days
+        last_offset = 0 if window else (self._days[-1] - self.today).days
+        for offset in range(first_offset, last_offset + 1):
+            day = self.today + timedelta(days=offset)
+            start = end
+            i = bisect_right(self._days, day) - 1
             end = self._ends[i]
-            start = max(0, end - window) if window else (self._ends[i - 1] if i else 0)
+            if window:
+                start = max(0, end - window)
             predictions = self._predictions[end] - self._predictions[start]
+            forecast = None
+            if predictions:
+                forecast = (
+                    self._probabilities[end] - self._probabilities[start]
+                ) / predictions
+            elif start == end and self.forecasts and day in self.forecasts:
+                predictions, forecast = self.forecasts[day]
             result.append(
                 {
                     "day": offset,
                     "date": day.isoformat(),
-                    "start": self._days[bisect_right(self._ends, start)].isoformat(),
+                    "start": (
+                        self._days[bisect_right(self._ends, start)] if window else day
+                    ).isoformat(),
                     "count": end - start,
                     "remembered": self._successes[end] - self._successes[start],
                     "predictions": predictions,
-                    "forecast": (self._probabilities[end] - self._probabilities[start])
-                    / predictions
-                    if predictions
-                    else None,
+                    "forecast": forecast,
                 }
             )
-        return result[::-1]
+            if start == end and self.forecasts is None and self.gaps:
+                result[-1]["pending"] = True
+        return result
 
 
 def read_metrics(
@@ -165,6 +183,8 @@ def read_metrics(
         )
     }
     previous: dict[int, date] = {}
+    last_day: date | None = None
+    gap = None
     cursor = 0
     while rows := col.db.all(_REVIEWS, cursor, now):
         # Release the collection worker promptly when the dialog was closed.
@@ -172,6 +192,14 @@ def read_metrics(
             break
         for rid, cid, ease, cram, f, fr, fi, w, wr, wi, replayable in rows:
             day = study_day(rid)
+            if day != last_day:
+                gap = None
+                if last_day and last_day >= result.first_day:
+                    skipped = (day - last_day).days - 1
+                    if skipped > 0:
+                        gap = SkippedDays(day, rid, skipped)
+                        result.gaps.append(gap)
+                last_day = day
             interday = False
             if not cram and rid > resets.get(cid, 0):
                 interday = cid in previous and previous[cid] < day
@@ -182,10 +210,13 @@ def read_metrics(
             replay = post and wr == "final_fit" and replayable
             if not interday or not (wr in ("test_fold", "post_optimization") or replay):
                 w = None
+            if gap and w is not None:
+                gap.eligible.append(rid)
             if not (
                 post or (fr == "validation_fold" and wr == "test_fold" and fi == wi)
             ):
                 f = None
             result.add(day, ease > 1, w, f)
         cursor = rows[-1][0]
+    result.gaps = [gap for gap in result.gaps if gap.eligible]
     return result

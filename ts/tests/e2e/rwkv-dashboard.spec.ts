@@ -81,6 +81,39 @@ test("daily recall switches between days and review windows, and isolates the ga
     await expect.poll(async () => (await calls(page)).at(-1)).toBe("rwkv:window:0");
 });
 
+test("daily recall bridges a skipped day without inventing a recall rate or gap", async ({ page }) => {
+    const daily = [1, 2, 3].map((n) => ({
+        day: n - 3,
+        date: "2026-12-0" + n,
+        start: "2026-12-0" + n,
+        count: n === 2 ? 0 : 100,
+        remembered: n === 2 ? 0 : 90,
+        predictions: 100,
+        forecast: n === 2 ? 0.82 : 0.8,
+    }));
+    const pending = { ...daily[1], predictions: 0, forecast: null, pending: true };
+    await send(page, { phase: "loaded", daily: [daily[0], pending, daily[2]] });
+    await page.locator("svg[role=img]").hover();
+    await expect(page.locator(".values b")).toHaveText(["—", "—", "—"]);
+    await expect(page.getByText(/Estimating recall/)).toBeVisible();
+    await send(page, { daily });
+    await expect(page.locator(".values b")).toHaveText(["—", "82.0%", "—"]);
+    await expect(page.getByText(/cards from the next study day/)).toBeVisible();
+    await expect(page.getByText(/Estimating recall/)).toBeHidden();
+    await expect(page.locator("rect.difference")).toHaveCount(2);
+    await expect(page.locator("path.first")).not.toHaveCSS("stroke-dasharray", "none");
+    const prediction = page.locator("path.second");
+    await expect(prediction).toHaveCSS("stroke-dasharray", "none");
+    const color = await prediction.evaluate((line) => getComputedStyle(line).stroke);
+    expect(new Set(color.match(/\d+/g)).size).toBe(1);
+
+    await page.getByRole("radio", { name: "Last" }).check();
+    await send(page, { daily: [daily[0], { ...daily[0], date: daily[1].date, day: -1 }, daily[2]] });
+    await expect(page.locator("path.first")).toHaveCSS("stroke-dasharray", "none");
+    await expect(prediction).toHaveCSS("stroke-dasharray", "none");
+    await expect(page.locator("rect.difference")).toHaveCount(3);
+});
+
 test("calibration lines and UM+ share matched reviews and filtering only changes the plot", async ({ page }) => {
     const rwkv = [
         { count: 199, first: 0.5, second: 0.48 },

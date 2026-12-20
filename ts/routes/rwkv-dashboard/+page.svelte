@@ -230,6 +230,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 <style>
     main {
         --rwkv-blue: #176ac4;
+        --rwkv-prediction: #767676;
         --rwkv-gold: #a96300;
         --rwkv-positive: #07805b;
         --rwkv-negative: #bf3744;
@@ -243,6 +244,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
     :global(.night-mode) main {
         --rwkv-blue: #73b5ff;
+        --rwkv-prediction: #ababab;
         --rwkv-gold: #ffbe63;
         --rwkv-positive: #57d8ad;
         --rwkv-negative: #ff8782;

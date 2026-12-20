@@ -21,8 +21,10 @@ from aqt import rwkv_dashboard as dashboard
 from aqt import rwkv_scheduler as scheduler
 from aqt import rwkv_status as status
 from aqt.qt import QApplication, Qt, QWidget, pyqtSignal
-from aqt.rwkv import runtime_state
+from aqt.rwkv import models, runtime_state
+from aqt.rwkv.daily_recall import DailyReplay
 from aqt.rwkv_metrics import ReviewMetrics, read_metrics
+from aqt.rwkv_model import RwkvRuntimeModels
 from aqt.toolbar import Toolbar
 
 
@@ -274,7 +276,9 @@ def test_daily_windows_include_partial_days_and_history_before_plot() -> None:
     metrics.add(today - timedelta(days=2), False, 0.9, None)
     metrics.add(today, True, None, None)
     daily = metrics.daily()
-    assert [row["day"] for row in daily] == [-2, 0]
+    assert [row["day"] for row in daily] == [-2, -1, 0]
+    assert daily[1]["count"] == daily[1]["predictions"] == 0
+    assert daily[1]["forecast"] is None
     assert daily[-1]["forecast"] is None
     assert daily[0]["forecast"] == pytest.approx(0.8)
     assert metrics.daily(2)[-1] == {
@@ -288,6 +292,91 @@ def test_daily_windows_include_partial_days_and_history_before_plot() -> None:
     }
     assert metrics.daily(10)[0]["count"] == 3
     assert metrics.daily(10)[-1]["start"] == "2026-11-10"
+
+
+def test_rolling_window_is_unchanged_on_days_without_reviews() -> None:
+    metrics = ReviewMetrics(date(2026, 12, 12))
+    metrics.add(date(2026, 12, 8), True, 0.6, None)
+    metrics.add(date(2026, 12, 9), False, 0.8, None)
+    metrics.add(date(2026, 12, 11), True, 1, None)
+    days = metrics.daily(2)
+    assert days[2] == {**days[1], "day": -2, "date": "2026-12-10"}
+    assert days[2]["forecast"] == pytest.approx(0.7)
+    assert days[3]["forecast"] == pytest.approx(0.9)
+    assert days[4] == {**days[3], "day": 0, "date": "2026-12-12"}
+
+
+def test_skipped_days_use_the_next_sessions_cards_before_any_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        models,
+        "_rwkv_runtime_models",
+        lambda: RwkvRuntimeModels("sm209tth", "sm204tio"),
+    )
+    monkeypatch.delenv("ANKI_RWKV_MODEL_PATH", raising=False)
+    monkeypatch.delenv("ANKI_RWKV_BENCHMARK_PATH", raising=False)
+    col = Collection(str(tmp_path / "collection.anki2"))
+    try:
+        notetype = col.models.current()
+        assert notetype
+        note = col.new_note(notetype)
+        note.fields[0] = "skipped days"
+        # Native replay clamps all study dates before collection creation to day 0.
+        col.db.execute("update col set crt=crt-30*86400")
+        col.add_note(note, DeckId(1))
+        cid = note.cards()[0].id
+        col.db.execute("update cards set type=2, queue=2, reps=5 where id=?", cid)
+        start = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+        start -= timedelta(days=8)
+
+        def review(day: int, minute: int = 0) -> int:
+            rid = int((start + timedelta(days=day, minutes=minute)).timestamp() * 1000)
+            col.db.execute(
+                "insert into revlog values (?,?,0,3,1,1,2500,1000,?)",
+                rid,
+                cid,
+                int(day > 0),
+            )
+            col.db.execute(
+                "insert into retrievability_cache.search_stats_rwkv_review_retrievability "
+                "values (?,0.8,'rwkv_review',1,'post_optimization',-1)",
+                rid,
+            )
+            return rid
+
+        review(0)
+        review(1)
+        next_session = review(4)
+        review(4, 1)
+        review(6)
+        reviewer = SimpleNamespace(mw=SimpleNamespace(col=col))
+
+        def project() -> ReviewMetrics:
+            metrics = read_metrics(col)
+            assert metrics.daily()[2]["pending"]
+            replay = DailyReplay.prepare(reviewer)
+            assert replay
+            metrics.forecasts = replay.forecast(metrics.gaps, lambda: False)
+            return metrics
+
+        metrics = project()
+        rows = metrics.daily()
+        assert [row["count"] for row in rows] == [1, 1, 0, 0, 2, 0, 1]
+        assert [row["predictions"] for row in rows] == [0, 1, 1, 1, 1, 1, 1]
+        assert 0 < rows[2]["forecast"] < 1
+        assert rows[2]["forecast"] != rows[3]["forecast"]
+        assert rows[4]["forecast"] == pytest.approx(0.8)
+        assert metrics.daily(1)[3]["forecast"] == pytest.approx(0.8)
+        assert [b["count"] for b in metrics.comparison()["um"]] == []
+
+        col.db.execute("update revlog set ease=1 where id=?", next_session)
+        changed = project().daily()
+        assert changed[2:4] == rows[2:4]
+        assert changed[5]["forecast"] != rows[5]["forecast"]
+        assert col.db.scalar("select count(*) from revlog") == 5
+    finally:
+        col.close()
 
 
 def test_matching_predictions_use_separate_calibration_bins_and_signed_errors() -> None:

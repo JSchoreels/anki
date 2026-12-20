@@ -16,6 +16,7 @@ from aqt import rwkv_scheduler as scheduler
 from aqt.operations import QueryOp
 from aqt.qt import QDialog, Qt, QVBoxLayout, qconnect
 from aqt.rwkv.calibration import CalibrationProgress
+from aqt.rwkv.daily_recall import DailyReplay, Forecasts
 from aqt.rwkv_metrics import ReviewMetrics, read_metrics
 from aqt.rwkv_model import (
     RWKV_MODEL_BIG,
@@ -208,6 +209,49 @@ class RwkvDashboardDialog(QDialog):
         if self.metrics:
             self.send("daily", self.metrics.daily(self.review_window))
 
+    def _forecast_skipped_days(self, metrics: ReviewMetrics) -> None:
+        if not metrics.gaps:
+            return
+
+        def cancelled() -> bool:
+            return (
+                not self.ready
+                or self.metrics is not metrics
+                or self.mw.col is not self.col
+            )
+
+        def prepare(col: Collection) -> DailyReplay | None:
+            if cancelled() or col is not self.col:
+                return None
+            return DailyReplay.prepare(SimpleNamespace(mw=self.mw))
+
+        def done(forecasts: Forecasts) -> None:
+            if not cancelled():
+                metrics.forecasts = forecasts
+                if not self.review_window:
+                    self._send_days()
+
+        def failed(exc: Exception) -> None:
+            if not cancelled():
+                logger.warning("RWKV skipped day forecast: %s", exc)
+                done({})
+
+        def run(replay: DailyReplay | None) -> None:
+            if replay is None:
+                done({})
+                return
+            if cancelled():
+                return
+            QueryOp(
+                parent=self,
+                op=lambda _: replay.forecast(metrics.gaps, cancelled),
+                success=done,
+            ).without_collection().failure(failed).run_in_background()
+
+        QueryOp(parent=self, op=prepare, success=run).failure(
+            failed
+        ).run_in_background()
+
     def refresh(self, *, prepare: bool = False) -> None:
         if not self.ready or not self.monitor.current:
             return
@@ -260,6 +304,7 @@ class RwkvDashboardDialog(QDialog):
             if metrics:
                 self.send("comparison", metrics.comparison())
                 self._send_days()
+                self._forecast_skipped_days(metrics)
             self.send(
                 "phase", "failed" if self.failure else "loaded" if metrics else "empty"
             )

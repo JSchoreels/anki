@@ -85,13 +85,15 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         um: [tr.statisticsRwkvDisagreement(), tr.statisticsRwkvError()],
         calibration: [tr.statisticsRwkvProbability(), tr.statisticsRwkvRecall()],
     }[kind];
+    // Filling in forecasts asynchronously must not move the selected date.
+    $: pointCount = points.length;
     $: selected =
         kind === "um"
             ? bins.reduce(
                   (best, bin, index) => (bin.count > bins[best].count ? index : best),
                   0,
               )
-            : Math.max(0, points.length - 1);
+            : Math.max(0, pointCount - 1);
     $: row = daily[selected];
     $: point = points[selected];
     $: gap = point ? recallDifference(point) : null;
@@ -183,8 +185,14 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     row.date,
                 )}
             </b>
-            <span>{tr.statisticsReviews({ reviews: row.count })}</span>
-            {#if row.count !== row.predictions}
+            <span>
+                {row.count
+                    ? tr.statisticsReviews({ reviews: row.count })
+                    : tr.statisticsRwkvSkipped()}
+            </span>
+            {#if !row.count && row.predictions}
+                <span>· {tr.statisticsRwkvSimulated({ count: row.predictions })}</span>
+            {:else if row.count !== row.predictions}
                 <span>
                     · {tr.statisticsRwkvPredictions({ count: row.predictions })}
                 </span>
@@ -211,10 +219,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             {#if !gapOnly}
                 <div>
                     <span class="key">{tr.statisticsRwkvRecall()}</span>
-                    <b>{percent.format(row.remembered / row.count)}</b>
+                    <b>
+                        {row.count ? percent.format(row.remembered / row.count) : "—"}
+                    </b>
                 </div>
                 <div>
-                    <span class="key gold dash">{tr.statisticsRwkvPredicted()}</span>
+                    <span class="key prediction">{tr.statisticsRwkvPredicted()}</span>
                     <b>{row.forecast === null ? "—" : percent.format(row.forecast)}</b>
                 </div>
             {/if}
@@ -242,6 +252,14 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         pointUnit={unit}
         onSelect={(index) => (selected = index)}
     />
+    {#if kind === "daily" && !gapOnly && daily.some((item) => !item.count)}
+        <div class="legend detail">
+            <span class="key skipped">{tr.statisticsRwkvSkipped()}</span>
+            {#if daily.some((item) => item.pending)}
+                <span role="status">{tr.statisticsRwkvSimulating()}</span>
+            {/if}
+        </div>
+    {/if}
 {/if}
 {#if kind === "um" && count}
     <div class="controls filter">
@@ -343,7 +361,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     .gold::before {
         border-color: var(--rwkv-gold);
     }
-    .dash::before,
+    .prediction::before {
+        border-color: var(--rwkv-prediction);
+    }
+    .skipped::before {
+        border-top-style: dotted;
+    }
     .ideal::before {
         border-top-style: dashed;
         border-top-width: 2px;

@@ -11,6 +11,7 @@ export interface Day {
     remembered: number;
     predictions: number;
     forecast: number | null;
+    pending?: boolean;
 }
 
 export interface Bin {
@@ -43,7 +44,7 @@ export function formatDay(date: string): string {
 export function dailyPoints(days: Day[]): Point[] {
     return days.map((row) => ({
         x: row.day,
-        first: row.remembered / row.count * 100,
+        first: row.count ? row.remembered / row.count * 100 : null,
         second: row.forecast === null ? null : row.forecast * 100,
         label: formatDay(row.date),
     }));

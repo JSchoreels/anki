@@ -42,7 +42,7 @@ repeated here unless they materially affect a fork feature.
 - **Desktop downloads.** The Downloads table at the top of each GitHub release links to the installer and portable edition for your operating system and processor.
 - **Immutable Linux desktops.** Look for experimental AppImage and Flatpak downloads on GitHub Releases. Each format keeps its own profiles and requires manual updates.
 - **Beta updates.** Turn on **Include beta releases** in **Preferences → Appearance → Updates** to try betas. Choose **Skip this beta** to stop reminders for that beta and get a new prompt when it becomes stable.
-- **RWKV dashboard.** When no preset uses RWKV, the dashboard now explains how to enable it in Deck Options.
+- **RWKV dashboard.** In **Daily recall**, the solid gray line now estimates recall on days you skipped, and blue dots connect your actual results across the break. When no preset uses RWKV, the dashboard explains how to enable it in Deck Options.
 
 #### Fixes
 
@@ -54,6 +54,7 @@ repeated here unless they materially affect a fork feature.
 - The Linux bundles reuse the corresponding x86_64 or ARM64 installer archive. Packaging verifies the embedded commit and build number, opens a temporary collection, checks that Qt WebEngine renders the deck list and confirms that mpv starts. AppImage uses the host’s audio tools. Flatpak includes mpv and LAME and limits file access to its sandbox and desktop portals.
 - Installed and portable editions check for stable releases by default. Automatic and manual checks use GitHub’s prerelease flag to label updates, even when a stable fork build has an upstream beta suffix. Manual checks can offer skipped betas again. Promoting an installed build to stable does not trigger a reinstall.
 - FSRS and RWKV now use a window function to find the latest eligible prediction for each review. With stale SQLite statistics, the old join could rescan the cache for every fold. On a synthetic 2,000-review cache with stale statistics, the fold lookup fell from about 1.2 seconds to 2 milliseconds for each model.
+- In **Per day**, RWKV estimates recall for skipped days using the next study day's eligible cards and the model state before that session. These background estimates leave observed recall and the gap blank. **Last N reviews** keeps both lines solid and carries the window forward until the next review.
 
 </details>
 
