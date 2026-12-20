@@ -178,6 +178,7 @@ class AnkiWebPage(QWebEnginePage):
             AnkiWebViewKind.DECK_OPTIONS,
             AnkiWebViewKind.EDITOR,
             AnkiWebViewKind.DECK_STATS,
+            AnkiWebViewKind.RWKV_DASHBOARD,
             AnkiWebViewKind.CHANGE_NOTETYPE,
             AnkiWebViewKind.BROWSER_CARD_INFO,
             AnkiWebViewKind.IMPORT_ANKI_PACKAGE,

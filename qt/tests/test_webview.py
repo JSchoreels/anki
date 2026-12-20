@@ -76,6 +76,21 @@ def page() -> AnkiWebPage:
     return cast(AnkiWebPage, MagicMock(spec=AnkiWebPage))
 
 
+def test_rwkv_dashboard_gets_api_access_while_card_preview_stays_restricted(
+    mocker: MockerFixture, page: AnkiWebPage
+) -> None:
+    from aqt.webview import AnkiWebViewKind
+
+    authorized = mocker.patch("aqt.webview._profile_with_api_access")
+    restricted = mocker.patch("aqt.webview._profile_without_api_access")
+
+    dashboard = AnkiWebPage._profileForPage(page, AnkiWebViewKind.RWKV_DASHBOARD)
+    preview = AnkiWebPage._profileForPage(page, AnkiWebViewKind.PREVIEWER)
+
+    assert dashboard is authorized
+    assert preview is restricted
+
+
 @pytest.fixture
 def mw(mocker: MockerFixture, qapp) -> Iterator[MagicMock]:
     mw = mocker.patch("aqt.mw")
