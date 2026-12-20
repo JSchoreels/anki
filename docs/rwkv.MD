@@ -108,7 +108,8 @@ fallback counts as using Curve.
   S90 and Curve workload simulation. Big and Small use their Instant-Only
   model for instant recall and button probabilities. Tiny combines the
   logits from the Instant-Only model (0.69) and the two-head model (0.31).
-  Tiny's instant workload forecast uses the Instant-Only model alone.
+  Tiny's Instant workload forecast uses the Instant-Only model for recall.
+  Mixed forecasts also use the two-head model for Curve intervals.
 - With **Use one model for RWKV** enabled, both schedulers share the
   two-head model. The switch has no effect with just one scheduler.
 - Instant alone uses the Instant-Only model and falls back to FSRS for due
@@ -2142,9 +2143,19 @@ interday learning does. Future Dynamic DR targets are held at their initial
 resolved values. An Instant deck can use RWKV-Curve as its fallback due-date
 calculator. The forecast uses Instant eligibility and keeps the simulator's
 FSRS or SM-2 interval updates without recalculating Curve fallback dates.
-If the search also includes decks whose reviews become eligible by Curve due
-date, forecast those decks separately. Suspended and
-filtered cards, reviews outside the search, sibling burying, future collection changes, load balancing,
+
+**Mixed Instant and Curve decks.** Both schedulers share one simulated study
+day, including the queue, timing, applicable parent limits and answer history.
+Instant predicts recall for every answer. A date-driven Curve card waits for
+its stored due date. After each answer, Curve computes new intervals from the
+simulated history and the card's retention targets. With FSRS enabled, these
+unrounded intervals go through the reviewer's learning-step and interval rules.
+With SM-2, the simulator keeps explicit steps and applies whole-day Curve
+intervals to reviews. With two separate models, each simulated answer updates
+both models' private copies of the history. The graph and API use the Instant
+scenarios for the combined forecast.
+
+Suspended and filtered cards, reviews outside the search, sibling burying, future collection changes, load balancing,
 and custom review-fuzz settings are not modeled. A run may be slow when it
 must refresh a large queue after every answer. The simulation does not predict
 skipped days, partial sessions, or model error.

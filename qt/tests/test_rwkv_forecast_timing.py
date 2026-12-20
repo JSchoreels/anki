@@ -613,7 +613,6 @@ def test_instant_scope_keeps_independent_deck_trees() -> None:
     )
     assert scope.study_deck_id == 1
     assert scope.instant_decks == {2}
-    assert scope.curve_decks == set()
     assert [decks_pb2.Deck.FromString(item).id for item in scope.decks] == [1, 2, 3]
 
     # Curve supplies fallback dates for Alpha, but determines eligibility in Zeta.
@@ -624,7 +623,6 @@ def test_instant_scope_keeps_independent_deck_trees() -> None:
         [SimpleNamespace(group=2), SimpleNamespace(group=3)],  # type: ignore[list-item]
     )
     assert scope.instant_decks == {2}
-    assert scope.curve_decks == {3}
     configs[1].config.rwkv_review_enabled = False
     configs[3].config.rwkv_review_enabled = False
 
@@ -894,6 +892,28 @@ def test_forecast_dispatches_instant_with_history_and_scheduler_settings(
     )
     assert "stratified_answers" not in calls[-1]
     assert "scenario_kind" not in independent
+
+    # Independent Curve decks share the simulation, but stay due-date driven.
+    curve_deck = decks_pb2.Deck(
+        id=2, name="Curve", normal=decks_pb2.Deck.Normal(config_id=2)
+    )
+    curve_preset = deck_config_pb2.DeckConfig(
+        id=2, config=deck_config_pb2.DeckConfig.Config(rwkv_review_enabled=True)
+    )
+    manager.all_names_and_ids = lambda **_: [deck, curve_deck]
+    collection_backend.get_deck = {1: deck, 2: curve_deck}.__getitem__
+    collection_backend.get_deck_config = {1: preset, 2: curve_preset}.__getitem__
+    curve_review = replace(
+        review, identity=replace(review.identity, card_id=9, deck_id=2, preset_id=2)
+    )
+    build.inputs_by_batch_size[64].append((9, curve_review))
+    mixed = rwkv_scheduler.forecast_rwkv_workload(
+        mw=SimpleNamespace(col=col), days=1, paths=3
+    )
+    assert mixed["scenario_kind"] == "stratified"
+    assert calls[-1]["instant_decks"] == {1}
+    assert [card.group for card in calls[-1]["cards"]] == [1, 1, 2]
+    assert curve_preset.SerializeToString() in calls[-1]["deck_configs"]
 
     # A state change that lands after the backend forecast returned must still
     # surface as the readable InterruptedError, not the internal signal.

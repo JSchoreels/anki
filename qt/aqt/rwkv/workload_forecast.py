@@ -496,11 +496,6 @@ def forecast_rwkv_workload(
                         raise ValueError(
                             "Unable to determine the Instant forecast's study deck"
                         )
-                    if scope.curve_decks:
-                        raise ValueError(
-                            "This search mixes Instant reviews with reviews due by "
-                            "RWKV-Curve dates. Forecast these decks separately."
-                        )
                     timing = common._timing_today(reviewer)
                     today = getattr(timing, "days_elapsed", None)
                     next_day_at = getattr(timing, "next_day_at", None)

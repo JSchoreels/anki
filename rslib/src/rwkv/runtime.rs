@@ -1,6 +1,7 @@
 // Copyright: Anki Software, LLC and contributors
 // License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
+use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
@@ -525,8 +526,8 @@ fn check_module_layers(model: ModelKind, module_layers: [usize; 5]) -> io::Resul
 ///
 /// For the Tiny pair every instant recall the pair returns (and the buttons
 /// beside it) is the Tiny instant ensemble (SM170) of both models' instant
-/// heads, [`instant_ensemble_weight`]; the instant workload forecast and the
-/// answer time still run on the instant model alone.
+/// heads, [`instant_ensemble_weight`]. Forecast recall and answer time use the
+/// instant model alone. Mixed forecasts also use the release for Curve dates.
 pub struct PairedRuntime<E> {
     release: E,
     instant: E,
@@ -1863,11 +1864,36 @@ impl RwkvRuntime {
         progress: &mut dyn FnMut(u32, u32) -> io::Result<()>,
         day_progress: &mut dyn FnMut(u32, u32, [f32; 5]) -> io::Result<()>,
     ) -> io::Result<RwkvWorkloadForecastOutput> {
+        // A Curve fallback on an Instant deck does not drive eligibility.
+        // Only date-driven cards need a trained Curve head in this simulation.
+        let curve_presets: HashSet<_> = config
+            .deck_configs
+            .iter()
+            .filter(|preset| preset.inner.rwkv_review_enabled)
+            .map(|preset| preset.id)
+            .collect();
+        let curve_decks: HashSet<_> = config
+            .decks
+            .iter()
+            .filter(|deck| {
+                deck.config_id()
+                    .is_some_and(|id| curve_presets.contains(&id))
+            })
+            .map(|deck| deck.id.0)
+            .collect();
+        let needs_curve = inputs
+            .iter()
+            .any(|card| !card.instant_enabled && curve_decks.contains(&card.group));
+        if needs_curve && !self.has_curve() {
+            return Err(no_curve_model());
+        }
         dispatch!(
             self,
             engine,
             engine.forecast_instant_workload_from_warm_up(inputs, config, progress, day_progress),
-            pair => pair.instant.forecast_instant_workload_from_warm_up(inputs, config, progress, day_progress)
+            pair => pair.instant.forecast_with_curve(
+                inputs, config, needs_curve.then_some(&pair.release), progress, day_progress
+            )
         )
     }
 

@@ -409,7 +409,6 @@ class _RwkvInstantForecastScope(NamedTuple):
     deck_configs: list[bytes]
     study_deck_id: int
     instant_decks: set[int]
-    curve_decks: set[int]
     study_config: deck_config_pb2.DeckConfig.Config
 
 
@@ -488,19 +487,11 @@ def _rwkv_instant_forecast_scope(
             ].config.rwkv_review_instant_order_enabled
         )
     }
-    # Instant eligibility takes precedence over Curve fallback dates, including
-    # for RWKV subdecks studied through an Instant parent.
-    curve_decks = {
-        deck_id
-        for deck_id in card_decks - instant_decks
-        if configs[int(deck_by_id[deck_id].normal.config_id)].config.rwkv_review_enabled
-    }
     return _RwkvInstantForecastScope(
         [deck.SerializeToString() for deck in deck_protos],
         [config.SerializeToString() for config in configs.values()],
         study_deck_id,
         instant_decks,
-        curve_decks,
         study_config,
     )
 

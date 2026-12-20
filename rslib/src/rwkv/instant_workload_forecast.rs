@@ -94,6 +94,12 @@ impl InstantPhaseTimes {
     }
 }
 
+struct InstantPathStates<'a> {
+    instant: SimulationStates<'a>,
+    // A two-head model already has the right history in `instant`.
+    separate_curve: Option<(RwkvInference, SimulationStates<'a>)>,
+}
+
 struct InstantPathProgress<'a> {
     check_cancel: &'a mut dyn FnMut() -> io::Result<()>,
     report_day: &'a mut dyn FnMut(u32, [f32; 5]) -> io::Result<()>,
@@ -303,6 +309,7 @@ impl InstantCard {
         millis: i64,
         grade: i64,
         preset: &DeckConfig,
+        curve_intervals: Option<[Option<f32>; 4]>,
         fsrs_learning_queues_disabled: bool,
         fsrs_short_term_with_steps_enabled: bool,
         seed: u32,
@@ -376,7 +383,7 @@ impl InstantCard {
         } else {
             None
         };
-        let context = StateContext {
+        let mut context = StateContext {
             fuzz_factor: Some(simulation_unit_hash(
                 self.input.input.review_input.card_id,
                 self.reps,
@@ -416,8 +423,11 @@ impl InstantCard {
             CardState::Normal(NormalState::Relearning(_)) => 2,
             _ => unreachable!(),
         };
+        if let Some(intervals) = curve_intervals {
+            context.apply_interval_overrides(intervals);
+        }
         let states = current.next_states(&context);
-        let next = match grade {
+        let mut next = match grade {
             1 => states.again,
             2 => states.hard,
             3 => states.good,
@@ -429,6 +439,23 @@ impl InstantCard {
                 ))
             }
         };
+        // SM-2 has no fractional interval slots. Keep its explicit steps
+        // and replace the whole-day review interval when one exists.
+        if self.fsrs.is_none() {
+            if let Some(days) = curve_intervals.and_then(|intervals| intervals[grade as usize - 1])
+            {
+                let review = match &mut next {
+                    CardState::Normal(NormalState::Review(review)) => Some(review),
+                    CardState::Normal(NormalState::Relearning(step)) => Some(&mut step.review),
+                    _ => None,
+                };
+                if let Some(review) = review {
+                    review.scheduled_days =
+                        clamped_interval_days(days, inner.maximum_review_interval.max(1));
+                    review.fuzz_delta_days = 0;
+                }
+            }
+        }
         let secs_to_rollover = ((DAY_MILLIS - millis.rem_euclid(DAY_MILLIS)) / 1000) as u32;
         let timed_review_step = preset_steps(next).is_some_and(|remaining| {
             context.uses_review_queue_for_steps() || (self.input.instant_enabled && remaining == 0)
@@ -496,6 +523,17 @@ impl RwkvInference {
         &self,
         inputs: Vec<RwkvInstantForecastCard>,
         config: RwkvInstantForecastConfig,
+        progress: &mut dyn FnMut(u32, u32) -> io::Result<()>,
+        day_progress: &mut dyn FnMut(u32, u32, [f32; 5]) -> io::Result<()>,
+    ) -> io::Result<RwkvWorkloadForecastOutput> {
+        self.forecast_with_curve(inputs, config, None, progress, day_progress)
+    }
+
+    pub(in crate::rwkv) fn forecast_with_curve(
+        &self,
+        inputs: Vec<RwkvInstantForecastCard>,
+        config: RwkvInstantForecastConfig,
+        separate_curve: Option<&Self>,
         progress: &mut dyn FnMut(u32, u32) -> io::Result<()>,
         day_progress: &mut dyn FnMut(u32, u32, [f32; 5]) -> io::Result<()>,
     ) -> io::Result<RwkvWorkloadForecastOutput> {
@@ -569,7 +607,9 @@ impl RwkvInference {
                 .map(|card| card.input.clone())
                 .collect::<Vec<_>>(),
         );
-        let state_len = self.warm_up_states.state_len_for(&ids);
+        let state_len = self.warm_up_states.state_len_for(&ids).saturating_add(
+            separate_curve.map_or(0, |model| model.warm_up_states.state_len_for(&ids)),
+        );
         let decoded =
             ForecastDecodedStates::new(&self.warm_up_states, &ids, DECODED_BASE_BUDGET_BYTES)?;
         let decoded_path_budget = if decoded.bytes == 0 {
@@ -655,7 +695,18 @@ impl RwkvInference {
                                 };
                                 let result = worker.instant_forecast_path(
                                     inputs,
-                                    states,
+                                    InstantPathStates {
+                                        instant: states,
+                                        separate_curve: separate_curve.map(|model| {
+                                            (
+                                                model.workload_worker(
+                                                    model.features.clone(),
+                                                    HashMap::new(),
+                                                ),
+                                                SimulationStates::new(&model.warm_up_states),
+                                            )
+                                        }),
+                                    },
                                     group_ids,
                                     config,
                                     InstantPathParameters {
@@ -734,12 +785,16 @@ impl RwkvInference {
     fn instant_forecast_path(
         &mut self,
         inputs: &[RwkvInstantForecastCard],
-        mut states: SimulationStates<'_>,
+        path_states: InstantPathStates<'_>,
         group_ids: &[i64],
         config: &RwkvInstantForecastConfig,
         parameters: InstantPathParameters,
         progress: InstantPathProgress<'_>,
     ) -> io::Result<(ForecastPath, u32)> {
+        let InstantPathStates {
+            instant: mut states,
+            mut separate_curve,
+        } = path_states;
         let InstantPathParameters {
             seed,
             recall_offset,
@@ -1236,8 +1291,9 @@ impl RwkvInference {
                     // refreshes. Recall at the actual answer time still uses
                     // the current recurrent state, not the stale queue score.
                     let started = std::time::Instant::now();
+                    let mut answer = card.query(day as i64, millis);
                     let model_recall = self
-                        .instant_scores(&[card.query(day as i64, millis)], &states)?[0]
+                        .instant_scores(std::slice::from_ref(&answer), &states)?[0]
                         .clamp(0.0, 1.0);
                     let recall = (model_recall + recall_offset).clamp(0.0, 1.0);
                     times.answer_score += started.elapsed();
@@ -1266,7 +1322,37 @@ impl RwkvInference {
                     } else {
                         sampled_duration
                     };
-                    let mut answer = card.query(day as i64, millis);
+                    let preset = decks
+                        .iter()
+                        .find(|deck| deck.id.0 == card.input.group)
+                        .and_then(|deck| deck.config_id())
+                        .and_then(|id| deck_configs.get(&id))
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "forecast card's preset is missing",
+                            )
+                        })?;
+                    let curve_intervals =
+                        if !card.input.instant_enabled && preset.inner.rwkv_review_enabled {
+                            let (model, history) = match &mut separate_curve {
+                                Some((model, history)) => (model, &*history),
+                                None => (&mut *self, &states),
+                            };
+                            let curves =
+                                model.answer_curves_for_state(&answer, history.state_ref(&answer));
+                            let targets = answer
+                                .target_retentions
+                                .map(|target| target.unwrap_or(card.input.desired_retention));
+                            Some(unrounded_intervals_for_answer_curves(
+                                curves.each_ref(),
+                                targets,
+                                model.max_interval_days,
+                                answer.enforce_grade_order,
+                            ))
+                        } else {
+                            None
+                        };
                     answer.is_query = false;
                     answer.ease = Some(ease);
                     answer.duration_millis = Some(i64::from(duration));
@@ -1282,27 +1368,22 @@ impl RwkvInference {
                             });
                         }
                     }
-                    let preset = decks
-                        .iter()
-                        .find(|deck| deck.id.0 == card.input.group)
-                        .and_then(|deck| deck.config_id())
-                        .and_then(|id| deck_configs.get(&id))
-                        .ok_or_else(|| {
-                            io::Error::new(
-                                io::ErrorKind::InvalidInput,
-                                "forecast card's preset is missing",
-                            )
-                        })?;
                     card.answer(
                         day as i64,
                         millis,
                         i64::from(ease),
                         preset,
+                        curve_intervals,
                         config.fsrs_learning_queues_disabled,
                         config.fsrs_short_term_with_steps_enabled,
                         seed,
                     )?;
                     self.apply_simulation_answer(&answer, &mut states)?;
+                    // Both histories observe every answer, including shared note,
+                    // deck, preset and global streams from the other scheduler.
+                    if let Some((model, history)) = &mut separate_curve {
+                        model.apply_simulation_answer(&answer, history)?;
+                    }
                     answers += 1;
                     answers_today += 1;
                     match queue_kind {
@@ -1643,12 +1724,13 @@ mod tests {
         let mut preset = DeckConfig::default();
         preset.inner.learn_steps = vec![1.0, 10.0];
         let (mut card, _) = InstantCard::new(input(0, 0, false), 0, &mut HashMap::new()).unwrap();
-        card.answer(0, 0, 3, &preset, false, true, 0).unwrap();
+        card.answer(0, 0, 3, &preset, None, false, true, 0).unwrap();
         assert_eq!(card.input.queue, 1);
         assert_eq!(card.learning_due_millis, 600_000);
         card.last_day = Some(0);
         card.last_millis = Some(0);
-        card.answer(0, 600_000, 3, &preset, false, true, 0).unwrap();
+        card.answer(0, 600_000, 3, &preset, None, false, true, 0)
+            .unwrap();
         assert_eq!(card.input.queue, 2);
         assert!(card.input.due_day >= 1);
     }
@@ -1658,7 +1740,7 @@ mod tests {
         let mut preset = DeckConfig::default();
         preset.inner.learn_steps = vec![1.0, 10.0];
         let (mut card, _) = InstantCard::new(input(0, 0, true), 0, &mut HashMap::new()).unwrap();
-        card.answer(0, 0, 3, &preset, true, false, 0).unwrap();
+        card.answer(0, 0, 3, &preset, None, true, false, 0).unwrap();
         assert_eq!(card.input.queue, 2);
         assert_eq!(card.learning_due_millis, 600_000);
         assert_eq!(card.candidate(0, 599_999, 0).review_step_due, Some(false));
@@ -1670,7 +1752,7 @@ mod tests {
         let mut preset = DeckConfig::default();
         preset.inner.relearn_steps = vec![10.0];
         let (mut card, _) = InstantCard::new(input(2, 2, false), 0, &mut HashMap::new()).unwrap();
-        card.answer(0, 0, 1, &preset, false, true, 0).unwrap();
+        card.answer(0, 0, 1, &preset, None, false, true, 0).unwrap();
         assert!(matches!(
             card.state,
             CardState::Normal(NormalState::Relearning(_))
@@ -1687,7 +1769,7 @@ mod tests {
         let mut card_input = input(2, 2, false);
         card_input.input.lapses = Some(7);
         let (mut card, _) = InstantCard::new(card_input, 0, &mut HashMap::new()).unwrap();
-        card.answer(0, 0, 1, &preset, false, true, 0).unwrap();
+        card.answer(0, 0, 1, &preset, None, false, true, 0).unwrap();
         assert_eq!(card.input.queue, -1);
     }
 
@@ -1696,7 +1778,7 @@ mod tests {
         let mut preset = DeckConfig::default();
         preset.inner.learn_steps = vec![1.0, 10.0];
         let (mut card, _) = InstantCard::new(input(0, 0, true), 0, &mut HashMap::new()).unwrap();
-        card.answer(0, 0, 3, &preset, false, true, 0).unwrap();
+        card.answer(0, 0, 3, &preset, None, false, true, 0).unwrap();
         match card.state {
             CardState::Normal(NormalState::Learning(learning)) => {
                 assert!(learning.memory_state.is_some())

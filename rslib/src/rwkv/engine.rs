@@ -2207,26 +2207,27 @@ insert into segments (
         let note_state = deserialize_module_state(state.note)?;
         let preset_state = deserialize_module_state(state.preset)?;
         let global_state = deserialize_module_state(state.global)?;
-        let decoded = SrsStateRef {
+        let state = SrsStateRef {
             card: card_state.as_ref(),
             deck: deck_state.as_ref(),
             note: note_state.as_ref(),
             preset: preset_state.as_ref(),
             global: global_state.as_ref(),
-        }
-        .decoded_or_fresh();
+        };
+        Ok(self.answer_curves_for_state(input, state))
+    }
 
-        let mut curves = Vec::with_capacity(ANSWER_EASES.len());
-        for ease in ANSWER_EASES {
+    fn answer_curves_for_state(
+        &mut self,
+        input: &ReviewInput,
+        state: SrsStateRef<'_>,
+    ) -> [ReviewCurve; 4] {
+        let decoded = state.decoded_or_fresh();
+        ANSWER_EASES.map(|ease| {
             let simulated = simulated_answer_input(input, ease);
             let features = self.features.features_for(&simulated);
-            curves.push(self.model.review_curve_with_decoded(&features, &decoded));
-        }
-
-        match curves.try_into() {
-            Ok(curves) => Ok(curves),
-            Err(_) => unreachable!("answer curve count should be fixed"),
-        }
+            self.model.review_curve_with_decoded(&features, &decoded)
+        })
     }
 
     fn answer_intervals(

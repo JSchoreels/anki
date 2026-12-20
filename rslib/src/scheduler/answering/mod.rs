@@ -406,22 +406,7 @@ impl Collection {
         let current = ctx.current_card_state();
         let load_balancer_ctx = self.review_load_balancer_ctx(&ctx, note_id)?;
         let mut state_ctx = ctx.state_context(load_balancer_ctx)?;
-        if let Some(states) = state_ctx.fsrs_next_states.as_mut() {
-            for (item, interval) in [
-                &mut states.again,
-                &mut states.hard,
-                &mut states.good,
-                &mut states.easy,
-            ]
-            .into_iter()
-            .zip(intervals)
-            {
-                if let Some(interval) = interval.filter(|days| days.is_finite() && *days > 0.0) {
-                    item.interval = interval;
-                }
-            }
-            state_ctx.fsrs_fractional_intervals = true;
-        }
+        state_ctx.apply_interval_overrides(intervals);
         let states = ctx.next_answer_states(current, &state_ctx)?;
         Ok(states)
     }

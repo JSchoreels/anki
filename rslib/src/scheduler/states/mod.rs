@@ -132,6 +132,26 @@ pub(crate) struct StateContext<'a> {
 }
 
 impl StateContext<'_> {
+    /// Apply unrounded Curve intervals before computing steps, fuzz and limits.
+    pub(crate) fn apply_interval_overrides(&mut self, intervals: [Option<f32>; 4]) {
+        if let Some(states) = self.fsrs_next_states.as_mut() {
+            for (item, interval) in [
+                &mut states.again,
+                &mut states.hard,
+                &mut states.good,
+                &mut states.easy,
+            ]
+            .into_iter()
+            .zip(intervals)
+            {
+                if let Some(interval) = interval.filter(|days| days.is_finite() && *days > 0.0) {
+                    item.interval = interval;
+                }
+            }
+            self.fsrs_fractional_intervals = true;
+        }
+    }
+
     /// Return the minimum and maximum review intervals.
     /// - `maximum` is `self.maximum_review_interval`, but at least 1.
     /// - `minimum` is as passed, but at least 1, and at most `maximum`.
