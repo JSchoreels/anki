@@ -18,6 +18,9 @@ use fsrs::FSRS;
 use super::workload_comparison::fsrs_answer;
 use super::workload_comparison::valid_memory;
 use super::*;
+use crate::decks::limits::LimitKind;
+use crate::decks::limits::LimitTreeMap;
+use crate::decks::DeckId;
 use crate::scheduler::fsrs::simulator::normalized_fsrs_parameters;
 
 pub(super) const FORECAST_MAX_DAYS: u32 = 365;
@@ -59,7 +62,7 @@ struct ForecastRun<'a> {
     base_state: &'a ReviewStateMaps,
     limits: &'a ForecastLimits,
     config: &'a RwkvWorkloadForecastConfig,
-    groups: usize,
+    group_ids: &'a [i64],
 }
 
 impl RwkvInference {
@@ -126,7 +129,7 @@ impl RwkvInference {
             base_state,
             limits: &limits,
             config,
-            groups: group_ids.len(),
+            group_ids: &group_ids,
         };
         let simulate_path = |path: u32| {
             let mut worker = self.workload_worker(base_features.clone(), HashMap::new());
@@ -297,7 +300,7 @@ impl RwkvInference {
             new: vec![0; days],
             lapses: vec![0; days],
             seconds: vec![0.0; days],
-            group_days: (0..run.groups)
+            group_days: (0..run.group_ids.len())
                 .map(|_| [vec![0; days], vec![0; days], vec![0; days]])
                 .collect(),
             total_cost: 0.0,
@@ -351,18 +354,6 @@ impl RwkvInference {
                     cards[*index].retention,
                 )
             });
-            let (review_limits, new_limits) = if day == 0 {
-                (&run.limits.review_today, &run.limits.new_today)
-            } else {
-                (&run.limits.review, &run.limits.new)
-            };
-            let mut reviews_taken = vec![0usize; run.groups];
-            due_reviews.retain(|index| {
-                let group = cards[*index].group;
-                let keep = reviews_taken[group] < review_limits[group];
-                reviews_taken[group] += usize::from(keep);
-                keep
-            });
             let mut due_new = cards
                 .iter()
                 .enumerate()
@@ -372,17 +363,9 @@ impl RwkvInference {
                 })
                 .collect::<Vec<_>>();
             due_new.sort_by_key(|index| cards[*index].card.review_input.review_input.card_id);
-            let mut new_taken = vec![0usize; run.groups];
-            due_new.retain(|index| {
-                let group = cards[*index].group;
-                let keep = new_taken[group] < new_limits[group]
-                    && (config.new_cards_ignore_review_limit
-                        || reviews_taken[group] + new_taken[group] < review_limits[group]);
-                new_taken[group] += usize::from(keep);
-                keep
-            });
             let mut due_indexes = due_reviews;
             due_indexes.extend(due_new);
+            run.apply_limits(day, &cards, &mut due_indexes)?;
 
             let mut offset = 0;
             while offset < due_indexes.len() {
@@ -567,6 +550,80 @@ fn sm2_answer(card: &mut RwkvSimulationCard, ease: u8) -> u32 {
     };
     card.ease_factor = factor.max(1300);
     next.round().clamp(1.0, u32::MAX as f64) as u32
+}
+
+impl ForecastRun<'_> {
+    /// Reviews precede new cards. Reserve slots in that order so siblings
+    /// share their parent's remaining capacity instead of each getting a copy.
+    fn apply_limits(
+        &self,
+        day: usize,
+        cards: &[ForecastCard],
+        due: &mut Vec<usize>,
+    ) -> io::Result<()> {
+        let ignore = self.config.new_cards_ignore_review_limit;
+        if let Some(tree) = &self.config.deck_limits {
+            if tree.decks.is_empty() {
+                return Err(forecast_invalid("forecast has no study deck"));
+            }
+            // Curve studies due cards only. Pulling reviews forward to meet
+            // an Instant minimum is handled by the Instant queue.
+            let mut limits = LimitTreeMap::build(
+                &tree.decks,
+                &tree.configs,
+                tree.today.saturating_add(day as u32),
+                ignore,
+                DeckId(0),
+            );
+            let mut kept = 0;
+            for index in 0..due.len() {
+                let card = &cards[due[index]];
+                let deck = DeckId(self.group_ids[card.group]);
+                let kind = if card.card.is_new {
+                    LimitKind::New
+                } else {
+                    LimitKind::Review
+                };
+                if limits
+                    .limit_reached(deck, kind)
+                    .map_err(|err| forecast_invalid(err.to_string()))?
+                {
+                    continue;
+                }
+                match kind {
+                    LimitKind::Review => limits.reserve_review(deck, DeckId(0)),
+                    LimitKind::New => limits.reserve_new_card(deck),
+                }
+                .map_err(|err| forecast_invalid(err.to_string()))?;
+                due[kept] = due[index];
+                kept += 1;
+            }
+            due.truncate(kept);
+        } else {
+            let (review_limits, new_limits) = if day == 0 {
+                (&self.limits.review_today, &self.limits.new_today)
+            } else {
+                (&self.limits.review, &self.limits.new)
+            };
+            let mut reviews = vec![0usize; self.group_ids.len()];
+            let mut new = vec![0usize; self.group_ids.len()];
+            due.retain(|&index| {
+                let card = &cards[index];
+                let group = card.group;
+                if card.card.is_new {
+                    let keep = new[group] < new_limits[group]
+                        && (ignore || reviews[group] + new[group] < review_limits[group]);
+                    new[group] += usize::from(keep);
+                    keep
+                } else {
+                    let keep = reviews[group] < review_limits[group];
+                    reviews[group] += usize::from(keep);
+                    keep
+                }
+            });
+        }
+        Ok(())
+    }
 }
 
 fn forecast_limits(group_ids: &[i64], config: &RwkvWorkloadForecastConfig) -> ForecastLimits {
@@ -879,6 +936,7 @@ mod tests {
             paths,
             seed,
             groups: vec![],
+            deck_limits: None,
             default_review_limit: 25,
             default_new_limit: 2,
             new_cards_ignore_review_limit: false,

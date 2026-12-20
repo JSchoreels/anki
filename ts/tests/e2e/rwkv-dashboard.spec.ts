@@ -49,9 +49,16 @@ test(
     async ({ page }, testInfo) => {
         await send(page, { phase: "empty" });
         await page.getByRole("button", { name: "Workload" }).click();
-        await page.getByRole("searchbox").fill("deck:French");
+        const deck = page.getByRole("combobox", { name: "Deck", exact: true });
+        await expect(deck).toHaveValue(/^\d+$/);
+        await deck.selectOption("1");
+        await page.getByRole("button", { name: "Daily recall" }).click();
+        await page.getByRole("button", { name: "Workload" }).click();
+        await expect(deck).toHaveValue("1");
+        await page.getByRole("searchbox").fill("tag:French");
         await page.getByRole("button", { name: "Run projection" }).click();
-        await expect.poll(() => calls(page)).toContain("rwkv:workload:7:3:deck:French");
+        await expect.poll(() => calls(page)).toContain("rwkv:workload:7:3:1:tag:French");
+        await expect(deck).toBeDisabled();
 
         const scenario_daily = [10, 25, 16, 20, 12, 14, 17].map((n, day) => ({
             day,
@@ -78,10 +85,11 @@ test(
         await page.getByRole("combobox", { name: "Workload" }).selectOption("seconds");
         await expect(page.getByText(/Central scenario/)).toContainText("1.5");
         await expect(page.getByText(/Total over/)).toContainText("10.5");
-        await page.getByRole("combobox", { name: "Days" }).selectOption("14");
+        await deck.selectOption({ label: "All Decks" });
         await expect(page.getByText(/Total over/)).toHaveCount(0);
+        await page.getByRole("combobox", { name: "Days" }).selectOption("14");
         await page.getByRole("button", { name: "Run projection" }).click();
-        await expect.poll(() => calls(page)).toContain("rwkv:workload:14:3:deck:French");
+        await expect.poll(() => calls(page)).toContain("rwkv:workload:14:3::tag:French");
         await page.getByRole("button", { name: "Cancel" }).click();
         await expect.poll(() => calls(page)).toContain("rwkv:cancel");
     },
@@ -93,10 +101,10 @@ test("a failed projection can be retried with a narrower search", async ({ page 
     await run.click();
     await send(page, { workload: { phase: "failed", error: "Unsupported deck mix" } });
     await expect(page.getByRole("alert")).toHaveText("Unsupported deck mix");
-    await page.getByRole("searchbox").fill("deck:Curve");
+    await page.getByRole("combobox", { name: "Deck", exact: true }).selectOption("1");
     await page.getByRole("combobox", { name: "Paths" }).selectOption("5");
     await run.click();
-    await expect.poll(() => calls(page)).toContain("rwkv:workload:7:5:deck:Curve");
+    await expect.poll(() => calls(page)).toContain("rwkv:workload:7:5:1:");
     const done = { mean: 12, p1: 2, p5: 3, p50: 10, p95: 20, p99: 21 };
     const daily = Array.from({ length: 7 }, (_, day) => ({ day, done }));
     await send(page, { workload: { phase: "complete", result: { days: 7, paths: 5, daily } } });

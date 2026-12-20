@@ -224,7 +224,7 @@ class RwkvDashboardDialog(QDialog):
         if self.workload_job is not None:
             return
         try:
-            days, paths, search = request.split(":", 2)
+            days, paths, deck, search = request.split(":", 3)
             if not 1 <= int(days) <= 365 or int(paths) not in (3, 5, 7):
                 raise ValueError("Invalid workload settings")
             if (
@@ -239,7 +239,11 @@ class RwkvDashboardDialog(QDialog):
                 )
                 return
             progress = scheduler.start_rwkv_workload_forecast(
-                self.mw, days=int(days), paths=int(paths), search=search
+                self.mw,
+                days=int(days),
+                paths=int(paths),
+                study_deck_id=int(deck) if deck else None,
+                search=search,
             )
         except Exception as exc:
             logger.warning("RWKV workload: %s", exc)

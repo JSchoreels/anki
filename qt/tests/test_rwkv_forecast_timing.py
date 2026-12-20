@@ -13,6 +13,8 @@ from typing import Any
 import pytest
 
 from anki import deck_config_pb2, decks_pb2, scheduler_pb2
+from anki.collection import Collection
+from anki.decks import DeckId
 from aqt import rwkv_history, rwkv_scheduler
 from aqt.rwkv import (
     backend_access,
@@ -495,6 +497,82 @@ def test_forecast_reports_missing_real_timing_history(
         rwkv_scheduler._rwkv_forecast_review_history(
             object(), deck_ids={1}, recent_count=5
         )
+
+
+def test_study_deck_restricts_both_sides_of_an_or_search(tmp_path: Path) -> None:
+    col = Collection(str(tmp_path / "collection.anki2"))
+    try:
+        selected = col.decks.selected()
+        model = col.models.current()
+        assert model
+        study = DeckId(col.decks.add_normal_deck_with_name("A*").id)
+        child = DeckId(col.decks.add_normal_deck_with_name("A*::Child").id)
+        other = DeckId(col.decks.add_normal_deck_with_name("Another").id)
+        cards = []
+        for did, tag in [
+            (study, "red"),
+            (child, "blue"),
+            (other, "blue"),
+            (study, "green"),
+        ]:
+            note = col.new_note(model)
+            note.fields[0] = tag
+            note.tags = [tag]
+            col.add_note(note, did)
+            cards.append(note.cards()[0].id)
+        search = workload_forecast._study_deck_search(col, study, "tag:red OR tag:blue")
+        assert set(col.find_cards(search)) == set(cards[:2])
+        assert col.decks.selected() == selected
+    finally:
+        col.close()
+
+
+@pytest.mark.parametrize("top", [True, False])
+def test_explicit_study_deck_controls_minimum_even_with_parent_limits(
+    top: bool,
+) -> None:
+    decks = {
+        i: decks_pb2.Deck(id=i, name=name, normal=decks_pb2.Deck.Normal(config_id=i))
+        for i, name in enumerate(["A", "A::Study", "A::Study::Child"], 1)
+    }
+    decks[1].normal.review_limit = 10
+    decks[2].normal.review_limit_today.CopyFrom(
+        decks_pb2.Deck.Normal.DayLimit(today=100, limit=7)
+    )
+    decks[2].common.last_day_studied = 100
+    decks[2].common.review_studied = 3
+    configs = {
+        i: deck_config_pb2.DeckConfig(
+            id=i,
+            config=deck_config_pb2.DeckConfig.Config(
+                rwkv_review_instant_order_enabled=i != 1,
+                rwkv_review_minimum_reviews_per_day=i * 2,
+            ),
+        )
+        for i in decks
+    }
+    col = SimpleNamespace(
+        decks=SimpleNamespace(
+            selected=lambda: 1, all_names_and_ids=lambda **_: list(decks.values())
+        ),
+        _backend=SimpleNamespace(
+            get_deck=decks.__getitem__, get_deck_config=configs.__getitem__
+        ),
+        get_config=lambda key, default=None: (
+            top if key == "applyAllParentLimits" else default
+        ),
+    )
+    scope = rwkv_scheduler._rwkv_instant_forecast_scope(
+        col,
+        [SimpleNamespace(group=3)],  # type: ignore[list-item]
+        study_deck_id=2,
+    )
+    assert scope.study_deck_id == 2
+    assert scope.study_config.rwkv_review_minimum_reviews_per_day == 4
+    assert scope.instant_decks == {3}
+    assert [decks_pb2.Deck.FromString(d) for d in scope.decks] == (
+        [decks[1]] if top else []
+    ) + [decks[2], decks[3]]
 
 
 def test_instant_scope_keeps_independent_deck_trees() -> None:

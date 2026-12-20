@@ -2153,8 +2153,12 @@ skipped days, partial sessions, or model error.
 independent simulated futures of `days` days. Every path starts from the same
 resident RWKV state, the cards' real due dates and today's remaining deck
 limits, and replays the DR workload simulator's day loop: due reviews in due-day
-order (presets' own review orders are not modeled), then new cards in card-ID order, each deck capped by its preset's review
-and new limits (minus what was already done today on day 0). Grades are always
+order (presets' own review orders are not modeled), then new cards in card-ID order.
+With an explicit study deck, Curve reserves review and new slots in the same
+limit tree as the reviewer, including shared parent maximums, deck overrides,
+today-only limits and the counts already studied today. Without a study deck,
+Curve uses independent preset limits per deck, minus today's counts on day 0.
+Grades are always
 drawn from the RWKV curve model's recall probability with the
 historical Hard/Good/Easy mix and time per grade. The next interval comes from
 the card's own preset:
@@ -2184,13 +2188,15 @@ paths (linear interpolation between sorted values).
   builds without the forecast or when the RWKV backend is not running; hide the
   graph then. Check `hasattr(aqt.rwkv_scheduler, "forecast_rwkv_workload")`
   first for older builds.
-- `forecast_rwkv_workload(*, mw=None, search="", days=30, paths=200, seed=0,
+- `forecast_rwkv_workload(*, mw=None, search="", study_deck_id=None, days=30, paths=200, seed=0,
   state_update_interval=1, fast=False, max_interval=36500, progress=None,
   cancel_event=None) -> dict`: blocking; run it off the UI thread. For Curve,
   `fast=True`
   takes RWKV intervals from the selected grade's curve alone (no grade-order
   check over all four grades), about 1.5x faster; see Speed. `search` is
-  an Anki search (`""` = whole collection; SSE can pass `cid:1,2,3`). `days`
+  an Anki search (`""` = whole collection; SSE can pass `cid:1,2,3`). An optional
+  `study_deck_id` restricts the search to that deck and its descendants and
+  selects the study preset and limit tree without switching decks in Anki. `days`
   1..365, `paths` 1..2000. `progress(current_path, total_paths)` is called as
   paths finish; setting `cancel_event` stops the run with an exception. Raises
   `ValueError` when the RWKV state cache is not ready.
@@ -2568,8 +2574,13 @@ to know when preparation succeeds can continue using `rwkv_state_did_prepare`.
 Rebuilding the toolbar restores the current indicator without publishing another
 change or reloading the dashboard graphs.
 
-**Workload** works without preparing calibration data. Leave the search empty
-for the whole collection or enter an Anki search such as `deck:French`. Choose
+**Workload** works without preparing calibration data. The selector defaults
+to the current regular deck. Choose a deck to simulate studying it with its
+subdecks, or **All Decks** for a collection-wide search. The optional search
+further narrows the cards. Selecting a deck here leaves the main window unchanged.
+**Reviews done** reflects the remaining review slots and Instant minimums,
+including the selected deck's **Also honor subdeck minimums** setting.
+**Reviews due** can exceed the maximum. Choose
 the number of days and paths (defaults of 7 and 3) and click **Run projection**.
 Switch between reviews done, reviews due, new cards, lapses and study minutes
 without running the simulation again. Instant shows preliminary results as

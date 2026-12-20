@@ -414,7 +414,9 @@ class _RwkvInstantForecastScope(NamedTuple):
 
 
 def _rwkv_instant_forecast_scope(
-    col: object, cards: Sequence[RwkvForecastCardInput]
+    col: object,
+    cards: Sequence[RwkvForecastCardInput],
+    study_deck_id: int | None = None,
 ) -> _RwkvInstantForecastScope:
     """Read deck and preset snapshots through Anki's collection APIs."""
     manager = getattr(col, "decks")
@@ -427,13 +429,15 @@ def _rwkv_instant_forecast_scope(
     card_decks = {card.group for card in cards}
     if not card_decks <= by_id.keys():
         raise ValueError("The Instant forecast cannot simulate filtered decks")
-    selected = int(manager.selected())
+    selected = int(manager.selected()) if study_deck_id is None else study_deck_id
     selected_name = by_id.get(selected)
     selected_scope = bool(selected_name) and all(
         by_id[deck_id] == selected_name
         or by_id[deck_id].startswith(f"{selected_name}::")
         for deck_id in card_decks
     )
+    if study_deck_id is not None and not selected_scope:
+        raise ValueError("Forecast cards are outside the selected study deck")
     required_names: set[str] = set()
     root_for_deck: dict[int, int] = {}
     include_parents = bool(
@@ -446,6 +450,7 @@ def _rwkv_instant_forecast_scope(
         if selected_scope and not include_parents:
             ancestors = ancestors[ancestors.index(selected_name) :]
         required_names.update(ancestor for ancestor in ancestors if ancestor in names)
+        # Ancestors can cap study without supplying the study preset.
         root_for_deck[deck_id] = selected if selected_scope else names[ancestors[0]]
     required_ids = {names[name] for name in required_names}
     study_deck_id = (

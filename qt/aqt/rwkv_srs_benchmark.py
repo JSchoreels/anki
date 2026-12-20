@@ -1226,6 +1226,7 @@ class _RustRwkvRuntime:
         *,
         cards: Sequence[RwkvForecastCardInput],
         groups: Sequence[tuple[int, int, int, int, int]],
+        deck_limits: tuple[list[bytes], list[bytes], int] | None = None,
         days: int,
         paths: int,
         seed: int,
@@ -1275,6 +1276,7 @@ class _RustRwkvRuntime:
                 tuple(getattr(review_model, "grade_seconds")),
                 _workload_bucket_probabilities(review_model),
                 progress,
+                deck_limits,
             )
 
     def forecast_history_predictions(

@@ -11332,6 +11332,7 @@ order by e.id, e.cid
                     paths,
                     seed: 0,
                     groups: vec![],
+                    deck_limits: None,
                     default_review_limit: review_limit as u32,
                     default_new_limit: 0,
                     new_cards_ignore_review_limit: false,

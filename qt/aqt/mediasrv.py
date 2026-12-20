@@ -1471,6 +1471,7 @@ exposed_backend_list = [
     # DeckService
     "get_deck_names",
     "get_deck",
+    "get_current_deck",
     # I18nService
     "i18n_resources",
     # ImportExportService

@@ -3,7 +3,10 @@ Copyright: Anki Software, LLC and contributors
 License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 -->
 <script lang="ts">
+    import type { DeckNameId } from "@generated/anki/decks_pb";
+    import { getCurrentDeck, getDeckNames } from "@generated/backend";
     import * as tr from "@generated/ftl";
+    import { onMount } from "svelte";
     import { bridgeCommand } from "@tslib/bridgecommand";
     import { type Metric, projectWorkload, type WorkloadUpdate } from "./workload";
     import WorkloadChart from "./WorkloadChart.svelte";
@@ -18,6 +21,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         lapses: tr.schedulingLapses(),
         seconds: tr.statisticsRwkvMinutes(),
     };
+    let decks: DeckNameId[] = [];
+    let deck = "";
+    let loadingDecks = true;
     let search = "";
     let days = 7;
     let paths = 3;
@@ -36,10 +42,28 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         maximumFractionDigits: metric === "seconds" ? 1 : 0,
     });
 
+    onMount(async () => {
+        try {
+            const [names, current] = await Promise.all([
+                getDeckNames(
+                    { skipEmptyDefault: false, includeFiltered: false },
+                    { alertOnError: false },
+                ),
+                getCurrentDeck({}, { alertOnError: false }),
+            ]);
+            decks = names.entries;
+            deck = decks.find((entry) => entry.id === current.id)?.id.toString() ?? "";
+        } catch (error) {
+            workload = { phase: "failed", error: String(error) };
+        } finally {
+            loadingDecks = false;
+        }
+    });
+
     function run(): void {
         selected = 0;
         workload = { phase: "running" };
-        bridgeCommand(`rwkv:workload:${days}:${paths}:${search.trim()}`);
+        bridgeCommand(`rwkv:workload:${days}:${paths}:${deck}:${search.trim()}`);
     }
 
     function reset(): void {
@@ -48,12 +72,23 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 </script>
 
 <form on:submit|preventDefault={run} on:input={reset}>
+    <select
+        class="deck"
+        aria-label={tr.decksDeck()}
+        bind:value={deck}
+        disabled={loadingDecks || running}
+    >
+        <option value="">{tr.exportingAllDecks()}</option>
+        {#each decks as entry}
+            <option value={entry.id.toString()}>{entry.name}</option>
+        {/each}
+    </select>
     <input
         type="search"
         bind:value={search}
         disabled={running}
         aria-label={tr.actionsSearch()}
-        placeholder={tr.exportingAllDecks()}
+        placeholder={tr.actionsSearch()}
     />
     <label>
         {tr.statisticsRwkvHorizon()}
@@ -76,7 +111,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             {tr.actionsCancel()}
         </button>
     {:else}
-        <button type="submit" disabled={busy}>{tr.statisticsRwkvProject()}</button>
+        <button type="submit" disabled={busy || loadingDecks}>
+            {tr.statisticsRwkvProject()}
+        </button>
     {/if}
 </form>
 
@@ -176,6 +213,11 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     progress {
         flex: 1;
         min-width: 8rem;
+    }
+    .deck {
+        flex: 1 1 12rem;
+        min-width: 0;
+        max-width: 100%;
     }
     input {
         color: var(--fg);

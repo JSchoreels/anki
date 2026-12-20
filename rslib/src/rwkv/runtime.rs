@@ -3572,6 +3572,7 @@ mod tests {
                     paths: 1,
                     seed: 0,
                     groups: Vec::new(),
+                    deck_limits: None,
                     default_review_limit: 10,
                     default_new_limit: 0,
                     new_cards_ignore_review_limit: false,

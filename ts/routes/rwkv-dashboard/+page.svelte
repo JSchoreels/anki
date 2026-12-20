@@ -51,8 +51,13 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     let daily: Day[] = [];
     let reviewWindow = 0;
     let workload: WorkloadUpdate = { phase: "idle" };
+    let workloadOpened = false;
     $: projecting = workload.phase === "running";
     $: showWorkload = tab === "workload" && (status?.state === "ready" || projecting);
+    // Load the deck list on first use and preserve the selection across tabs.
+    $: if (showWorkload) {
+        workloadOpened = true;
+    }
     $: busy = status?.state === "loading" || phase === "preparing";
     $: canPrepare =
         status?.state === "ready" &&
@@ -229,9 +234,11 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             </div>
         {/if}
     {/if}
-    <section hidden={!!report || !showWorkload}>
-        <Workload bind:workload {busy} />
-    </section>
+    {#if workloadOpened}
+        <section hidden={!!report || !showWorkload}>
+            <Workload bind:workload {busy} />
+        </section>
+    {/if}
     {#if !report}
         <footer>
             <span>{tr.statisticsRwkvCache()}</span>

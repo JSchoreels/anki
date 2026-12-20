@@ -104,6 +104,7 @@ type RwkvForecastDayTuple = (
     RwkvForecastBandTuple,
 );
 type RwkvForecastGroupTuple = (i64, Vec<f32>, Vec<f32>, Vec<f32>);
+type RwkvForecastDeckLimitsTuple = (Vec<Vec<u8>>, Vec<Vec<u8>>, u32);
 type RwkvForecastOutputTuple = (
     u32,
     Vec<RwkvForecastDayTuple>,
@@ -1160,6 +1161,12 @@ impl RwkvInference {
     /// `(mean, p1, p5, p50, p95, p99)` band; each group is
     /// `(group, due_mean, done_mean, new_mean)` with one value per day.
     #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        inputs, groups, days, paths, seed, default_review_limit, default_new_limit,
+        new_cards_ignore_review_limit, max_interval, review_order, suspend_after_lapses,
+        state_update_interval, single_step_answers, grade_seconds, bucket_probabilities,
+        progress, deck_limits=None
+    ))]
     fn forecast_workload_from_warm_up(
         &self,
         py: Python<'_>,
@@ -1179,6 +1186,7 @@ impl RwkvInference {
         grade_seconds: &Bound<'_, PyAny>,
         bucket_probabilities: &Bound<'_, PyAny>,
         progress: Option<&Bound<'_, PyAny>>,
+        deck_limits: Option<RwkvForecastDeckLimitsTuple>,
     ) -> PyResult<RwkvForecastOutputTuple> {
         let mut parsed_inputs = Vec::new();
         for value in inputs.try_iter()? {
@@ -1218,11 +1226,26 @@ impl RwkvInference {
                 new_done_today,
             });
         }
+        let deck_limits = if let Some((decks, configs, today)) = deck_limits {
+            let (decks, configs) = rwkv::decode_instant_forecast_decks(decks, configs)
+                .map_err(|error| PyException::new_err(error.to_string()))?;
+            Some(rwkv::RwkvForecastDeckLimits {
+                decks,
+                configs: configs
+                    .into_iter()
+                    .map(|config| (config.id, config))
+                    .collect(),
+                today,
+            })
+        } else {
+            None
+        };
         let config = rwkv::RwkvWorkloadForecastConfig {
             days,
             paths,
             seed,
             groups: parsed_groups,
+            deck_limits,
             default_review_limit,
             default_new_limit,
             new_cards_ignore_review_limit,

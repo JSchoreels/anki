@@ -929,6 +929,8 @@ def test_rsbridge_rwkv_predictions_survive_state_roundtrips(
 def test_rsbridge_workload_and_forecast_use_the_warmed_state(
     model_name, filename
 ) -> None:
+    from anki import deck_config_pb2, decks_pb2
+
     root = Path(__file__).resolve().parents[2]
     runtime = _load_rsbridge_runtime(
         _import_rsbridge(root), root, model_name, filename, "f32"
@@ -990,6 +992,33 @@ def test_rsbridge_workload_and_forecast_use_the_warmed_state(
     assert sum(day[2][0] + day[3][0] for day in days) == point_90[4]
     assert sum(day[5][0] for day in days) == pytest.approx(point_90[3])
     assert groups[0][0] == 7 and len(groups[0][1]) == 5
+    # Siblings share the study deck's maximum. Three slots today minus
+    # one new card and one completed review leaves one, then two tomorrow.
+    deck = decks_pb2.Deck
+    parent = deck(id=1, name="Study", normal=deck.Normal(config_id=1, review_limit=2))
+    parent.normal.review_limit_today.CopyFrom(deck.Normal.DayLimit(today=100, limit=3))
+    parent.common.last_day_studied = 100
+    parent.common.new_studied = parent.common.review_studied = 1
+    children = [
+        deck(id=i, name=f"Study::{i}", normal=deck.Normal(config_id=1)) for i in (7, 8)
+    ]
+    preset = deck_config_pb2.DeckConfig(id=1)
+    preset.config.reviews_per_day = 10
+    inputs = [
+        ((i, *workload_inputs[0][1:]), 0, 7 + i % 2, 0.9, 0, None, (), 0.9)
+        for i in range(1, 7)
+    ]
+    limited = runtime.forecast_workload_from_warm_up(
+        inputs,
+        *forecast_settings,
+        deck_limits=(
+            [d.SerializeToString() for d in [parent, *children]],
+            [preset.SerializeToString()],
+            100,
+        ),
+    )
+    assert limited[1][0][1][0] == 6
+    assert [day[2][0] for day in limited[1][:2]] == [1, 2]
     banded = runtime.forecast_workload_from_warm_up(
         forecast_inputs, forecast_settings[0], 5, 9, *forecast_settings[3:]
     )

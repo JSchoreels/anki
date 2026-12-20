@@ -296,8 +296,10 @@ def test_workload_streams_results_and_cancels_only_its_active_job(
     monkeypatch.setattr(scheduler, "rwkv_workload_forecast_progress", poll)
     monkeypatch.setattr(scheduler, "cancel_rwkv_workload_forecast", cancel)
     command = window.web.set_bridge_command.call_args.args[0]
-    command("rwkv:workload:14:5:deck:French")
-    start.assert_called_once_with(window.mw, days=14, paths=5, search="deck:French")
+    command("rwkv:workload:14:5:9007199254740993:tag:French")
+    start.assert_called_once_with(
+        window.mw, days=14, paths=5, study_deck_id=9007199254740993, search="tag:French"
+    )
     window.workload_timer.timeout.emit()
     poll.assert_called_once_with(1)
     assert '"partial": true' in window.web.eval.call_args.args[0]
@@ -306,11 +308,11 @@ def test_workload_streams_results_and_cancels_only_its_active_job(
     assert not window.workload_timer.isActive()
     cancel.assert_not_called()
 
-    command("rwkv:workload:7:3:")
+    command("rwkv:workload:7:3::")
     command("rwkv:cancel")
     cancel.assert_called_once_with(2)
     assert not window.workload_timer.isActive()
-    command("rwkv:workload:7:3:")
+    command("rwkv:workload:7:3::")
     window.close()
     cancel.assert_called_with(3)
 

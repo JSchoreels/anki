@@ -15,12 +15,14 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 from anki import scheduler_pb2
+from anki.collection import Collection
 from anki.consts import (
     CARD_TYPE_LRN,
     CARD_TYPE_NEW,
     CARD_TYPE_RELEARNING,
     CARD_TYPE_REV,
 )
+from anki.decks import DeckId
 from aqt.rwkv import (
     backend_access,
     common,
@@ -35,6 +37,7 @@ from aqt.rwkv import (
 )
 from aqt.rwkv.common import logger
 from aqt.rwkv.contracts import (
+    RwkvReviewInputBatchBuild,
     _ReviewerBackendWarmupInvalidated,
     _RwkvWorkloadForecastJob,
 )
@@ -323,10 +326,46 @@ def _rwkv_forecast_prepare_review_time(
     return model, calibration
 
 
+def _study_deck_search(col: Collection, deck_id: int, search: str) -> str:
+    # IDs avoid special deck names and wildcard expansion. Group any extra
+    # search so an OR cannot include cards outside the study tree.
+    ids = col.decks.deck_and_child_ids(DeckId(deck_id))
+    if deck_id not in ids:
+        raise ValueError("The study deck no longer exists")
+    subtree = "did:" + ",".join(map(str, ids))
+    return col.build_search_string(subtree, search) if search else subtree
+
+
+def _forecast_input_build(
+    reviewer: object, col: Collection | None, study_deck_id: int | None, search: str
+) -> RwkvReviewInputBatchBuild:
+    if study_deck_id is not None:
+        if col is None:
+            raise ValueError("Anki collection is unavailable")
+        search = _study_deck_search(col, study_deck_id, search)
+    input_build = input_batches._rwkv_review_input_batches_for_search(
+        reviewer=reviewer,
+        search=search,
+        include_suspended_review=False,
+        include_new_cards=True,
+        batch_size_override=None,
+        include_comparison_data=True,
+        track_elapsed_since=True,
+        # FSRS and SM-2 presets are forecast with their own schedulers.
+        include_disabled_decks=True,
+    )
+    if input_build is None:
+        raise ValueError("Unable to load RWKV review inputs for the requested search")
+    return queue_context._resolve_dynamic_desired_retentions_for_input_build(
+        reviewer, input_build
+    )
+
+
 def forecast_rwkv_workload(
     *,
     mw: object | None = None,
     search: str = "",
+    study_deck_id: int | None = None,
     days: int = 30,
     paths: int = 200,
     seed: int = 0,
@@ -377,23 +416,8 @@ def forecast_rwkv_workload(
     ):
         raise ValueError("RWKV backend does not support workload forecasts")
 
-    input_build = input_batches._rwkv_review_input_batches_for_search(
-        reviewer=reviewer,
-        search=search,
-        include_suspended_review=False,
-        include_new_cards=True,
-        batch_size_override=None,
-        include_comparison_data=True,
-        track_elapsed_since=True,
-        # FSRS and SM-2 presets are forecast with their own schedulers.
-        include_disabled_decks=True,
-    )
-    if input_build is None:
-        raise ValueError("Unable to load RWKV review inputs for the requested search")
-    input_build = queue_context._resolve_dynamic_desired_retentions_for_input_build(
-        reviewer, input_build
-    )
-    col = common._collection(reviewer)
+    col = cast(Collection | None, common._collection(reviewer))
+    input_build = _forecast_input_build(reviewer, col, study_deck_id, search)
     all_inputs = [
         review_input
         for batch in input_build.inputs_by_batch_size.values()
@@ -411,9 +435,12 @@ def forecast_rwkv_workload(
     if (
         all_cards
         and col is not None
-        and settings._rwkv_collection_config_state(reviewer).instant_enabled
+        and (
+            study_deck_id is not None
+            or settings._rwkv_collection_config_state(reviewer).instant_enabled
+        )
     ):
-        scope = _rwkv_instant_forecast_scope(col, all_cards)
+        scope = _rwkv_instant_forecast_scope(col, all_cards, study_deck_id)
     instant_used = bool(
         scope
         and (scope.instant_decks or models._rwkv_runtime_models().curve_model is None)
@@ -631,9 +658,13 @@ def forecast_rwkv_workload(
                         **({"day_progress": report_day} if partial_progress else {}),
                     )
                 else:
+                    deck_limits = None
+                    if study_deck_id is not None and scope and col is not None:
+                        deck_limits = (scope.decks, scope.deck_configs, col.sched.today)
                     output = forecast(
                         cards=cards,
                         groups=groups,
+                        deck_limits=deck_limits,
                         days=days,
                         paths=paths,
                         seed=int(seed) & 0xFFFFFFFF,

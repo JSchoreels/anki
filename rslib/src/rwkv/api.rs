@@ -237,11 +237,20 @@ pub struct RwkvForecastGroup {
     pub new_done_today: u32,
 }
 
+/// A selected study tree shares limits between its decks, unlike independent
+/// limit groups in a search-only Curve simulation.
+pub struct RwkvForecastDeckLimits {
+    pub decks: Vec<Deck>,
+    pub configs: std::collections::HashMap<DeckConfigId, DeckConfig>,
+    pub today: u32,
+}
+
 pub struct RwkvWorkloadForecastConfig {
     pub days: u32,
     pub paths: u32,
     pub seed: u32,
     pub groups: Vec<RwkvForecastGroup>,
+    pub deck_limits: Option<RwkvForecastDeckLimits>,
     /// Limits of groups missing from `groups`.
     pub default_review_limit: u32,
     pub default_new_limit: u32,
