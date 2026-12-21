@@ -39,7 +39,7 @@ repeated here unless they materially affect a fork feature.
 
 #### New Features
 
-- **Beta updates.** Turn on **Include beta releases** in **Preferences → Appearance → Updates** to try betas. Choose **Skip this beta** to stop reminders for that beta and get a new prompt when it becomes stable.
+- **Beta updates.** Turn on **Include beta releases** in **Preferences → Appearance → Updates** to try betas. Choose **Later** to be reminded again, or **Skip this beta** to stop reminders for that beta and get a new prompt when it becomes stable.
 
 #### Fixes
 
