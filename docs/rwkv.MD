@@ -2565,10 +2565,11 @@ work without the add-on. Opening the dashboard does not trigger a replay.
 **Daily recall** plots the last 30 study days, using the collection's day boundary.
 Each observation covers either that day's graded answers or the last N graded
 answers through the end of that day, including earlier days when needed.
-Actual recall includes same-day and filtered reviews. The estimate averages
-available RWKV predictions in that window. The displayed counts show coverage.
-The gap is actual minus predicted recall in percentage points and stays blank
-when no estimate is available.
+When the window contains RWKV predictions, actual recall and mean predicted
+recall use the same answers. The gap is actual minus predicted recall in
+percentage points. The displayed counts show all graded answers and how many
+have predictions. If none have predictions, actual recall covers all graded
+answers and the prediction and gap stay blank.
 
 **Calibration** and **UM+** compare the same eligible reviews with predictions
 from both models. Calibration groups predictions separately for each model and

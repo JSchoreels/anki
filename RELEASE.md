@@ -43,6 +43,7 @@ repeated here unless they materially affect a fork feature.
 
 #### Fixes
 
+- **RWKV dashboard.** Daily recall now compares actual and predicted recall on the same reviews, so answers without predictions no longer skew the gap.
 - **Calibration.** Fixed a stall when running **Prepare Calibration Data** from Deck Options or the RWKV dashboard. Both now show validation progress for each FSRS preset, then the number of reviews processed and estimated time remaining during RWKV replay.
 
 <details>

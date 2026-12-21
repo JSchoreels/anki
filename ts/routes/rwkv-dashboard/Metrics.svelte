@@ -211,7 +211,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             {#if !gapOnly}
                 <div>
                     <span class="key">{tr.statisticsRwkvRecall()}</span>
-                    <b>{percent.format(row.remembered / row.count)}</b>
+                    <b>{percent.format(row.actual)}</b>
                 </div>
                 <div>
                     <span class="key gold dash">{tr.statisticsRwkvPredicted()}</span>

@@ -45,12 +45,13 @@ test("daily recall switches between days and review windows, and isolates the ga
         day: n - 3,
         date: "2026-12-0" + n,
         start: "2026-12-0" + n,
-        count: 100,
-        remembered: 87 + n,
-        predictions: 90,
+        count: 120,
+        actual: (87 + n) / 100,
+        predictions: 100,
         forecast: 0.88,
     }));
     await send(page, { phase: "loaded", daily });
+    await expect(page.getByText("90.0%")).toBeVisible();
     await expect(page.getByText("+2.0 pp")).toBeVisible();
     await expect(page.locator("path.series")).toHaveCount(2);
     await page.getByRole("button", { name: "Previous observation" }).click();

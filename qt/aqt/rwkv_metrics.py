@@ -84,6 +84,7 @@ class ReviewMetrics:
         self._days: list[date] = []
         self._ends: list[int] = []
         self._successes = array("I", [0])
+        self._matched_successes = array("I", [0])
         self._predictions = array("I", [0])
         self._probabilities = array("d", [0])
         self._rwkv = [_Bin() for _ in range(20)]
@@ -98,6 +99,9 @@ class ReviewMetrics:
             self._ends.append(0)
         self._ends[-1] = len(self._successes)
         self._successes.append(self._successes[-1] + remembered)
+        self._matched_successes.append(
+            self._matched_successes[-1] + (remembered and rwkv is not None)
+        )
         self._predictions.append(self._predictions[-1] + (rwkv is not None))
         self._probabilities.append(self._probabilities[-1] + (rwkv or 0))
         if rwkv is None or fsrs is None:
@@ -129,13 +133,17 @@ class ReviewMetrics:
             end = self._ends[i]
             start = max(0, end - window) if window else (self._ends[i - 1] if i else 0)
             predictions = self._predictions[end] - self._predictions[start]
+            # Compare the same answers, but keep standalone recall without a forecast.
+            successes = self._matched_successes if predictions else self._successes
+            count = end - start
+            actual = (successes[end] - successes[start]) / (predictions or count)
             result.append(
                 {
                     "day": offset,
                     "date": day.isoformat(),
                     "start": self._days[bisect_right(self._ends, start)].isoformat(),
-                    "count": end - start,
-                    "remembered": self._successes[end] - self._successes[start],
+                    "count": count,
+                    "actual": actual,
                     "predictions": predictions,
                     "forecast": (self._probabilities[end] - self._probabilities[start])
                     / predictions

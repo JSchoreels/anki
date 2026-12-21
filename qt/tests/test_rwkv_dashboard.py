@@ -266,6 +266,21 @@ def test_dashboard_opens_one_nonmodal_window_with_native_controls(
             dialog.close()
 
 
+def test_daily_recall_compares_only_answers_with_rwkv_predictions() -> None:
+    day = date(2025, 1, 1)
+    metrics = ReviewMetrics(day)
+    metrics.add(day, True, 0.4, None)
+    metrics.add(day, False, 0.4, None)
+    metrics.add(day, False, None, None)
+    metrics.add(day, False, None, None)
+
+    row = metrics.daily()[0]
+    assert row["count"] == 4
+    assert row["predictions"] == 2
+    assert row["actual"] == 0.5
+    assert row["forecast"] == pytest.approx(0.4)
+
+
 def test_daily_windows_include_partial_days_and_history_before_plot() -> None:
     today = date(2026, 12, 12)
     metrics = ReviewMetrics(today)
@@ -275,14 +290,16 @@ def test_daily_windows_include_partial_days_and_history_before_plot() -> None:
     metrics.add(today, True, None, None)
     daily = metrics.daily()
     assert [row["day"] for row in daily] == [-2, 0]
+    assert daily[-1]["actual"] == 1.0
     assert daily[-1]["forecast"] is None
+    assert daily[0]["actual"] == 0.5
     assert daily[0]["forecast"] == pytest.approx(0.8)
     assert metrics.daily(2)[-1] == {
         "day": 0,
         "date": "2026-12-12",
         "start": "2026-12-10",
         "count": 2,
-        "remembered": 1,
+        "actual": 0.0,
         "predictions": 1,
         "forecast": pytest.approx(0.9),
     }
