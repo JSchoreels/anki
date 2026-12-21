@@ -441,6 +441,21 @@ fn rwkv_retrievability_order_requires_min_intervening_reviews() -> Result<()> {
     assert!(col.queue_as_ids(deck.id).is_empty());
     assert_eq!(col.counts(), [0, 0, 0]);
 
+    // The same published count stops applying once the answer is from an
+    // earlier study day.
+    let day_start = timing.next_day_at.adding_secs(-86_400);
+    for (last_review, expected) in [
+        (day_start, vec![]),
+        (day_start.adding_secs(-1), vec![card_id]),
+    ] {
+        card.last_review_time = Some(last_review);
+        col.storage.update_card(&card)?;
+        col.clear_study_queues();
+        assert_eq!(col.queue_as_ids(deck.id), expected);
+    }
+    card.last_review_time = Some(timing.now);
+    col.storage.update_card(&card)?;
+
     col.set_rwkv_review_queue_score_entries(
         deck.id,
         HashMap::from([(

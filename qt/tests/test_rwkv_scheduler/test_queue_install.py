@@ -8,12 +8,15 @@ import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
 from anki import scheduler_pb2
+from anki.consts import CARD_TYPE_REV, QUEUE_TYPE_REV
+from anki.decks import DeckId
 from aqt import rwkv_scheduler
 from aqt.rwkv import (
     backend_access,
@@ -372,6 +375,62 @@ def test_set_rwkv_review_queue_scores_includes_revlog_intervening_reviews_for_de
     assert scores_by_card_id[2].intervening_reviews == 0
     assert scores_by_card_id[1].intervening_reviews == 1
     assert not scores_by_card_id[3].HasField("intervening_reviews")
+
+
+def test_default_repeat_minimum_blocks_a_small_deck_only_until_the_next_day(
+    tmp_path: Path,
+) -> None:
+    from anki.collection import Collection
+
+    col = Collection(str(tmp_path / "collection.anki2"))
+    try:
+        # A saved preset reaches the reviewer through the legacy dictionary.
+        config = col.decks.config_dict_for_deck_id(DeckId(1))
+        config["rwkvReviewInstantOrderEnabled"] = True
+        col.decks.update_config(config)
+        reviewer = SimpleNamespace(mw=SimpleNamespace(col=col))
+        day_start = col.sched._timing_today().next_day_at - 86_400
+
+        card_ids = []
+        for _ in range(3):
+            notetype = col.models.by_name("Basic")
+            assert notetype is not None
+            note = col.new_note(notetype)
+            note["Front"] = "question"
+            col.add_note(note, DeckId(1))
+            card_ids.append(note.cards()[0].id)
+
+        def offered(answered_from: int) -> tuple[int, int]:
+            col.db.execute("delete from revlog")
+            for index, card_id in enumerate(card_ids):
+                card = col.get_card(card_id)
+                card.type = CARD_TYPE_REV
+                card.queue = QUEUE_TYPE_REV
+                card.ivl = card.due = 30
+                card.last_review_time = answered_from + index
+                col.update_card(card)
+                col.db.execute(
+                    "insert into revlog values (?, ?, 0, 4, 30, 0, 2500, 1000, 0)",
+                    (answered_from + index) * 1000,
+                    card_id,
+                )
+            scores = [(card_id, 0.4) for card_id in card_ids]
+            assert queue_publish._set_rwkv_review_queue_scores(reviewer, 1, scores)
+            assert queue_publish._set_rwkv_deck_count_scores(reviewer, 1, scores)
+            queued = col._backend.get_queued_cards(
+                fetch_limit=10,
+                intraday_learning_only=False,
+                skip_scheduling_states=True,
+            )
+            tree = col.sched.deck_due_tree(DeckId(1))
+            assert tree is not None
+            return len(queued.cards), tree.review_count
+
+        # Answers 10 seconds before the rollover still count as the day before.
+        assert offered(day_start - 10) == (3, 3)
+        assert offered(day_start) == (0, 0)
+    finally:
+        col.close()
 
 
 def test_set_rwkv_review_queue_scores_includes_target_retention() -> None:

@@ -1094,6 +1094,7 @@ impl RwkvInference {
                 let eligible_learning = |index: usize, min_intervening| {
                     let candidate = candidate(index);
                     rwkv_repeat_spacing_eligibility(
+                        candidate.reviewed_today,
                         candidate.elapsed_seconds,
                         min_intervening,
                         config.min_elapsed_secs,

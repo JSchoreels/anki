@@ -44,12 +44,14 @@ repeated here unless they materially affect a fork feature.
 #### Fixes
 
 - **Calibration.** Fixed a stall when running **Prepare Calibration Data** from Deck Options or the RWKV dashboard. Both now show validation progress for each FSRS preset, then the number of reviews processed and estimated time remaining during RWKV replay.
+- **RWKV-Instant repeat spacing.** Presets left at the default now apply the minimum of 5 other reviews before a repeat, as Deck Options shows. That minimum now resets each study day, so cards in small decks no longer stay blocked when there is nothing else to review ([#38](https://github.com/JSchoreels/anki/issues/38), [#42](https://github.com/JSchoreels/anki/issues/42)).
 
 <details>
 <summary><strong>Technical details</strong></summary>
 
 - Installed and portable editions check for stable releases by default. Automatic and manual checks use GitHub’s prerelease flag to label updates, even when a stable fork build has an upstream beta suffix. Manual checks can offer skipped betas again. Promoting an installed build to stable does not trigger a reinstall.
 - FSRS and RWKV now use a window function to find the latest eligible prediction for each review. With stale SQLite statistics, the old join could rescan the cache for every fold. On a synthetic 2,000-review cache with stale statistics, the fold lookup fell from about 1.2 seconds to 2 milliseconds for each model.
+- The legacy preset dictionary reported RWKV-Instant’s default repeat minimums as 0. It now omits them at their defaults, so Python code and add-ons use 5 reviews and 30 seconds. The review minimum applies only to cards last answered in the current study day, in review and learning queues, deck counts, `is:due` searches, filtered decks and forecasts. The minimum time still applies across day rollover.
 
 </details>
 
