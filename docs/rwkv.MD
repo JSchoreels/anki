@@ -2077,6 +2077,21 @@ on either side of the mean, clipped to the simulated extremes recovered from
 the 1st, 50th and 99th percentiles. With five or seven Curve paths, the dashed
 line is the median and the shading spans the 5th to 95th percentiles.
 
+**Average R of reviews** and **Total memorized** are levels, not counts, so the
+graph zooms in on their range and does not add up the days. The header shows
+average R over the period, weighted by reviews done, and the change in memorized
+cards from the end of today. Days without reviews have no average R.
+
+**Maximum reviews/day** replaces the review limits for one projection without
+changing the collection. It covers every preset, deck override and today-only
+limit in the forecast, so no subdeck keeps a lower limit. With a selected study
+deck, the limits of the decks above it are lifted. With **All Decks**, the limit
+is shared by all deck trees. Reviews already done today count toward it. Daily
+minimums, new-card limits and the options that let new cards or same-day reviews
+ignore the review limit keep working as configured. With an override, Curve uses
+the shared limit tree even without a study deck, so parent new-card limits apply
+too.
+
 **Instant algorithm.** When the search includes a deck studied with
 RWKV-Instant, each path starts from the resident Instant model state and
 simulates the actual matched cards. Each simulated day samples one complete
@@ -2203,15 +2218,17 @@ paths (linear interpolation between sorted values).
   graph then. Check `hasattr(aqt.rwkv_scheduler, "forecast_rwkv_workload")`
   first for older builds.
 - `forecast_rwkv_workload(*, mw=None, search="", study_deck_id=None, days=30, paths=200, seed=0,
-  state_update_interval=1, fast=False, max_interval=36500, progress=None,
-  cancel_event=None) -> dict`: blocking; run it off the UI thread. For Curve,
+  state_update_interval=1, fast=False, max_interval=36500, review_limit=None,
+  include_memorized=False, progress=None, cancel_event=None) -> dict`: blocking; run it off the UI thread. For Curve,
   `fast=True`
   takes RWKV intervals from the selected grade's curve alone (no grade-order
   check over all four grades), about 1.5x faster; see Speed. `search` is
   an Anki search (`""` = whole collection; SSE can pass `cid:1,2,3`). An optional
   `study_deck_id` restricts the search to that deck and its descendants and
   selects the study preset and limit tree without switching decks in Anki. `days`
-  1..365, `paths` 1..2000. `progress(current_path, total_paths)` is called as
+  1..365, `paths` 1..2000. `review_limit` (0..9999) replaces the maximum reviews
+  per day as described above. `include_memorized=True` also scores every studied
+  card at the end of each simulated day. `progress(current_path, total_paths)` is called as
   paths finish; setting `cancel_event` stops the run with an exception. Raises
   `ValueError` when the RWKV state cache is not ready.
 - `start_rwkv_workload_forecast(mw, **same keyword arguments) -> progress dict`,
@@ -2237,7 +2254,8 @@ paths (linear interpolation between sorted values).
   "daily": [
     {"day": 0,
      "due": {"mean": 0, "p1": 0, "p5": 0, "p50": 0, "p95": 0, "p99": 0},
-     "done": {...}, "new": {...}, "lapses": {...}, "seconds": {...}}
+     "done": {...}, "new": {...}, "lapses": {...}, "seconds": {...},
+     "recall": {...}, "memorized": null}
   ],
   "groups": [
     {"deck_id": 1, "due_mean": [...], "done_mean": [...], "new_mean": [...]}
@@ -2257,6 +2275,14 @@ Units and meaning, per day (`day` 0 = today, then tomorrow, ...):
   learning and relearning, with R- and grade-adjusted historical durations for
   review answers; Curve uses
   the per-grade time model for reviews and new cards.
+- `recall`: average predicted recall just before each card's first review of the
+  day, from 0 to 1. New cards, learning steps and same-day repeats are excluded.
+  Paths without such a review are left out, and the value is `null` when no path
+  has one.
+- `memorized`: predicted recall summed over all studied cards in the forecast at
+  the end of the day, including cards introduced or suspended as leeches during
+  the simulation. Forecasts with Instant decks use the Instant prediction for
+  all cards. It is `null` unless `include_memorized` is set.
 - `groups`: per deck (limit group), the mean over paths of due, done and new
   per day (no bands).
 
@@ -2382,7 +2408,8 @@ The API adds `scenario_kind: "stratified"`, `scenario_history_days` and
 `scenario_bias_sd` when calibration succeeds, and `scenario_daily`; each
 metric's array has one value per path, ordered from the lowest to the highest
 answer outcome (`[lower, central, higher]` for three paths), and the central
-scenario is at index `(paths - 1) / 2`. In a partial result, a path that has not
+scenario is at index `(paths - 1) / 2`. A path's `recall` is `null` on a day
+without reviews. In a partial result, a path that has not
 reported that day yet is `null`; a day appears once its central path reports. `daily`
 and `groups` retain their existing summary format; consumers should use the
 middle scenario for the central line rather than assume it is the median. If

@@ -57,7 +57,7 @@ test(
         await expect(deck).toHaveValue("1");
         await page.getByRole("searchbox").fill("tag:French");
         await page.getByRole("button", { name: "Run projection" }).click();
-        await expect.poll(() => calls(page)).toContain("rwkv:workload:7:3:1:tag:French");
+        await expect.poll(() => calls(page)).toContain("rwkv:workload:7:3:1::tag:French");
         await expect(deck).toBeDisabled();
 
         const scenario_daily = [10, 25, 16, 20, 12, 14, 17].map((n, day) => ({
@@ -89,9 +89,53 @@ test(
         await expect(page.getByText(/Total over/)).toHaveCount(0);
         await page.getByRole("combobox", { name: "Days" }).selectOption("14");
         await page.getByRole("button", { name: "Run projection" }).click();
-        await expect.poll(() => calls(page)).toContain("rwkv:workload:14:3::tag:French");
+        await expect.poll(() => calls(page)).toContain("rwkv:workload:14:3:::tag:French");
         await page.getByRole("button", { name: "Cancel" }).click();
         await expect.poll(() => calls(page)).toContain("rwkv:cancel");
+    },
+);
+
+test(
+    "a review limit is sent with the projection, and recall and memorized have their own scale",
+    async ({ page }, testInfo) => {
+        await page.getByRole("button", { name: "Workload" }).click();
+        const run = page.getByRole("button", { name: "Run projection" });
+        const limit = page.getByRole("spinbutton", { name: "Maximum reviews/day" });
+        await expect(limit).toHaveAttribute("placeholder", "Deck limits");
+        await page.getByRole("combobox", { name: "Deck", exact: true }).selectOption("1");
+        await limit.fill("10000");
+        await run.click();
+        expect((await calls(page)).filter((call) => call.startsWith("rwkv:workload"))).toEqual([]);
+        await limit.fill("150");
+        await run.click();
+        await expect.poll(() => calls(page)).toContain("rwkv:workload:7:3:1:150:");
+        await expect(limit).toBeDisabled();
+
+        const scenario_daily = Array.from({ length: 7 }, (_, day) => ({
+            day,
+            done: day === 3 ? [0, 0, 0] : [150, 150, 150],
+            recall: day === 3 ? [null, null, null] : [0.86, 0.88 + day / 1000, 0.9],
+            memorized: [9000 + day * 10, 9010 + day * 20, 9020 + day * 30],
+        }));
+        const result = { paths: 3, days: 7, scenario_daily, daily: [] };
+        await send(page, { workload: { phase: "complete", result } });
+        const metric = page.getByRole("combobox", { name: "Workload" });
+        await metric.selectOption("recall");
+        await expect(page.getByText(/Average over/)).toContainText("88.3%");
+        await expect(page.getByText(/just before each review/)).toBeVisible();
+        const next = page.getByRole("button", { name: "Next observation" });
+        for (let i = 0; i < 3; i++) {
+            await next.click();
+        }
+        // Day 3 has no reviews, so the next point is day 4.
+        await expect(page.getByText(/Central scenario/)).toContainText("88.4%");
+        await page.screenshot({ path: testInfo.outputPath("recall.png") });
+
+        await metric.selectOption("memorized");
+        await expect(page.getByText(/Central scenario/)).toContainText("9,090");
+        await expect(page.getByText(/Change from the end of today/)).toContainText("+120 (+60 – +180)");
+        await expect(page.getByRole("img", { name: "Total memorized" })).not.toContainText("8,000");
+        await page.screenshot({ path: testInfo.outputPath("memorized.png") });
     },
 );
 
@@ -104,7 +148,7 @@ test("a failed projection can be retried with a narrower search", async ({ page 
     await page.getByRole("combobox", { name: "Deck", exact: true }).selectOption("1");
     await page.getByRole("combobox", { name: "Paths" }).selectOption("5");
     await run.click();
-    await expect.poll(() => calls(page)).toContain("rwkv:workload:7:5:1:");
+    await expect.poll(() => calls(page)).toContain("rwkv:workload:7:5:1::");
     const done = { mean: 12, p1: 2, p5: 3, p50: 10, p95: 20, p99: 21 };
     const daily = Array.from({ length: 7 }, (_, day) => ({ day, done }));
     await send(page, { workload: { phase: "complete", result: { days: 7, paths: 5, daily } } });

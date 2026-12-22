@@ -51,10 +51,63 @@ pub(super) struct ForecastPath {
     pub new: Vec<u32>,
     pub lapses: Vec<u32>,
     pub seconds: Vec<f32>,
+    /// Average predicted recall of the day's reviews, if there were any.
+    pub recall: Vec<Option<f32>>,
+    /// Predicted recall summed over all studied cards, if requested.
+    pub memorized: Vec<Option<f32>>,
     /// Per group: due, done and new counts per day.
     pub group_days: Vec<[Vec<u32>; 3]>,
     pub total_cost: f32,
     pub review_count: u32,
+}
+
+impl ForecastPath {
+    pub(super) fn new(days: usize, groups: usize) -> Self {
+        Self {
+            due: vec![0; days],
+            done: vec![0; days],
+            new: vec![0; days],
+            lapses: vec![0; days],
+            seconds: vec![0.0; days],
+            recall: vec![None; days],
+            memorized: vec![None; days],
+            group_days: (0..groups)
+                .map(|_| [vec![0; days], vec![0; days], vec![0; days]])
+                .collect(),
+            total_cost: 0.0,
+            review_count: 0,
+        }
+    }
+
+    pub(super) fn day_values(&self, day: usize) -> RwkvForecastDayValues {
+        [
+            Some(self.due[day] as f32),
+            Some(self.done[day] as f32),
+            Some(self.new[day] as f32),
+            Some(self.lapses[day] as f32),
+            Some(self.seconds[day]),
+            self.recall[day],
+            self.memorized[day],
+        ]
+    }
+}
+
+/// Averages the predicted recall of one day's reviews.
+#[derive(Default)]
+pub(super) struct DayRecall {
+    sum: f64,
+    reviews: u32,
+}
+
+impl DayRecall {
+    pub(super) fn add(&mut self, recall: f32) {
+        self.sum += f64::from(recall);
+        self.reviews += 1;
+    }
+
+    pub(super) fn average(&self) -> Option<f32> {
+        (self.reviews > 0).then(|| (self.sum / f64::from(self.reviews)) as f32)
+    }
 }
 
 struct ForecastRun<'a> {
@@ -294,18 +347,7 @@ impl RwkvInference {
                 memory: card.memory,
             })
             .collect::<Vec<_>>();
-        let mut path = ForecastPath {
-            due: vec![0; days],
-            done: vec![0; days],
-            new: vec![0; days],
-            lapses: vec![0; days],
-            seconds: vec![0.0; days],
-            group_days: (0..run.group_ids.len())
-                .map(|_| [vec![0; days], vec![0; days], vec![0; days]])
-                .collect(),
-            total_cost: 0.0,
-            review_count: 0,
-        };
+        let mut path = ForecastPath::new(days, run.group_ids.len());
         let needs_recall_order = matches!(
             config.review_order,
             ReviewCardOrder::RetrievabilityAscending
@@ -367,6 +409,7 @@ impl RwkvInference {
             due_indexes.extend(due_new);
             run.apply_limits(day, &cards, &mut due_indexes)?;
 
+            let mut day_recall = DayRecall::default();
             let mut offset = 0;
             while offset < due_indexes.len() {
                 let until_update =
@@ -440,6 +483,10 @@ impl RwkvInference {
                     } else {
                         path.done[day] += 1;
                         path.group_days[group][1][day] += 1;
+                        day_recall.add(valid_probability_or_default(
+                            predictions[position].retrievability,
+                            card.retention,
+                        ));
                         if *ease == 1 {
                             path.lapses[day] += 1;
                         }
@@ -513,6 +560,18 @@ impl RwkvInference {
                     }
                 }
                 offset += chunk_len;
+            }
+            path.recall[day] = day_recall.average();
+            if config.include_memorized {
+                let queries = cards
+                    .iter()
+                    .filter(|card| !card.card.is_new)
+                    .map(|card| {
+                        simulation_query_input_for_card(&card.card, card.retention, day_i64)
+                    })
+                    .collect::<Vec<_>>();
+                let predictions = self.workload_query_predictions_for_inputs(&queries, &states);
+                path.memorized[day] = Some(memorized_from_workload_predictions(&predictions).0);
             }
         }
         Ok(path)
@@ -691,6 +750,10 @@ pub(super) fn summarize_forecast(
             .collect::<Vec<_>>();
         forecast_band(&mut values)
     };
+    let known_band = |values: &dyn Fn(&ForecastPath) -> Option<f32>| {
+        let mut values = paths.iter().filter_map(values).collect::<Vec<_>>();
+        (!values.is_empty()).then(|| forecast_band(&mut values))
+    };
     let days_out = (0..days as usize)
         .map(|day| RwkvForecastDay {
             day: day as u32,
@@ -699,6 +762,8 @@ pub(super) fn summarize_forecast(
             new: band(day, &|path, day| path.new[day] as f32),
             lapses: band(day, &|path, day| path.lapses[day] as f32),
             seconds: band(day, &|path, day| path.seconds[day]),
+            recall: known_band(&|path| path.recall[day]),
+            memorized: known_band(&|path| path.memorized[day]),
         })
         .collect();
     let groups = group_ids
@@ -812,6 +877,9 @@ mod tests {
             new: vec![0, 1],
             lapses: vec![0, 0],
             seconds: vec![due as f32 * 10.0, 0.0],
+            // Only the first path has no review on day 0.
+            recall: vec![(due > 0).then_some(0.9), None],
+            memorized: vec![None, Some(due as f32)],
             group_days: vec![[vec![due, due * 2], vec![due, due], vec![0, 1]]],
             total_cost: 0.0,
             review_count: 0,
@@ -823,6 +891,10 @@ mod tests {
         assert_eq!(output.days[0].due.p95, 95.0);
         assert_eq!(output.days[1].due.p99, 198.0);
         assert_eq!(output.days[0].seconds.mean, 500.0);
+        assert_eq!(output.days[0].recall.unwrap().mean, 0.9);
+        assert_eq!(output.days[1].recall, None);
+        assert_eq!(output.days[0].memorized, None);
+        assert_eq!(output.days[1].memorized.unwrap().p50, 50.0);
         assert_eq!(output.groups[0].group, 7);
         assert_eq!(output.groups[0].new_mean, vec![0.0, 1.0]);
     }
@@ -945,6 +1017,7 @@ mod tests {
             suspend_after_lapses: None,
             state_update_interval: 1,
             single_step_answers: false,
+            include_memorized: false,
             review_model: review_model(),
         }
     }
@@ -1053,6 +1126,47 @@ mod tests {
                 assert!(band.p50 <= band.p95 && band.p95 <= band.p99);
             }
         }
+    }
+
+    #[test]
+    fn recall_and_memorized_follow_the_simulated_reviews() {
+        let Some((inference, inputs)) = forecast_fixture(12) else {
+            return;
+        };
+        let run = |include_memorized: bool, review_limit: u32| {
+            let mut config = forecast_config(10, 3, 5, ReviewCardOrder::Day);
+            config.default_review_limit = review_limit;
+            config.default_new_limit = 0;
+            config.include_memorized = include_memorized;
+            inference
+                .forecast_workload_from_warm_up(
+                    forecast_cards(&inputs, 0.9, |_| RwkvForecastScheduler::Rwkv, |_| 0),
+                    config,
+                    &mut |_, _| Ok(()),
+                )
+                .unwrap()
+        };
+        let studied = run(true, 9_999);
+        for day in &studied.days {
+            assert_eq!(day.recall.is_some(), day.done.p99 > 0.0);
+            if let Some(recall) = day.recall {
+                assert!(recall.p1 > 0.0 && recall.p99 <= 1.0);
+            }
+            // Twelve cards were reviewed before. The new ones stay unseen.
+            let memorized = day.memorized.unwrap();
+            assert!(memorized.p1 > 0.0 && memorized.p99 <= 12.0);
+        }
+        // Scoring all cards must not affect the simulated answers.
+        let mut unscored = studied.clone();
+        for day in &mut unscored.days {
+            day.memorized = None;
+        }
+        assert_eq!(run(false, 9_999), unscored);
+
+        let skipped = run(true, 0);
+        assert!(skipped.days.iter().all(|day| day.recall.is_none()));
+        let end = |output: &RwkvWorkloadForecastOutput| output.days[9].memorized.unwrap().mean;
+        assert!(end(&skipped) < end(&studied));
     }
 
     #[test]

@@ -20,6 +20,7 @@ use super::instant_forecast_sampling::PREVIEW_LIMIT;
 use super::instant_forecast_sampling::STRATIFIED_PATH_COUNTS;
 use super::workload_comparison::paired_grade;
 use super::workload_forecast::summarize_forecast;
+use super::workload_forecast::DayRecall;
 use super::workload_forecast::ForecastPath;
 use super::*;
 use crate::deckconfig::DeckConfig;
@@ -102,7 +103,7 @@ struct InstantPathStates<'a> {
 
 struct InstantPathProgress<'a> {
     check_cancel: &'a mut dyn FnMut() -> io::Result<()>,
-    report_day: &'a mut dyn FnMut(u32, [f32; 5]) -> io::Result<()>,
+    report_day: &'a mut dyn FnMut(u32, RwkvForecastDayValues) -> io::Result<()>,
 }
 
 struct InstantCard {
@@ -524,7 +525,7 @@ impl RwkvInference {
         inputs: Vec<RwkvInstantForecastCard>,
         config: RwkvInstantForecastConfig,
         progress: &mut dyn FnMut(u32, u32) -> io::Result<()>,
-        day_progress: &mut dyn FnMut(u32, u32, [f32; 5]) -> io::Result<()>,
+        day_progress: &mut dyn FnMut(u32, u32, RwkvForecastDayValues) -> io::Result<()>,
     ) -> io::Result<RwkvWorkloadForecastOutput> {
         self.forecast_with_curve(inputs, config, None, progress, day_progress)
     }
@@ -535,7 +536,7 @@ impl RwkvInference {
         config: RwkvInstantForecastConfig,
         separate_curve: Option<&Self>,
         progress: &mut dyn FnMut(u32, u32) -> io::Result<()>,
-        day_progress: &mut dyn FnMut(u32, u32, [f32; 5]) -> io::Result<()>,
+        day_progress: &mut dyn FnMut(u32, u32, RwkvForecastDayValues) -> io::Result<()>,
     ) -> io::Result<RwkvWorkloadForecastOutput> {
         if !(1..=365).contains(&config.days) || !(1..=2000).contains(&config.paths) {
             return Err(io::Error::new(
@@ -623,7 +624,7 @@ impl RwkvInference {
         .min(config.paths as usize);
         enum Message {
             Heartbeat,
-            Day(u32, u32, [f32; 5]),
+            Day(u32, u32, RwkvForecastDayValues),
             Finished(u32, io::Result<(ForecastPath, u32)>),
         }
         let next_path = AtomicUsize::new(0);
@@ -765,15 +766,7 @@ impl RwkvInference {
                     .iter()
                     .map(|path| {
                         (0..config.days as usize)
-                            .map(|day| {
-                                [
-                                    path.due[day] as f32,
-                                    path.done[day] as f32,
-                                    path.new[day] as f32,
-                                    path.lapses[day] as f32,
-                                    path.seconds[day],
-                                ]
-                            })
+                            .map(|day| path.day_values(day))
                             .collect()
                     })
                     .collect(),
@@ -883,18 +876,7 @@ impl RwkvInference {
                 kappa,
             )
         });
-        let mut output = ForecastPath {
-            due: vec![0; days],
-            done: vec![0; days],
-            new: vec![0; days],
-            lapses: vec![0; days],
-            seconds: vec![0.0; days],
-            group_days: (0..group_ids.len())
-                .map(|_| [vec![0; days], vec![0; days], vec![0; days]])
-                .collect(),
-            total_cost: 0.0,
-            review_count: 0,
-        };
+        let mut output = ForecastPath::new(days, group_ids.len());
         // Card indexes in ascending order for queues 0 (new), 1 (intraday
         // learning), 2 (review) and 3 (interday learning). A card's queue only
         // changes when it is answered, so these replace full scans of `cards`.
@@ -947,6 +929,7 @@ impl RwkvInference {
             let mut new_answered = 0usize;
             let mut main_answered = 0usize;
             let mut answer_stratum = None;
+            let mut day_recall = DayRecall::default();
             // Except when gathering by retrievability, new-card ordering only
             // depends on the day, seed and immutable card metadata. Answering
             // a new card removes it from this order; it never becomes new again.
@@ -1398,8 +1381,9 @@ impl RwkvInference {
                             output.review_count += 1;
                             output.done[day] += 1;
                             output.group_days[group_index][1][day] += 1;
-                            if ease == 1 && !reviewed_today {
-                                output.lapses[day] += 1;
+                            if !reviewed_today {
+                                day_recall.add(model_recall);
+                                output.lapses[day] += u32::from(ease == 1);
                             }
                         }
                         3 => main_answered += 1,
@@ -1487,16 +1471,22 @@ impl RwkvInference {
             if let (Some(answer_stratum), Some(path)) = (&answer_stratum, stratum) {
                 answer_stratum.log_summary(path, day);
             }
-            report_day(
-                day as u32,
-                [
-                    output.due[day] as f32,
-                    output.done[day] as f32,
-                    output.new[day] as f32,
-                    output.lapses[day] as f32,
-                    output.seconds[day],
-                ],
-            )?;
+            output.recall[day] = day_recall.average();
+            if config.include_memorized {
+                check_cancel()?;
+                let queries = cards
+                    .iter()
+                    .filter(|card| !matches!(card.state, CardState::Normal(NormalState::New(_))))
+                    .map(|card| card.query(day as i64, day_start + DAY_MILLIS - 1))
+                    .collect::<Vec<_>>();
+                let memorized = self
+                    .instant_scores(&queries, &states)?
+                    .into_iter()
+                    .map(f64::from)
+                    .sum::<f64>();
+                output.memorized[day] = Some(memorized as f32);
+            }
+            report_day(day as u32, output.day_values(day))?;
         }
         times.log(seed, stratum, answers, path_started.elapsed());
         Ok((output, estimated))
@@ -1614,11 +1604,8 @@ fn increment_study_counts(
         .as_native_str()
         .to_owned();
     for deck in decks {
-        let ancestor = deck.name.as_native_str();
-        if name == ancestor
-            || name
-                .strip_prefix(ancestor)
-                .is_some_and(|suffix| suffix.starts_with('\u{1f}'))
+        // The joining root is above every deck, but not by name.
+        if deck.id == FORECAST_ROOT_DECK_ID || native_name_in_tree(&name, deck.name.as_native_str())
         {
             let common = &mut deck.common;
             if common.last_day_studied != today {

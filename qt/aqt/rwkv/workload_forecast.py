@@ -361,7 +361,7 @@ def _forecast_input_build(
     )
 
 
-def forecast_rwkv_workload(
+def forecast_rwkv_workload(  # noqa: PLR0913
     *,
     mw: object | None = None,
     search: str = "",
@@ -372,8 +372,12 @@ def forecast_rwkv_workload(
     state_update_interval: int = 1,
     fast: bool = False,
     max_interval: int = 36500,
+    review_limit: int | None = None,
+    include_memorized: bool = False,
     progress: RwkvWorkloadProgressCallback | None = None,
-    partial_progress: Callable[[dict[str, object], int, int, Sequence[float]], None]
+    partial_progress: Callable[
+        [dict[str, object], int, int, Sequence[float | None]], None
+    ]
     | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, object]:
@@ -383,7 +387,10 @@ def forecast_rwkv_workload(
     seeded answer paths of `days` days from the current RWKV state, each
     preset at its own desired retention (Dynamic DR included), scheduler and
     per-deck limits, and returns plain data: per day, mean/p1/p5/p50/p95/p99
-    of reviews due, reviews done, new cards, lapses and answer seconds.
+    of reviews due, reviews done, new cards, lapses, answer seconds and
+    average predicted recall. `review_limit` replaces the maximum reviews per
+    day of the whole forecast. `include_memorized` adds the predicted recall
+    summed over all studied cards, at the cost of scoring them all every day.
     """
 
     if mw is None:
@@ -396,6 +403,8 @@ def forecast_rwkv_workload(
         raise ValueError("forecast days must be 1..365")
     if not 1 <= paths <= 2000:
         raise ValueError("forecast paths must be 1..2000")
+    if review_limit is not None and not 0 <= review_limit <= 9999:
+        raise ValueError("forecast review limit must be 0..9999")
     reviewer = SimpleNamespace(mw=mw)
     if (
         not models.configure_reviewer_backend_from_environment()
@@ -437,6 +446,7 @@ def forecast_rwkv_workload(
         and col is not None
         and (
             study_deck_id is not None
+            or review_limit is not None
             or settings._rwkv_collection_config_state(reviewer).instant_enabled
         )
     ):
@@ -457,6 +467,11 @@ def forecast_rwkv_workload(
         )
     review_model = (
         None if instant_used else workload._rwkv_simulator_review_model(reviewer)
+    )
+    # Limits of the decks above an explicit study deck must not reduce the
+    # override. Without a study deck, the override caps the whole forecast.
+    limit_override = (
+        None if review_limit is None else (int(review_limit), study_deck_id)
     )
     start = time.monotonic()
     output: object = (paths, [], [], 0)
@@ -571,7 +586,7 @@ def forecast_rwkv_workload(
                             )
 
                     def report_day(
-                        path: int, day: int, values: Sequence[float]
+                        path: int, day: int, values: Sequence[float | None]
                     ) -> None:
                         workload._check_rwkv_workload_cancel(cancel_event)
                         operation.require_current()
@@ -623,6 +638,8 @@ def forecast_rwkv_workload(
                         precompute_next_card=precompute,
                         review_order=order,
                         review_model=history.review_model,
+                        review_limit=limit_override,
+                        include_memorized=include_memorized,
                         progress=report_progress,
                         **(
                             {
@@ -654,7 +671,11 @@ def forecast_rwkv_workload(
                     )
                 else:
                     deck_limits = None
-                    if study_deck_id is not None and scope and col is not None:
+                    if (
+                        (study_deck_id is not None or review_limit is not None)
+                        and scope
+                        and col is not None
+                    ):
                         deck_limits = (scope.decks, scope.deck_configs, col.sched.today)
                     output = forecast(
                         cards=cards,
@@ -672,6 +693,8 @@ def forecast_rwkv_workload(
                         state_update_interval=state_update_interval,
                         single_step_answers=bool(fast),
                         review_model=review_model,
+                        review_limit=limit_override,
+                        include_memorized=include_memorized,
                         progress=report_progress,
                     )
                 operation.require_current()
@@ -825,7 +848,10 @@ def start_rwkv_workload_forecast(
                 job.current, job.total = current, total
 
     def report_day(
-        metadata: dict[str, object], path: int, day: int, values: Sequence[float]
+        metadata: dict[str, object],
+        path: int,
+        day: int,
+        values: Sequence[float | None],
     ) -> None:
         with runtime_state._rwkv_workload_forecast_jobs_lock:
             if job.partial is None:

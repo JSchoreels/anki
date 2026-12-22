@@ -269,6 +269,7 @@ fn config(mode: &str, variant: &str, days: u32) -> RwkvInstantForecastConfig {
         stratified_bias_sd: 0.03,
         stratified_review_variance: 0.2,
         report_days: false,
+        include_memorized: env("INSTANT_BENCH_MEMORIZED", "0") == "1",
         seed: env("INSTANT_BENCH_SEED", "42").parse().unwrap(),
         decks: vec![
             deck(1, "Study", 1),

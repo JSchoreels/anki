@@ -1024,7 +1024,9 @@ def test_rsbridge_workload_and_forecast_use_the_warmed_state(
     )
     assert banded[0] == 9
     for day in banded[1]:
-        for band in day[1:]:
+        # Recall is missing on days without reviews, and memorized by default.
+        assert (day[6] is None) == (day[2][5] == 0) and day[7] is None
+        for band in filter(None, day[1:]):
             mean, p1, p5, p50, p95, p99 = band
             assert p1 <= p5 <= p50 <= p95 <= p99
             assert p1 <= mean <= p99

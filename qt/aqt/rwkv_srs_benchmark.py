@@ -1240,6 +1240,8 @@ class _RustRwkvRuntime:
         review_model: object,
         single_step_answers: bool = False,
         progress: Callable[[int, int], None] | None = None,
+        review_limit: tuple[int, int | None] | None = None,
+        include_memorized: bool = False,
     ) -> object:
         """Forecast daily workload bands from the resident warmed state."""
         forecast = getattr(self._process, "forecast_workload_from_warm_up", None)
@@ -1277,6 +1279,8 @@ class _RustRwkvRuntime:
                 _workload_bucket_probabilities(review_model),
                 progress,
                 deck_limits,
+                review_limit,
+                include_memorized,
             )
 
     def forecast_history_predictions(
@@ -1327,7 +1331,7 @@ class _RustRwkvRuntime:
         review_model: object,
         progress: Callable[[int, int], None] | None = None,
         scenario_sigma: float | None = None,
-        day_progress: Callable[[int, int, Sequence[float]], None] | None = None,
+        day_progress: Callable[[int, int, Sequence[float | None]], None] | None = None,
         stratified_answers: bool = False,
         stratified_scale: float = 1.0,
         stratified_bias_sd: float = 0.0,
@@ -1336,6 +1340,8 @@ class _RustRwkvRuntime:
             float, Sequence[tuple[float, float, float, float, float] | None]
         ]
         | None = None,
+        review_limit: tuple[int, int | None] | None = None,
+        include_memorized: bool = False,
     ) -> object:
         forecast = getattr(
             self._process, "forecast_instant_workload_from_warm_up", None
@@ -1400,33 +1406,17 @@ class _RustRwkvRuntime:
                 _workload_bucket_probabilities(review_model),
                 progress,
             )
-            if review_time_model is not None:
-                return forecast(
-                    *args,
-                    scenario_sigma,
-                    day_progress,
-                    stratified_answers,
-                    stratified_scale,
-                    stratified_bias_sd,
-                    stratified_review_variance,
-                    review_time_model,
-                )
-            if stratified_answers:
-                return forecast(
-                    *args,
-                    scenario_sigma,
-                    day_progress,
-                    True,
-                    stratified_scale,
-                    stratified_bias_sd,
-                    stratified_review_variance,
-                )
-            if day_progress is not None:
-                return forecast(*args, scenario_sigma, day_progress)
-            return (
-                forecast(*args, scenario_sigma)
-                if scenario_sigma is not None
-                else forecast(*args)
+            return forecast(
+                *args,
+                scenario_sigma,
+                day_progress,
+                stratified_answers,
+                stratified_scale,
+                stratified_bias_sd,
+                stratified_review_variance,
+                review_time_model,
+                review_limit,
+                include_memorized,
             )
 
     def snapshot(self, review_input: RwkvReviewInput) -> object:
