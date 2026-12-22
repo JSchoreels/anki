@@ -673,6 +673,9 @@ impl From<DeckConfig> for DeckConfSchema11 {
     fn from(c: DeckConfig) -> DeckConfSchema11 {
         let same_day_reviews_ignore_review_limit = c.inner.same_day_reviews_ignore_review_limit;
         let rwkv_review_enforce_grade_order = c.inner.rwkv_review_enforce_grade_order;
+        // The storage form clears these to 0, which here means no minimum.
+        let rwkv_review_min_intervening_reviews = c.inner.rwkv_review_min_intervening_reviews;
+        let rwkv_review_min_elapsed_secs = c.inner.rwkv_review_min_elapsed_secs;
         let rwkv_review_minimum_reviews_per_day = c.inner.rwkv_review_minimum_reviews_per_day;
         let rwkv_review_new_cards_ignore_minimum_reviews =
             c.inner.rwkv_review_new_cards_ignore_minimum_reviews;
@@ -805,8 +808,8 @@ impl From<DeckConfig> for DeckConfSchema11 {
             rwkv_review_refresh_on_exit: i.rwkv_review_refresh_on_exit,
             rwkv_review_allow_same_day_review: i.rwkv_review_allow_same_day_review,
             same_day_reviews_ignore_review_limit,
-            rwkv_review_min_intervening_reviews: i.rwkv_review_min_intervening_reviews,
-            rwkv_review_min_elapsed_secs: i.rwkv_review_min_elapsed_secs,
+            rwkv_review_min_intervening_reviews,
+            rwkv_review_min_elapsed_secs,
             rwkv_review_instant_order_enabled: i.rwkv_review_instant_order_enabled,
             rwkv_review_dynamic_preset_replay: i.rwkv_review_dynamic_preset_replay,
             rwkv_review_candidate_refresh_enabled: i.rwkv_review_candidate_refresh_enabled,
@@ -1139,6 +1142,36 @@ mod test {
         let serialized = serde_json::to_value(config)?;
         assert_eq!(serialized["rwkvReviewMinInterveningReviews"], json!(0));
         assert_eq!(serialized["rwkvReviewMinElapsedSecs"], json!(0));
+
+        // Presets are cleared for storage first, which must not turn the
+        // defaults into an explicit zero.
+        for (reviews, secs, expected) in [
+            (5, 30, (None, None)),
+            (0, 0, (Some(0), Some(0))),
+            (3, 90, (Some(3), Some(90))),
+        ] {
+            let mut config = DeckConfig::default();
+            config.inner.rwkv_review_min_intervening_reviews = reviews;
+            config.inner.rwkv_review_min_elapsed_secs = secs;
+            let serialized = serde_json::to_value(DeckConfSchema11::from(config))?;
+            let value = |key| serialized.get(key).and_then(Value::as_u64);
+            assert_eq!(
+                (
+                    value("rwkvReviewMinInterveningReviews"),
+                    value("rwkvReviewMinElapsedSecs")
+                ),
+                expected
+            );
+            let restored =
+                DeckConfig::from(serde_json::from_value::<DeckConfSchema11>(serialized)?);
+            assert_eq!(
+                (
+                    restored.inner.rwkv_review_min_intervening_reviews,
+                    restored.inner.rwkv_review_min_elapsed_secs
+                ),
+                (reviews, secs)
+            );
+        }
 
         Ok(())
     }

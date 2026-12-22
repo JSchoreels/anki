@@ -89,6 +89,13 @@ def prompt_and_install_github_update(
     dismiss.setText(
         tr.qt_misc_skip_beta() if release.prerelease else tr.qt_misc_update_later()
     )
+    if release.prerelease:
+        # Escape clicks the only negative button unless told otherwise, which
+        # would silence this beta for good.
+        later = msgbox.addButton(QMessageBox.StandardButton.Cancel)
+        assert later
+        later.setText(tr.qt_misc_update_later())
+        msgbox.setEscapeButton(later)
     msgbox.setDefaultButton(QMessageBox.StandardButton.Yes)
 
     def on_finished(_result: int) -> None:

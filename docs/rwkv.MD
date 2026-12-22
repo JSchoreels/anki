@@ -1300,7 +1300,10 @@ subject to Instant repeat spacing.
 reviews in the selected deck tree before the same card is admitted again, and
 `rwkv_review_min_elapsed_secs` can require that many seconds since the card's
 stored last review time. Both guards must be satisfied; setting either value
-to `0` removes that minimum.
+to `0` removes that minimum. The intervening-review minimum applies only while
+the card's last review is in the current study day. After day rollover it no
+longer withholds the card, so a small deck cannot run out of other cards to
+answer. The elapsed-seconds minimum still applies across rollover.
 
 While RWKV-Instant is enabled for the selected deck, these same spacing guards
 also apply to learning and relearning cards in that deck tree. They are checked

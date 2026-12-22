@@ -999,6 +999,7 @@ fn rwkv_review_score_eligibility_inner(
     }
 
     rwkv_repeat_spacing_eligibility(
+        metadata.reviewed_today,
         metadata.elapsed_secs_since_last_review,
         min_intervening_reviews,
         min_elapsed_secs,
@@ -1006,15 +1007,19 @@ fn rwkv_review_score_eligibility_inner(
     )
 }
 
+/// The minimum of other reviews only spaces repeats within one study day.
+/// Otherwise the last cards answered in a small deck could never return, as
+/// nothing else is left to answer.
 pub(crate) fn rwkv_repeat_spacing_eligibility(
+    reviewed_today: bool,
     elapsed_secs_since_last_review: Option<u32>,
     min_intervening_reviews: u32,
     min_elapsed_secs: u32,
     intervening_reviews: Option<u32>,
 ) -> RwkvReviewScoreEligibility {
-    let required_intervening_reviews =
-        (!rwkv_review_intervening_reviews_elapsed(intervening_reviews, min_intervening_reviews))
-            .then_some(min_intervening_reviews);
+    let required_intervening_reviews = (reviewed_today
+        && !rwkv_review_intervening_reviews_elapsed(intervening_reviews, min_intervening_reviews))
+    .then_some(min_intervening_reviews);
     let remaining_elapsed_secs = elapsed_secs_since_last_review
         .filter(|elapsed_secs| *elapsed_secs < min_elapsed_secs)
         .map(|elapsed_secs| min_elapsed_secs - elapsed_secs);

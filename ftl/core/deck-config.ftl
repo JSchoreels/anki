@@ -546,7 +546,8 @@ deck-config-rwkv-repeat-spacing-title = Minimum spacing between repeats
 deck-config-rwkv-repeat-spacing-tooltip =
     Before RWKV repeats a card, both minimums must be met: the number of other
     reviews in the selected deck tree and the time since the card's last review.
-    Set either value to 0 to remove that minimum.
+    The number of other reviews stops applying on the next study day. Set either
+    value to 0 to remove that minimum.
 deck-config-rwkv-repeat-reviews-unit =
     { $count ->
         [one] review

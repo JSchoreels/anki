@@ -204,13 +204,32 @@ def test_rwkv_learning_repeat_requires_both_minimums(
     assert scheduler(col).get_queued_cards_without_states().learning_count == 1
 
 
-def test_rwkv_learning_repeat_counts_only_answers_in_selected_deck_tree(
+def test_rwkv_learning_repeat_ignores_review_minimum_on_a_later_day(
     col: Collection,
 ) -> None:
     card = add_card(col)
     answer(col, CardAnswer.AGAIN)
     card.load()
-    card.last_review_time = int_time() - 3600
+    card.queue = QUEUE_TYPE_DAY_LEARN_RELEARN
+    card.due = scheduler(col).today
+    # Keeps another card selectable so the no-other-card relaxation does not apply.
+    add_card(col)
+
+    day_start = scheduler(col).day_cutoff - 86_400
+    for last_review_time, learning_count in [(day_start, 0), (day_start - 3600, 1)]:
+        card.last_review_time = last_review_time
+        col.update_card(card)
+        queued = scheduler(col).get_queued_cards_without_states()
+        assert queued.learning_count == learning_count
+
+
+def test_rwkv_learning_repeat_counts_only_answers_in_selected_deck_tree(
+    col: Collection,
+) -> None:
+    configure_repeat_guards(col, minimum_secs=0)
+    card = add_card(col)
+    answer(col, CardAnswer.AGAIN)
+    card.load()
     card.due = int_time() - 1
     col.update_card(card)
     # Keeps another card selectable so the no-other-card relaxation does not apply.
@@ -349,12 +368,12 @@ def test_counts_keeps_displayed_card_answerable_when_intraday_learning_sorts_fir
 def test_rwkv_learning_guards_follow_undo_and_redo_of_other_answers(
     col: Collection,
 ) -> None:
+    configure_repeat_guards(col, minimum_secs=0)
     card = add_card(col)
     answer(col, CardAnswer.AGAIN)
     card.load()
     card.queue = QUEUE_TYPE_DAY_LEARN_RELEARN
     card.due = scheduler(col).today
-    card.last_review_time = int_time() - 3600
     col.update_card(card)
     for _ in range(3):
         add_card(col)

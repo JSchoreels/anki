@@ -5,6 +5,7 @@ use super::main::MainQueueEntryKind;
 use super::CardQueues;
 use crate::card::CardQueue;
 use crate::prelude::*;
+use crate::scheduler::rwkv::card_reviewed_today;
 use crate::scheduler::rwkv::rwkv_repeat_spacing_eligibility;
 use crate::scheduler::rwkv::RwkvReviewScoreEligibility;
 
@@ -74,6 +75,7 @@ impl Collection {
         let intervening_reviews = self
             .storage
             .recent_rwkv_intervening_reviews(&deck_ids, guards.min_intervening_reviews)?;
+        let timing = self.timing_today()?;
         let now = TimestampSecs::now();
         let blocked_cards = |min_intervening_reviews| {
             cards
@@ -82,6 +84,7 @@ impl Collection {
                     matches!(card.queue, CardQueue::Learn | CardQueue::DayLearn)
                         && !matches!(
                             rwkv_repeat_spacing_eligibility(
+                                card_reviewed_today(card, timing),
                                 card.last_review_time
                                     .map(|last| now.elapsed_secs_since_clamped(last)),
                                 min_intervening_reviews,
@@ -122,19 +125,22 @@ mod test {
 
     #[test]
     fn repeat_spacing_requires_both_minimums_at_the_boundary() {
-        for (seconds, reviews, eligible) in [
-            (Some(89), Some(3), false),
-            (Some(90), Some(2), false),
-            (Some(90), Some(3), true),
-            (None, None, true),
+        for (reviewed_today, seconds, reviews, eligible) in [
+            (true, Some(89), Some(3), false),
+            (true, Some(90), Some(2), false),
+            (true, Some(90), Some(3), true),
+            // Only the minimum time carries over to the next study day.
+            (false, Some(90), Some(0), true),
+            (false, Some(89), Some(3), false),
+            (false, None, None, true),
         ] {
             assert_eq!(
                 matches!(
-                    rwkv_repeat_spacing_eligibility(seconds, 3, 90, reviews),
+                    rwkv_repeat_spacing_eligibility(reviewed_today, seconds, 3, 90, reviews),
                     RwkvReviewScoreEligibility::Eligible
                 ),
                 eligible,
-                "elapsed seconds: {seconds:?}, other reviews: {reviews:?}"
+                "today: {reviewed_today}, elapsed seconds: {seconds:?}, other reviews: {reviews:?}"
             );
         }
     }

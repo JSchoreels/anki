@@ -401,7 +401,7 @@ flowchart TD
 
     A -->|RWKV-Instant| I{"Allow same day review for<br/>(re)learning steps On?"}
     I -->|No| J["Same-day RWKV review repeat blocked"]
-    I -->|Yes| L{"Minimum other answers reached<br/>since this card's last answer?"}
+    I -->|Yes| L{"Minimum other answers reached<br/>since this card's last answer,<br/>or was that on an earlier study day?"}
     L -->|No| M["Wait for enough other answers"]
     L -->|Yes| N{"Minimum seconds elapsed<br/>since this card's last answer?"}
     N -->|No| O["Wait for enough elapsed time"]
@@ -411,6 +411,8 @@ flowchart TD
 The **Same-Day Repeats** row sets minimum other reviews and elapsed seconds
 between repeats. Both must be satisfied; a value of `0`
 removes that minimum. Their defaults are **5 other answers** and **30 seconds**.
+The minimum number of other answers resets each study day, so the last cards
+answered in a small deck are available again the next day.
 For example, values of **3** and **90** require both three other answers and
 90 elapsed seconds before the card can repeat while RWKV-Instant is enabled.
 This includes learning/relearning cards, even when a step is already due or

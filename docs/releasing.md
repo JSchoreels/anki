@@ -51,9 +51,11 @@ uses GitHub's prerelease flag, so even a tag containing an upstream beta or
 RC suffix can be a stable fork update. Drafts are excluded.
 
 **Skip this beta** silences automatic prompts for that tag while it is a
-prerelease. Manual checks can offer it again. Promoting a skipped beta to
-the latest full release makes it eligible for a stable prompt with the same
-tag. Users who already installed that build keep it without reinstalling.
+prerelease. **Later**, Escape and closing the prompt leave it eligible for the
+next automatic check. Manual checks can offer a skipped beta again. Promoting
+a skipped beta to the latest full release makes it eligible for a stable
+prompt with the same tag. Users who already installed that build keep it
+without reinstalling.
 
 ## Local Mac fallback for unsigned builds
 
