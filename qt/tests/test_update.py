@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from mock import MagicMock
-from PyQt6.QtTest import QTest
+from PyQt6.QtTest import QSignalSpy, QTest
 
 import aqt
 import aqt.operations
@@ -225,6 +225,7 @@ def test_dismissing_the_beta_prompt_does_not_skip_the_beta(
     window.pm = profile
     beta = release("26.11b1+fsrs7.build.127", "bbbb", prerelease=True)
     dialog = aqt.update.prompt_and_install_github_update(window, beta)
+    finished = QSignalSpy(dialog.finished)
     try:
         if dismissal == "escape":
             QTest.keyClick(dialog, Qt.Key.Key_Escape)
@@ -234,6 +235,8 @@ def test_dismissing_the_beta_prompt_does_not_skip_the_beta(
             later = dialog.button(QMessageBox.StandardButton.Cancel)
             assert later.text() == "Later"
             later.click()
+        # On macOS, Escape animates the button and closes the prompt later.
+        assert len(finished) or finished.wait(5000)
         assert not dialog.isVisible()
         assert profile.skipped_beta_releases() == []
     finally:
