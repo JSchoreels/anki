@@ -2343,6 +2343,10 @@ refreshes continue to use the unconditioned model predictions. The estimate of
 remaining answers is necessarily approximate because future queues and learning
 steps can change.
 
+Simulated grades follow predictions that earlier simulated grades have moved, so
+the paths can drift away from the learner's real pass rate. The
+[forecast backtest](rwkv-forecast-backtest.MD) measures this on a copied backup.
+
 For eligible review days in the last year, a separate replay compares actual
 answers with pre-answer model predictions. The variance of daily mean residuals
 is compared with the expected Bernoulli variance of those same answers. Their
