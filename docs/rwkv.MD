@@ -2247,9 +2247,14 @@ paths (linear interpolation between sorted values).
 
 Units and meaning, per day (`day` 0 = today, then tomorrow, ...):
 
-- `due`: review cards due that day before limits, including backlog carried
-  over from earlier days (new cards excluded). Today's cards already answered
-  are not included; today's due count is today's remaining review queue.
+- `due`: review workload that day, including backlog carried over from earlier
+  days (new cards excluded). `due - done` is the backlog left at the end of the
+  day, so do not add up `due` over several days: a waiting card counts on each.
+  Curve counts the cards due before limits. In Instant, every answer moves the
+  predicted recall of the other cards, which can cross their target and return
+  without being reviewed. Instant therefore reports `done` plus the cards still
+  due after the day's last answer. Today's cards already answered are not
+  included.
 - `done`: review cards answered that day after deck limits.
 - `new`: new cards introduced that day.
 - `lapses`: review answers graded Again.
@@ -2594,8 +2599,11 @@ subdecks, or **All Decks** for a collection-wide search. The optional search
 further narrows the cards. Selecting a deck here leaves the main window unchanged.
 **Reviews done** reflects the remaining review slots and Instant minimums,
 including the selected deck's **Also honor subdeck minimums** setting.
-**Reviews due** can exceed the maximum. Choose
-the number of days and paths (defaults of 7 and 3) and click **Run projection**.
+**Reviews due** adds the reviews still due at the end of each day, so it can
+exceed the maximum. Above its graph, **Still due after N days** shows the backlog
+left on the last day instead of a total. To see whether a daily maximum keeps up,
+compare that number with today's. Choose the number of days and paths (defaults
+of 7 and 3) and click **Run projection**.
 Switch between reviews done, reviews due, new cards, lapses and study minutes
 without running the simulation again. Instant shows preliminary results as
 days finish. Switching tabs keeps the run active. **Cancel** or closing the

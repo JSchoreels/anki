@@ -462,7 +462,9 @@ pub struct RwkvForecastBand {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RwkvForecastDay {
     pub day: u32,
-    /// Review cards due that day (before limits, including backlog).
+    /// Review workload that day, including backlog. Curve counts the cards
+    /// due before limits. Instant counts the answers given plus the cards
+    /// still due after the last one, as each answer changes which are due.
     pub due: RwkvForecastBand,
     /// Review cards answered that day (after limits).
     pub done: RwkvForecastBand,

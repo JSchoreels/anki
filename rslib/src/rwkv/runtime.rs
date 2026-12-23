@@ -3412,7 +3412,97 @@ mod tests {
     fn check_instant_forecast_pulls_future_card(mut runtime: RwkvRuntime) {
         let answers = crate::rwkv::precision_tests::reviews(4);
         runtime.warm_up_reviews(answers.clone(), false).unwrap();
-        let query = query_of(&answers[0], 3);
+        let card = instant_forecast_card(query_of(&answers[0], 3), 30, 0.01);
+        let day = instant_forecast_day(&runtime, vec![card], 1);
+        assert_eq!(day.done.mean, 1.0);
+        assert_eq!(day.due.mean, 1.0);
+    }
+
+    /// Answering one card can lift another above its target. With the daily
+    /// limit reached, that other card must not be reported as due.
+    #[test]
+    fn instant_forecast_due_excludes_reviews_that_recover_unanswered() {
+        let mut runtime = load(ModelKind::Sm99, StatePrecision::F32);
+        let answers = crate::rwkv::precision_tests::reviews(4);
+        runtime.warm_up_reviews(answers.clone(), false).unwrap();
+        let query_at = |index: usize, seconds: i64| {
+            let mut query = query_of(&answers[index], 3);
+            query.day_offset = Some(1003);
+            query.current_elapsed_seconds = Some(3 * 86_400 + seconds);
+            query
+        };
+        let mut answer = query_at(0, 10);
+        answer.is_query = false;
+        answer.ease = Some(3);
+        answer.duration_millis = Some(2_000);
+        let waiting = query_at(1, 10);
+        let before = runtime
+            .predict_retrievability_many_from_warm_up(vec![waiting.clone()])
+            .unwrap()[0];
+        let warm = runtime.warm_up_snapshot().unwrap();
+        let snapshot = RwkvWorkloadSimulationSnapshot {
+            card_states: warm.card_states,
+            note_states: warm.note_states,
+            deck_states: warm.deck_states,
+            preset_states: warm.preset_states,
+            global_state: warm.global_state,
+            runtime_state: Some(runtime.cache_state()),
+        };
+        let after = runtime
+            .predict_retrievability_many_after_review(answer, vec![waiting], snapshot)
+            .unwrap()[0];
+        assert!(after - before > 0.001, "{before} {after}");
+        let forecast = |target| {
+            let cards = vec![
+                instant_forecast_card(query_at(0, 0), 0, 0.99),
+                instant_forecast_card(query_at(1, 0), 1, target),
+            ];
+            let day = instant_forecast_day(&runtime, cards, 1);
+            assert_eq!((day.done.mean, day.lapses.mean), (1.0, 0.0));
+            day.due.mean
+        };
+        // Due before the answer, but not after it.
+        assert_eq!(forecast((before + after) / 2.0), 1.0);
+        // Still due after it.
+        assert_eq!(forecast(0.99), 2.0);
+    }
+
+    fn instant_forecast_card(
+        review_input: ReviewInput,
+        due_day: i64,
+        desired_retention: f32,
+    ) -> RwkvInstantForecastCard {
+        RwkvInstantForecastCard {
+            input: RwkvWorkloadSimulationInput {
+                review_input,
+                interval_days: Some(30),
+                ease_factor: Some(2500),
+                reps: Some(3),
+                lapses: Some(0),
+            },
+            due_day,
+            group: 1,
+            desired_retention,
+            instant_enabled: true,
+            intervening_reviews: None,
+            last_kind_and_grade: None,
+            queue: 2,
+            learning_due_millis: 0,
+            remaining_steps: 0,
+            new_position: 0,
+            fsrs_memory: None,
+            fsrs_parameters: vec![],
+            fsrs_historical_retention: 0.9,
+            fsrs_enabled: false,
+        }
+    }
+
+    /// One simulated day in due-date order with a daily minimum of one review.
+    fn instant_forecast_day(
+        runtime: &RwkvRuntime,
+        cards: Vec<RwkvInstantForecastCard>,
+        reviews_per_day: u32,
+    ) -> crate::rwkv::RwkvForecastDay {
         let mut deck = crate::decks::Deck::new_normal();
         deck.id = crate::decks::DeckId(1);
         deck.name = crate::decks::NativeDeckName::from_human_name("Study");
@@ -3422,32 +3512,10 @@ mod tests {
         };
         preset.inner.rwkv_review_instant_order_enabled = true;
         preset.inner.rwkv_review_minimum_reviews_per_day = 1;
-        preset.inner.reviews_per_day = 1;
+        preset.inner.reviews_per_day = reviews_per_day;
         let output = runtime
             .forecast_instant_workload_from_warm_up(
-                vec![RwkvInstantForecastCard {
-                    input: RwkvWorkloadSimulationInput {
-                        review_input: query,
-                        interval_days: Some(30),
-                        ease_factor: Some(2500),
-                        reps: Some(3),
-                        lapses: Some(0),
-                    },
-                    due_day: 30,
-                    group: 1,
-                    desired_retention: 0.01,
-                    instant_enabled: true,
-                    intervening_reviews: None,
-                    last_kind_and_grade: None,
-                    queue: 2,
-                    learning_due_millis: 0,
-                    remaining_steps: 0,
-                    new_position: 0,
-                    fsrs_memory: None,
-                    fsrs_parameters: vec![],
-                    fsrs_historical_retention: 0.9,
-                    fsrs_enabled: false,
-                }],
+                cards,
                 RwkvInstantForecastConfig {
                     days: 1,
                     paths: 1,
@@ -3489,7 +3557,7 @@ mod tests {
                 &mut |_, _, _| Ok(()),
             )
             .unwrap();
-        assert_eq!(output.days[0].done.mean, 1.0);
+        output.days[0].clone()
     }
 
     /// An instant-only runtime against the same weights as a plain engine:

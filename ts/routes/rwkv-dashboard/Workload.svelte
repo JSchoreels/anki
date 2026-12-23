@@ -141,7 +141,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         </select>
         {#if !result.partial}
             <span class="total">
-                {tr.statisticsRwkvTotal({ days: result.days })} ·
+                {metric === "due"
+                    ? tr.statisticsRwkvBacklog({ days: result.days })
+                    : tr.statisticsRwkvTotal({ days: result.days })} ·
                 <b>{format.format(projection.total)}</b>
                 {#if projection.range}
                     ({format.format(projection.range[0])}–{format.format(

@@ -930,7 +930,6 @@ impl RwkvInference {
                 .get(short_gaps.len() / 2)
                 .copied()
                 .unwrap_or(1_000);
-            let mut due_seen = vec![false; cards.len()];
             let day_start = day as i64 * DAY_MILLIS;
             let mut millis = day_start
                 + i64::from(
@@ -951,6 +950,15 @@ impl RwkvInference {
             // depends on the day, seed and immutable card metadata. Answering
             // a new card removes it from this order; it never becomes new again.
             let mut new_order: Option<Vec<usize>> = None;
+            let policy_at = |answers: u32| InstantReviewPolicy {
+                study_deck_id: DeckId(config.study_deck_id),
+                new_cards_ignore_minimum_reviews,
+                min_intervening: config.min_intervening_reviews,
+                min_elapsed_seconds: config.min_elapsed_secs,
+                order: config.review_order,
+                shuffle: i64::from(answers) ^ i64::from(seed),
+                day: day as i64,
+            };
             while millis < day_start + DAY_MILLIS {
                 if sample.is_multiple_of(128) {
                     check_cancel()?;
@@ -1029,25 +1037,7 @@ impl RwkvInference {
                 let candidate = |index: usize| cards[index].candidate(day as i64, millis, answers);
                 review_candidates.clear();
                 review_candidates.extend(queue_members[2].iter().map(|&index| candidate(index)));
-                let policy = InstantReviewPolicy {
-                    study_deck_id: DeckId(config.study_deck_id),
-                    new_cards_ignore_minimum_reviews,
-                    min_intervening: config.min_intervening_reviews,
-                    min_elapsed_seconds: config.min_elapsed_secs,
-                    order: config.review_order,
-                    shuffle: i64::from(answers) ^ i64::from(seed),
-                    day: day as i64,
-                };
-                for (&index, candidate) in queue_members[2].iter().zip(&review_candidates) {
-                    if !due_seen[index] && instant_due(candidate, policy) {
-                        due_seen[index] = true;
-                        let group = group_ids
-                            .binary_search(&candidate.deck_id)
-                            .expect("group is listed");
-                        output.due[day] += 1;
-                        output.group_days[group][0][day] += 1;
-                    }
-                }
+                let policy = policy_at(answers);
                 times.candidates += started.elapsed();
                 let started = std::time::Instant::now();
                 let mut day_learning = queue_members[3]
@@ -1279,11 +1269,6 @@ impl RwkvInference {
                         .binary_search(&answered.deck_id)
                         .expect("group is listed");
                     let queue_kind = cards[index].input.queue;
-                    if queue_kind == 2 && !due_seen[index] {
-                        due_seen[index] = true;
-                        output.due[day] += 1;
-                        output.group_days[group_index][0][day] += 1;
-                    }
                     let exempt = matches!(queue_kind, 2 | 3)
                         && ignores_review_limit(&answered, &decks, &deck_configs)?;
                     let card = &mut cards[index];
@@ -1483,6 +1468,34 @@ impl RwkvInference {
                 };
                 millis += i64::from(gap.max(1));
                 sample += 1;
+            }
+            // Every answer moves the predicted recall of the other cards, so a
+            // review can cross its target and return above it unanswered. Due
+            // is therefore the work done plus what is still due at the end.
+            let day_end = millis.min(day_start + DAY_MILLIS - 1);
+            let queries = queue_members[2]
+                .iter()
+                .map(|&index| cards[index].query(day as i64, day_end))
+                .collect::<Vec<_>>();
+            for (&index, score) in queue_members[2]
+                .iter()
+                .zip(self.instant_scores(&queries, &states)?)
+            {
+                let card = InstantCandidate {
+                    score,
+                    ..cards[index].candidate(day as i64, day_end, answers)
+                };
+                if instant_due(&card, policy_at(answers)) {
+                    let group = group_ids
+                        .binary_search(&card.deck_id)
+                        .expect("group is listed");
+                    output.due[day] += 1;
+                    output.group_days[group][0][day] += 1;
+                }
+            }
+            output.due[day] += output.done[day];
+            for group in &mut output.group_days {
+                group[0][day] += group[1][day];
             }
             if let (Some(answer_stratum), Some(path)) = (&answer_stratum, stratum) {
                 answer_stratum.log_summary(path, day);

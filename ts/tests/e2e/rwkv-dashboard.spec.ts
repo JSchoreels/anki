@@ -63,6 +63,7 @@ test(
         const scenario_daily = [10, 25, 16, 20, 12, 14, 17].map((n, day) => ({
             day,
             done: [n + 4, n, n - 2],
+            due: [n + 9, n + 5, n + 1],
             seconds: [120, 90, 60],
         }));
         const result = { paths: 3, days: 7, scenario_daily, daily: [] };
@@ -85,6 +86,9 @@ test(
         await page.getByRole("combobox", { name: "Workload" }).selectOption("seconds");
         await expect(page.getByText(/Central scenario/)).toContainText("1.5");
         await expect(page.getByText(/Total over/)).toContainText("10.5");
+        await page.getByRole("combobox", { name: "Workload" }).selectOption("due");
+        await expect(page.getByText(/Still due after/)).toContainText("5 (3–5)");
+        await expect(page.getByText(/Total over/)).toHaveCount(0);
         await deck.selectOption({ label: "All Decks" });
         await expect(page.getByText(/Total over/)).toHaveCount(0);
         await page.getByRole("combobox", { name: "Days" }).selectOption("14");

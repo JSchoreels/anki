@@ -44,6 +44,9 @@ function estimatedRange(bands: Bands): [number, number] {
 export function projectWorkload(result: Forecast, metric: Metric) {
     const scale = metric === "seconds" ? 1 / 60 : 1;
     const middle = (result.paths - 1) / 2;
+    // Reviews due include the previous days' backlog, so adding up the days
+    // would count a waiting card once per day. Report what is left instead.
+    const backlog = metric === "due";
     const totals = Array<number>(result.paths).fill(0);
     const points: WorkloadPoint[] = [];
     let total = 0;
@@ -51,6 +54,9 @@ export function projectWorkload(result: Forecast, metric: Metric) {
         for (const row of result.scenario_daily) {
             const values = row[metric];
             const center = values[middle];
+            if (backlog) {
+                totals.fill(0);
+            }
             if (center == null) {
                 continue;
             }
@@ -58,7 +64,7 @@ export function projectWorkload(result: Forecast, metric: Metric) {
             values.forEach((value, index) => {
                 if (value !== null) {
                     samples.push(value * scale);
-                    totals[index] += value * scale;
+                    totals[index] += value * scale - (backlog ? row.done[index] ?? 0 : 0);
                 }
             });
             // Rank within a day only. The central scenario need not be the
@@ -78,7 +84,7 @@ export function projectWorkload(result: Forecast, metric: Metric) {
             const bands = row[metric];
             const [low, high] = result.paths === 3 ? estimatedRange(bands) : [bands.p5, bands.p95];
             const center = bands.mean * scale;
-            total += center;
+            total = backlog ? center - row.done.mean : total + center;
             points.push({
                 day: row.day,
                 center,

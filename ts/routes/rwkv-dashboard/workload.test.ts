@@ -38,3 +38,23 @@ test("longer Curve runs retain the mean, median and percentile bounds", () => {
     const result = projectWorkload({ paths: 7, days: 1, daily }, "due");
     expect(result.points[0]).toMatchObject({ center: 12, median: 10, ranges: [[2, 20]] });
 });
+
+test("Instant reviews due end with each path's remaining backlog, not a sum of days", () => {
+    const scenario_daily = [
+        { ...day(0, [90, 100, 120]), done: [40, 40, 40] },
+        { ...day(1, [70, 95, 160]), done: [40, 40, 40] },
+    ];
+    const result = projectWorkload({ paths: 3, days: 2, daily: [], scenario_daily }, "due");
+    expect(result.points.map((point) => point.center)).toEqual([100, 95]);
+    expect(result.total).toBe(55);
+    expect(result.range).toEqual([30, 120]);
+});
+
+test("Curve reviews due end with the mean remaining backlog", () => {
+    const bands = (mean: number) => ({ mean, p1: 0, p5: 0, p50: 0, p95: 0, p99: 0 });
+    const daily = [
+        { ...day(0, bands(50)), done: bands(20) },
+        { ...day(1, bands(45)), done: bands(20) },
+    ];
+    expect(projectWorkload({ paths: 7, days: 2, daily }, "due").total).toBe(25);
+});
