@@ -12,6 +12,7 @@ from tools.rwkv_forecast_backtest import (
     Review,
     Rollout,
     Settings,
+    UserDynamics,
     answer_row,
     offset_for_rate,
     recent_answers,
@@ -166,3 +167,32 @@ def test_recent_answers_count_only_earlier_interday_reviews_in_the_deck() -> Non
     )
     with pytest.raises(ValueError, match="no earlier reviews"):
         recent_answers(rows, [DECK + 1], start=110, days=30)
+
+
+def days_with_rates(
+    rates: list[float], reviews: int = 60
+) -> dict[int, tuple[int, int]]:
+    return {day: (round(rate * reviews), reviews) for day, rate in enumerate(rates)}
+
+
+def test_user_dynamics_expect_a_steady_learner_to_stay_steady() -> None:
+    fitted = UserDynamics.fit(days_with_rates([0.9] * 60), start=60)
+    assert fitted.trend == 0
+    assert fitted.rate(60, 60) == pytest.approx(0.9, abs=0.01)
+    assert fitted.rate(90, 60) == pytest.approx(0.9, abs=0.01)
+
+
+def test_user_dynamics_recover_gradually_after_a_bad_spell() -> None:
+    fitted = UserDynamics.fit(days_with_rates([0.9] * 85 + [0.6] * 5), start=90)
+    soon, later = fitted.rate(90, 90), fitted.rate(110, 90)
+    assert 0.55 < soon < 0.75
+    assert soon + 0.05 < later < 0.9
+
+
+def test_user_dynamics_continue_a_lasting_decline_but_flatten_it() -> None:
+    rates = [0.92 - 0.003 * day for day in range(80)]
+    fitted = UserDynamics.fit(days_with_rates(rates), start=80)
+    first, week, month = (fitted.rate(80 + ahead, 80) for ahead in (0, 7, 30))
+    assert first > week > month
+    # Extending the line for 30 days would reach about 0.59.
+    assert month > 0.61

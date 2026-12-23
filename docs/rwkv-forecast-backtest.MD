@@ -33,8 +33,11 @@ Each window starts from the RWKV state that the recorded history had produced by
 | `day-start` | Recall predicted before the day's first answer |
 | `anchored` | Current recall, minus the average shift that simulated answers caused on up to 200 cards they never touched |
 | `history-rate` | Recall before the day's first answer, shifted so that the day's cards average the deck's pass rate over the previous 30 days (`--rate-days`) |
+| `user-dynamics` | As `history-rate`, but the day's average follows the pass rate projected from the learner's own ups, downs and trend |
 
 `history-rate` removes the feedback but assumes that the recent pass rate continues. It misses real changes, such as a backlog that grows or clears.
+
+`user-dynamics` tries to follow them. From the 90 days before a window (`--dynamics-days`), it estimates the learner's usual level, how long good and bad spells last, and any lasting improvement or decline. Noise from the number of reviews per day is separated first, so a few unlucky answers don't count as a bad spell. The projection starts from the current spell and returns to the usual level at the learner's own pace. A trend counts only as far as it exceeds its uncertainty, and it fades by 10% per day so that a short decline isn't extended for a month. The JSON reports the fitted values and the expected pass rate for each study day under `dynamics`.
 
 Like the forecast's central scenario, every policy steers a day's passes toward their expected total. Seeds decide which cards pass. All policies share the same luck for a card's nth answer.
 

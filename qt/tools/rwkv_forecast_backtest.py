@@ -22,6 +22,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from itertools import groupby
+from operator import mul
 from pathlib import Path
 from statistics import fmean
 from types import SimpleNamespace
@@ -52,7 +53,9 @@ MODELS = (
     RWKV_TINY_INSTANT_MODEL_SM130,
 )
 # "current" draws grades from the simulated recall, as the forecast does.
-POLICIES = ("current", "day-start", "anchored", "history-rate")
+POLICIES = ("current", "day-start", "anchored", "history-rate", "user-dynamics")
+RATE_POLICIES = ("history-rate", "user-dynamics")
+TREND_DAMPING = 0.9
 SELECTIONS = ("same-cards", "queue")
 ORDERS = {
     "ascending": Order.REVIEW_CARD_ORDER_RETRIEVABILITY_ASCENDING,
@@ -84,6 +87,137 @@ def offset_for_rate(recalls: Sequence[float], rate: float) -> float:
         else:
             high = middle
     return (low + high) / 2
+
+
+def solve(matrix: list[list[float]], columns: list[list[float]]) -> tuple:
+    """Solve a positive definite system; returns solutions and the log determinant."""
+    size = len(matrix)
+    lower: list[list[float]] = []
+    for i in range(size):
+        row: list[float] = []
+        for j in range(i):
+            row.append((matrix[i][j] - sum(map(mul, row, lower[j]))) / lower[j][j])
+        row.append(math.sqrt(matrix[i][i] - sum(value * value for value in row)))
+        lower.append(row)
+    solutions = []
+    for column in columns:
+        half: list[float] = []
+        for i in range(size):
+            half.append((column[i] - sum(map(mul, half, lower[i]))) / lower[i][i])
+        result = [0.0] * size
+        for i in reversed(range(size)):
+            tail = sum(lower[k][i] * result[k] for k in range(i + 1, size))
+            result[i] = (half[i] - tail) / lower[i][i]
+        solutions.append(result)
+    return solutions, 2 * sum(math.log(lower[i][i]) for i in range(size))
+
+
+def dot(a: Sequence[float], b: Sequence[float]) -> float:
+    return sum(map(mul, a, b))
+
+
+@dataclass
+class UserDynamics:
+    """How a learner's daily pass rate moves around its usual level.
+
+    On the log-odds scale, a day's rate is a level plus a slow trend plus a
+    deviation that fades by `persistence` per day. Sampling noise from the
+    day's number of reviews is separated from real deviations.
+    """
+
+    days: list[int]
+    persistence: float
+    spread: float
+    level: float
+    # Log-odds per day, already shrunk by its uncertainty.
+    trend: float
+    weights: list[float]
+
+    @classmethod
+    def fit(cls, results: dict[int, tuple[int, int]], start: int) -> UserDynamics:
+        """Fit (passed, reviews) by day, for days before `start`."""
+        counts = [results[day] for day in sorted(results)]
+        rate = (sum(k for k, _ in counts) + 1) / (sum(n for _, n in counts) + 2)
+        # Pass counts are linearized around each day's current estimate, so
+        # refit until the estimates of unusually good or bad days settle.
+        estimates = [logit(rate)] * len(counts)
+        for _ in range(4):
+            fitted, estimates = cls._fit_once(sorted(results), counts, estimates, start)
+        return fitted
+
+    @classmethod
+    def _fit_once(
+        cls,
+        days: list[int],
+        counts: list[tuple[int, int]],
+        estimates: list[float],
+        start: int,
+    ) -> tuple[UserDynamics, list[float]]:
+        rates = [1 / (1 + math.exp(-value)) for value in estimates]
+        noise = [1 / (n * p * (1 - p)) for (_, n), p in zip(counts, rates)]
+        values = [
+            value + (k - n * p) * variance
+            for (k, n), p, value, variance in zip(counts, rates, estimates, noise)
+        ]
+        ones = [1.0] * len(days)
+        times = [float(day - start) for day in days]
+
+        def covariance(persistence: float, spread: float) -> list[list[float]]:
+            return [
+                [
+                    spread**2 * persistence ** abs(a - b) + (noise[i] if i == j else 0)
+                    for j, b in enumerate(days)
+                ]
+                for i, a in enumerate(days)
+            ]
+
+        best: tuple | None = None
+        for spread in (0.0, 0.1, 0.2, 0.35, 0.5, 0.8):
+            for persistence in (0.3, 0.6, 0.8, 0.9, 0.95) if spread else (0.0,):
+                (v, o, t), determinant = solve(
+                    covariance(persistence, spread), [values, ones, times]
+                )
+                oo, ot, tt = dot(ones, o), dot(ones, t), dot(times, t)
+                scale = oo * tt - ot * ot
+                if len(days) < 3 or scale <= 0:
+                    slope, variance = 0.0, 1.0
+                    level = dot(ones, v) / oo
+                    scale = oo
+                else:
+                    ov, tv = dot(ones, v), dot(times, v)
+                    slope = (oo * tv - ot * ov) / scale
+                    level = (tt * ov - ot * tv) / scale
+                    variance = oo / scale
+                left = [y - level - slope * at for y, at in zip(values, times)]
+                fit = dot(left, v) - level * dot(left, o) - slope * dot(left, t)
+                score = -determinant - math.log(scale) - fit
+                if best is None or score > best[0]:
+                    best = (score, persistence, spread, slope, variance)
+        assert best is not None
+        _, persistence, spread, slope, variance = best
+        # Keep only the part of the trend that exceeds its own uncertainty.
+        trend = slope * max(0.0, 1 - variance / slope**2) if slope else 0.0
+        matrix = covariance(persistence, spread)
+        moved = [y - trend * at for y, at in zip(values, times)]
+        (m, o), _ = solve(matrix, [moved, ones])
+        level = dot(ones, m) / dot(ones, o)
+        weights = [a - level * b for a, b in zip(m, o)]
+        fitted = cls(days, persistence, spread, level, trend, weights)
+        return fitted, [
+            min(max(value - variance * weight, -4.0), 6.0)
+            for value, variance, weight in zip(values, noise, weights)
+        ]
+
+    def rate(self, day: int, start: int) -> float:
+        """The expected pass rate `day`: deviations fade and the trend flattens."""
+        ahead = day - start + 1
+        deviation = self.spread**2 * sum(
+            weight * self.persistence ** (day - past)
+            for weight, past in zip(self.weights, self.days)
+        )
+        damped = TREND_DAMPING * (1 - TREND_DAMPING**ahead) / (1 - TREND_DAMPING)
+        value = self.level + deviation + self.trend * damped
+        return 1 / (1 + math.exp(-value))
 
 
 class Balance:
@@ -123,6 +257,8 @@ class Settings:
     # Recent share of reviews passed, and Hard/Good/Easy shares of passes.
     pass_rate: float = 0.9
     shares: tuple[float, float, float] = (0.0, 1.0, 0.0)
+    dynamics: UserDynamics | None = None
+    start: int = 0
 
 
 @dataclass
@@ -250,7 +386,7 @@ class Rollout:
         self.scores = self.learner.recalls(self.learner.pool(), started, day)
         self.day_start = dict(self.scores)
         self._start_policy(slots, budget, day, started)
-        rate = self.settings.pass_rate
+        rate = self._target_rate(day)
         balance = Balance(budget, rate * (1 - rate))
         stale = 0
         for slot in slots:
@@ -321,7 +457,7 @@ class Rollout:
     ) -> None:
         if self.policy == "anchored":
             self._anchor(now, day)
-        elif self.policy == "history-rate":
+        elif self.policy in RATE_POLICIES:
             if self.selection == "queue":
                 due = [
                     card
@@ -332,7 +468,12 @@ class Rollout:
             else:
                 picks = list(dict.fromkeys(slot.card_id for slot in slots))
             recalls = [self.scores[card] for card in picks if card in self.scores]
-            self.offset = offset_for_rate(recalls, self.settings.pass_rate)
+            self.offset = offset_for_rate(recalls, self._target_rate(day))
+
+    def _target_rate(self, day: int) -> float:
+        if self.policy == "user-dynamics" and self.settings.dynamics:
+            return self.settings.dynamics.rate(day, self.settings.start)
+        return self.settings.pass_rate
 
     def _anchor(self, now: int, day: int) -> None:
         """Measure how far simulated answers moved cards they never touched."""
@@ -355,10 +496,10 @@ class Rollout:
         )
 
     def _expected(self, card: int, recall: float, first_today: bool) -> float:
-        # The day's own answers must not move the recall these two start from.
-        if first_today and self.policy in ("day-start", "history-rate"):
+        # The day's own answers must not move the recall these start from.
+        if first_today and self.policy in ("day-start", *RATE_POLICIES):
             recall = self.day_start.get(card, recall)
-        if self.policy in ("anchored", "history-rate"):
+        if self.policy in ("anchored", *RATE_POLICIES):
             return shifted(recall, self.offset)
         return recall
 
@@ -421,25 +562,56 @@ def average(runs: Sequence[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def interday_reviews(
+    rows: Sequence[Any], decks: Iterable[int], start: int, days: int
+) -> list[Any]:
+    decks = set(decks)
+    return [
+        row
+        for row in rows
+        if row.deck_id in decks
+        and start - days <= row.day_offset < start
+        and row.card_type == State.REVIEW
+        and row.elapsed_days > 0
+    ]
+
+
+def daily_results(rows: Iterable[Any]) -> dict[int, tuple[int, int]]:
+    """(passed, reviews) by day."""
+    results: dict[int, tuple[int, int]] = {}
+    for row in rows:
+        passed, reviews = results.get(row.day_offset, (0, 0))
+        results[row.day_offset] = (passed + (row.ease > 1), reviews + 1)
+    return results
+
+
 def recent_answers(
     rows: Sequence[Any], decks: Iterable[int], start: int, days: int
 ) -> tuple[float, tuple[float, float, float]]:
     """The pass rate and Hard/Good/Easy shares of the `days` before `start`."""
-    decks = set(decks)
     grades = [0, 0, 0, 0]
-    for row in rows:
-        if (
-            row.deck_id in decks
-            and start - days <= row.day_offset < start
-            and row.card_type == State.REVIEW
-            and row.elapsed_days > 0
-        ):
-            grades[row.ease - 1] += 1
+    for row in interday_reviews(rows, decks, start, days):
+        grades[row.ease - 1] += 1
     passes = sum(grades[1:])
     if not passes:
         raise ValueError("no earlier reviews to estimate the pass rate from")
     hard, good, easy = (count / passes for count in grades[1:])
     return passes / sum(grades), (hard, good, easy)
+
+
+def describe(settings: Settings, by_day: Sequence[Sequence[Any]]) -> dict | None:
+    fitted = settings.dynamics
+    if fitted is None:
+        return None
+    return {
+        "fitted_days": len(fitted.days),
+        "persistence": fitted.persistence,
+        "spread": fitted.spread,
+        "trend_per_day": fitted.trend,
+        "expected_rate": [
+            round(fitted.rate(day[0].day_offset, settings.start), 4) for day in by_day
+        ],
+    }
 
 
 def run_window(
@@ -474,6 +646,7 @@ def run_window(
         "study_days": len(by_day),
         "cards": len(learner.pool()),
         "earlier_pass_rate": learner.settings.pass_rate,
+        "dynamics": describe(learner.settings, by_day),
         RECORDED: run(RECORDED, "same-cards", 0),
         **{
             selection: {
@@ -577,6 +750,15 @@ def backtest(col: Collection, args: argparse.Namespace) -> dict[str, Any]:
         settings.pass_rate, settings.shares = recent_answers(
             rows[:split], settings.targets, start, args.rate_days
         )
+        settings.start = start
+        settings.dynamics = UserDynamics.fit(
+            daily_results(
+                interday_reviews(
+                    rows[:split], settings.targets, start, args.dynamics_days
+                )
+            ),
+            start,
+        )
         window = run_window(learner, new_inference, slots, args, progress)
         windows.append({"days_before_end": end - start, **window})
     return {
@@ -587,6 +769,7 @@ def backtest(col: Collection, args: argparse.Namespace) -> dict[str, Any]:
         "seeds": args.seeds,
         "refresh": args.refresh,
         "rate_days": args.rate_days,
+        "dynamics_days": args.dynamics_days,
         "order": settings.order,
         "targets": sorted(set(settings.targets.values())),
         "min_intervening": settings.min_intervening,
@@ -654,6 +837,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--rate-days", type=int, default=30, help="earlier days that set the pass rate"
     )
+    parser.add_argument(
+        "--dynamics-days", type=int, default=90, help="earlier days fitted for dynamics"
+    )
     parser.add_argument("--policies", nargs="+", choices=POLICIES, default=POLICIES)
     parser.add_argument(
         "--selections", nargs="+", choices=SELECTIONS, default=SELECTIONS
@@ -663,7 +849,7 @@ def parse_args() -> argparse.Namespace:
         "--model", choices=MODELS, default=RWKV_SMALL_INSTANT_MODEL_SM113
     )
     args = parser.parse_args()
-    counts = (args.days, args.windows, args.refresh, args.rate_days)
+    counts = (args.days, args.windows, args.refresh, args.rate_days, args.dynamics_days)
     if min(counts) < 1 or args.skip_last_days < 0:
         parser.error("counts must be positive and --skip-last-days nonnegative")
     if args.backup_copy.suffix != ".colpkg":
