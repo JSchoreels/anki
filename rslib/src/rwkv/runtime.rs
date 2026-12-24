@@ -1862,7 +1862,7 @@ impl RwkvRuntime {
         inputs: Vec<RwkvInstantForecastCard>,
         config: RwkvInstantForecastConfig,
         progress: &mut dyn FnMut(u32, u32) -> io::Result<()>,
-        day_progress: &mut dyn FnMut(u32, u32, [f32; 5]) -> io::Result<()>,
+        day_progress: &mut dyn FnMut(u32, u32, RwkvForecastDayValues) -> io::Result<()>,
     ) -> io::Result<RwkvWorkloadForecastOutput> {
         // A Curve fallback on an Instant deck does not drive eligibility.
         // Only date-driven cards need a trained Curve head in this simulation.
@@ -3468,7 +3468,8 @@ mod tests {
     }
 
     /// Small refreshes cover every review of a deck this small, so they must
-    /// not change the forecast, including when the last review leaves the queue.
+    /// not change the forecast, including when the last review leaves the
+    /// queue.
     #[test]
     fn instant_forecast_small_refreshes_match_full_ones_on_a_small_deck() {
         let mut runtime = load(ModelKind::Sm99, StatePrecision::F32);
@@ -3487,7 +3488,10 @@ mod tests {
         };
         let exact = forecast(0);
         assert!(exact.done.mean >= 4.0, "{exact:?}");
-        assert_eq!(exact, forecast(crate::rwkv::INSTANT_FORECAST_FULL_REFRESH_ANSWERS));
+        assert_eq!(
+            exact,
+            forecast(crate::rwkv::INSTANT_FORECAST_FULL_REFRESH_ANSWERS)
+        );
     }
 
     fn instant_forecast_card(
@@ -3549,6 +3553,7 @@ mod tests {
                     stratified_bias_sd: 0.0,
                     stratified_review_variance: 0.0,
                     report_days: false,
+                    include_memorized: false,
                     seed: 0,
                     decks: vec![deck],
                     deck_configs: vec![preset],
@@ -3700,6 +3705,7 @@ mod tests {
                     suspend_after_lapses: None,
                     state_update_interval: 1,
                     single_step_answers: false,
+                    include_memorized: false,
                     review_model: RwkvWorkloadReviewModel {
                         grade_seconds: [1.0; 4],
                         bucket_probabilities: Vec::new(),

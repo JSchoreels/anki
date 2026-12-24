@@ -263,6 +263,8 @@ pub struct RwkvWorkloadForecastConfig {
     /// from the selected grade's curve alone, without running the other three
     /// grades for the grade-order check (one answer step instead of four).
     pub single_step_answers: bool,
+    /// Score every studied card at the end of each day.
+    pub include_memorized: bool,
     pub review_model: RwkvWorkloadReviewModel,
 }
 
@@ -290,6 +292,15 @@ pub struct RwkvInstantForecastCard {
     pub fsrs_enabled: bool,
 }
 
+/// Joins separate deck trees, so that one limit tree can hold them all.
+pub(super) const FORECAST_ROOT_DECK_ID: DeckId = DeckId(i64::MIN);
+
+/// True for `root` itself and its subdecks. Both are native deck names.
+pub(super) fn native_name_in_tree(name: &str, root: &str) -> bool {
+    name.strip_prefix(root)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('\u{1f}'))
+}
+
 /// Read-only copies of Anki's deck and preset settings for queue simulation.
 pub fn decode_instant_forecast_decks(
     decks: Vec<Vec<u8>>,
@@ -315,13 +326,9 @@ pub fn decode_instant_forecast_decks(
     decks.sort_by(|a, b| a.name.as_native_str().cmp(b.name.as_native_str()));
     if let Some(first) = decks.first() {
         let root_name = first.name.as_native_str();
-        let is_tree = decks.iter().all(|deck| {
-            let name = deck.name.as_native_str();
-            name == root_name
-                || name
-                    .strip_prefix(root_name)
-                    .is_some_and(|suffix| suffix.starts_with('\u{1f}'))
-        });
+        let is_tree = decks
+            .iter()
+            .all(|deck| native_name_in_tree(deck.name.as_native_str(), root_name));
         if !is_tree {
             // LimitTreeMap represents one tree. An unlimited virtual root
             // lets a search spanning separate trees retain each real root's
@@ -331,7 +338,7 @@ pub fn decode_instant_forecast_decks(
                 name.push('_');
             }
             let mut root = Deck::new_normal();
-            root.id = DeckId(i64::MIN);
+            root.id = FORECAST_ROOT_DECK_ID;
             root.name = NativeDeckName::from_human_name(&name);
             root.normal_mut().expect("new deck is normal").config_id = i64::MIN;
             let mut root_config = DeckConfig {
@@ -346,6 +353,50 @@ pub fn decode_instant_forecast_decks(
         }
     }
     Ok((decks, configs))
+}
+
+/// Replaces the maximum reviews per day of the whole forecast, counting the
+/// reviews already done today. Every preset and deck limit is replaced, so
+/// that no subdeck keeps a lower one. With an explicit study deck, the decks
+/// above it no longer limit it. Otherwise the limit applies to all trees
+/// together.
+pub fn override_forecast_review_limit(
+    decks: &mut [Deck],
+    configs: &mut [DeckConfig],
+    today: u32,
+    per_day: u32,
+    study_deck_id: Option<i64>,
+) {
+    for config in configs {
+        config.inner.reviews_per_day = per_day;
+    }
+    let study_name = decks
+        .iter()
+        .find(|deck| Some(deck.id.0) == study_deck_id)
+        .map(|deck| deck.name.as_native_str().to_owned());
+    let mut top_level_counts = (0, 0);
+    for deck in decks.iter_mut() {
+        let name = deck.name.as_native_str();
+        let above_study_deck = study_name
+            .as_deref()
+            .is_some_and(|study| study != name && native_name_in_tree(study, name));
+        if !name.contains('\u{1f}') {
+            let (new, review) = deck.new_rev_counts(today);
+            top_level_counts.0 += new;
+            top_level_counts.1 += review;
+        }
+        if let Ok(normal) = deck.normal_mut() {
+            normal.review_limit = above_study_deck.then_some(i32::MAX as u32);
+            normal.review_limit_today = None;
+        }
+    }
+    if let Some(root) = decks
+        .first_mut()
+        .filter(|deck| deck.id == FORECAST_ROOT_DECK_ID)
+    {
+        root.common.last_day_studied = today;
+        (root.common.new_studied, root.common.review_studied) = top_level_counts;
+    }
 }
 
 /// One answer grade's response-time regression against historical Instant R.
@@ -423,6 +474,8 @@ pub struct RwkvInstantForecastConfig {
     /// Modeled answer variance per answer, used to size the bias in answers.
     pub stratified_review_variance: f32,
     pub report_days: bool,
+    /// Score every studied card at the end of each day.
+    pub include_memorized: bool,
     pub seed: u32,
     pub decks: Vec<Deck>,
     pub deck_configs: Vec<DeckConfig>,
@@ -478,7 +531,17 @@ pub struct RwkvForecastDay {
     pub lapses: RwkvForecastBand,
     /// Estimated answer time of all of that day's answers, in seconds.
     pub seconds: RwkvForecastBand,
+    /// Average predicted recall just before each card's first review of the
+    /// day. Paths without such a review are left out.
+    pub recall: Option<RwkvForecastBand>,
+    /// Predicted recall summed over all studied cards at the end of the day,
+    /// if requested.
+    pub memorized: Option<RwkvForecastBand>,
 }
+
+/// One path's due, done, new, lapses, seconds, recall and memorized values
+/// for a day. Only the last two can be missing.
+pub type RwkvForecastDayValues = [Option<f32>; 7];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RwkvForecastGroupDays {
@@ -494,7 +557,84 @@ pub struct RwkvWorkloadForecastOutput {
     pub days: Vec<RwkvForecastDay>,
     pub groups: Vec<RwkvForecastGroupDays>,
     pub estimated_fsrs_states: u32,
-    /// Scenario order is R-sigma, R, R+sigma; each day contains due, done,
-    /// new, lapses and seconds. Ordinary stochastic forecasts leave this empty.
-    pub scenarios: Option<Vec<Vec<[f32; 5]>>>,
+    /// Scenario order is R-sigma, R, R+sigma. Ordinary stochastic forecasts
+    /// leave this empty.
+    pub scenarios: Option<Vec<Vec<RwkvForecastDayValues>>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn deck(id: i64, name: &str, review_limit: Option<u32>, reviewed: i32) -> Deck {
+        let mut deck = Deck::new_normal();
+        deck.id = DeckId(id);
+        deck.name = NativeDeckName::from_human_name(name);
+        deck.common.last_day_studied = 100;
+        deck.common.review_studied = reviewed;
+        let normal = deck.normal_mut().unwrap();
+        normal.config_id = 1;
+        normal.review_limit = review_limit;
+        normal.review_limit_today = Some(anki_proto::decks::deck::normal::DayLimit {
+            limit: 1,
+            today: 100,
+        });
+        deck
+    }
+
+    /// Reviews left today per deck after overriding the limit with 50.
+    fn remaining(decks: Vec<Deck>, study_deck_id: Option<i64>) -> Vec<(i64, u32)> {
+        let encode = |deck: Deck| anki_proto::decks::Deck::from(deck).encode_to_vec();
+        let preset = anki_proto::deck_config::DeckConfig {
+            id: 1,
+            config: Some(DeckConfig::default().inner),
+            ..Default::default()
+        };
+        let (mut decks, mut configs) = decode_instant_forecast_decks(
+            decks.into_iter().map(encode).collect(),
+            vec![preset.encode_to_vec()],
+        )
+        .unwrap();
+        override_forecast_review_limit(&mut decks, &mut configs, 100, 50, study_deck_id);
+        let configs = configs
+            .into_iter()
+            .map(|config| (config.id, config))
+            .collect();
+        let limits =
+            crate::decks::limits::LimitTreeMap::build(&decks, &configs, 100, true, DeckId(0));
+        let kind = crate::decks::limits::LimitKind::Review;
+        decks
+            .iter()
+            .map(|deck| (deck.id.0, limits.remaining_limit(deck.id, kind).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn review_limit_override_replaces_study_deck_parent_and_subdeck_limits() {
+        let decks = || {
+            vec![
+                deck(1, "Parent", Some(5), 40),
+                deck(2, "Parent::Study", Some(10), 20),
+                deck(3, "Parent::Study::Child", Some(2), 0),
+            ]
+        };
+        // The study deck's 20 finished reviews count. Its parent's limit and
+        // the 20 other reviews done there do not.
+        assert_eq!(remaining(decks(), Some(2))[1..], [(2, 30), (3, 30)]);
+        assert_eq!(remaining(decks(), None), [(1, 10), (2, 10), (3, 10)]);
+    }
+
+    #[test]
+    fn review_limit_override_is_shared_by_separate_deck_trees() {
+        let decks = vec![
+            deck(1, "A", None, 15),
+            deck(2, "A::Child", None, 15),
+            deck(3, "B", Some(3), 5),
+        ];
+        let root = FORECAST_ROOT_DECK_ID.0;
+        assert_eq!(
+            remaining(decks, None),
+            [(root, 30), (1, 30), (2, 30), (3, 30)]
+        );
+    }
 }

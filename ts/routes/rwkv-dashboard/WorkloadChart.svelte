@@ -5,12 +5,15 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 <script lang="ts">
     import * as tr from "@generated/ftl";
     import { area, line, pointer, scaleLinear } from "d3";
-    import type { WorkloadPoint } from "./workload";
+    import { nearestPoint, type WorkloadPoint } from "./workload";
 
     export let points: WorkloadPoint[];
     export let days: number;
-    export let selected: number;
+    export let day: number;
     export let label: string;
+    // Counts start at zero. Levels zoom in on their range so changes stay visible.
+    export let level = false;
+    export let percent = false;
 
     const bottom = 216;
     const left = 56;
@@ -20,11 +23,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     $: ticks = x
         .ticks(Math.max(2, Math.floor((right - left) / 54)))
         .filter(Number.isInteger);
-    $: maximum = Math.max(
-        1,
-        ...points.flatMap((p) => [p.center, p.ranges[0]?.[1] ?? 0, ...p.samples]),
-    );
-    $: y = scaleLinear([0, maximum], [bottom, 12]).nice(4);
+    $: values = points.flatMap((p) => [p.center, ...(p.ranges[0] ?? []), ...p.samples]);
+    $: y = scaleLinear(domain(values, level, percent), [bottom, 12]).nice(4);
+    $: percentTick = y.tickFormat(4, "%");
     $: center = line<WorkloadPoint>()
         .x((p) => x(p.day))
         .y((p) => y(p.center));
@@ -37,11 +38,31 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 .y0((p) => y(p.ranges[i][0]))
                 .y1((p) => y(p.ranges[i][1]))(points),
     );
-    $: point = points[selected];
+    $: point = points[nearestPoint(points, day)];
+
+    function domain(
+        values: number[],
+        level: boolean,
+        percent: boolean,
+    ): [number, number] {
+        const maximum = Math.max(...values);
+        if (!level) {
+            return [0, Math.max(1, maximum)];
+        }
+        const minimum = Math.min(...values);
+        if (minimum < maximum) {
+            return [minimum, maximum];
+        }
+        // A flat line still needs an axis with some height.
+        const margin = percent ? 0.01 : 1;
+        return [
+            Math.max(0, minimum - margin),
+            percent ? Math.min(1, maximum + margin) : maximum + margin,
+        ];
+    }
 
     function select(event: PointerEvent): void {
-        const day = Math.round(x.invert(pointer(event)[0]));
-        selected = Math.min(points.length - 1, Math.max(0, day));
+        day = points[nearestPoint(points, x.invert(pointer(event)[0]))].day;
     }
 </script>
 
@@ -57,16 +78,16 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         {#each y.ticks(4) as tick}
             <line x1={left} x2={right} y1={y(tick)} y2={y(tick)} />
             <text x={left - 8} y={y(tick) + 4} text-anchor="end">
-                {tick.toLocaleString()}
+                {percent ? percentTick(tick) : tick.toLocaleString()}
             </text>
         {/each}
-        {#each ticks as day}
+        {#each ticks as tick}
             <text
-                x={x(day)}
+                x={x(tick)}
                 y={bottom + 22}
-                text-anchor={day === 0 ? "start" : "middle"}
+                text-anchor={tick === 0 ? "start" : "middle"}
             >
-                {day === 0 ? tr.statisticsTodayTitle() : "+" + day}
+                {tick === 0 ? tr.statisticsTodayTitle() : "+" + tick}
             </text>
         {/each}
         {#each bands as band}
