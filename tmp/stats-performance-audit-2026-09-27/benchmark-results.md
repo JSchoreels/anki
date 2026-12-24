@@ -84,7 +84,7 @@ First remove the unnecessary full graph request and fix refresh/result ownership
 The local benchmark recipes are in [benchmarks/justfile](/Users/jschoreels/workspace/anki/tmp/stats-performance-audit-2026-09-27/benchmarks/justfile). They depend on the retained temporary input directory and existing local dependencies. Run all workloads serially:
 
 ```sh
-rtk proxy just --justfile /Users/jschoreels/workspace/anki/tmp/stats-performance-audit-2026-09-27/benchmarks/justfile all
+just --justfile /Users/jschoreels/workspace/anki/tmp/stats-performance-audit-2026-09-27/benchmarks/justfile all
 ```
 
 Chromium needs permission to launch outside the filesystem sandbox on this machine. Individual recipes are `browser`, `backend`, `payload`, `lifecycle`, `stale`, and `pending`.

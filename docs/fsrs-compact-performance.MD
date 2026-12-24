@@ -80,7 +80,7 @@ before rebuilding. Supply a JSON file containing the same 34 FSRS-7 parameters
 to each run; keep the collection and parameters unchanged across samples.
 
 ```sh
-rtk just fsrs-compact-bench \
+just fsrs-compact-bench \
   --source-root /path/to/preserved/build \
   --collection /private/tmp/fsrs-bench/source/collection.anki2 \
   --parameters /private/tmp/fsrs-bench/parameters.json \

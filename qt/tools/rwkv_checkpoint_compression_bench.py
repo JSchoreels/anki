@@ -41,8 +41,6 @@ def build(root: Path, output: Path) -> Path:
     ):
         subprocess.run(
             [
-                "rtk",
-                "proxy",
                 "just",
                 "rwkv-checkpoint-compression-native",
                 "--no-run",
@@ -235,10 +233,10 @@ def main() -> None:
         "input_sha256": sha256(source),
         "weights_sha256": sha256(weights),
         "git_commit": subprocess.check_output(
-            ["rtk", "proxy", "git", "rev-parse", "HEAD"], cwd=root, text=True
+            ["git", "rev-parse", "HEAD"], cwd=root, text=True
         ).strip(),
         "working_tree_status": subprocess.check_output(
-            ["rtk", "proxy", "git", "status", "--short"], cwd=root, text=True
+            ["git", "status", "--short"], cwd=root, text=True
         ).strip(),
         "source_sha256": {str(p.relative_to(root)): sha256(p) for p in sources},
         "source_archive_sha256": sha256(output / "sources.tar.gz"),

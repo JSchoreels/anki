@@ -48,12 +48,12 @@ Including within-day answers, the complete-history baseline is **0.373703** acro
 ## Reproduction and verification
 
 ```sh
-rtk proxy just rwkv-history-ablation-prepare \
+just rwkv-history-ablation-prepare \
   --backup-copy /private/tmp/rwkv-primarius-ablation-2026-10-10/primarius.colpkg \
   --output /private/tmp/rwkv-primarius-ablation-2026-10-10/inputs.json \
   --deck-match=
 
-rtk proxy just rwkv-history-ablation-bench \
+just rwkv-history-ablation-bench \
   /private/tmp/rwkv-primarius-ablation-2026-10-10/inputs.json \
   /private/tmp/rwkv-primarius-ablation-2026-10-10/results-one-seed.json 1
 ```

@@ -3173,7 +3173,7 @@ The shapes were:
 The main bulk warm-up benchmark is:
 
 ```sh
-rtk env RAYON_NUM_THREADS=8 \
+env RAYON_NUM_THREADS=8 \
   ANKI_RWKV_BULK_BENCH_COLLECTION=/private/tmp/rwkv-synthetic-50k.anki2 \
   ANKI_RWKV_BULK_BENCH_MODEL=/Users/jschoreels/workspace/anki/qt/aqt/rwkv_inference/RWKV_trained_on_5000_10000.bin \
   ANKI_RWKV_BULK_BENCH_PROFILE=0 \
@@ -3193,7 +3193,7 @@ Useful variants:
 The scan/reduce benchmark command is:
 
 ```sh
-rtk env RAYON_NUM_THREADS=8 \
+env RAYON_NUM_THREADS=8 \
   ANKI_RWKV_SCAN_BENCH_COLLECTION=/private/tmp/rwkv-synthetic-50k.anki2 \
   ANKI_RWKV_SCAN_BENCH_MODEL=/Users/jschoreels/workspace/anki/qt/aqt/rwkv_inference/RWKV_trained_on_5000_10000.bin \
   ANKI_RWKV_SCAN_BENCH_BULK_SIZES=512,2048,8192,32768,50000 \
@@ -3247,9 +3247,9 @@ profile shape showed `warmup_ms=3228.209`, module buckets
 Verification run during this work:
 
 ```sh
-rtk cargo test -p anki bulk_warm_up -- --nocapture
-rtk cargo fmt --all
-rtk just test-py
+cargo test -p anki bulk_warm_up -- --nocapture
+cargo fmt --all
+just test-py
 ```
 
 `bulk_warm_up` passed. `cargo fmt --all` completed but printed the repository's

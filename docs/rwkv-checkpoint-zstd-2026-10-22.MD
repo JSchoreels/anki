@@ -41,10 +41,10 @@ Phase RSS is sampled every 2 ms with start/end handshakes; the aggregate JSON se
 Copy an existing backup before preparing inputs, and choose a new output directory. The benchmark refuses existing output directories/checkpoints and leaves production cache files unchanged.
 
 ```sh
-rtk proxy just rwkv-history-ablation-prepare --backup-copy /private/tmp/rwkv-checkpoint-zstd-2026-10-22/backup.colpkg --output /private/tmp/rwkv-checkpoint-zstd-2026-10-22/input.json --deck-match=
-rtk proxy just rwkv-checkpoint-compression-native -- --nocapture
-rtk proxy just rwkv-checkpoint-compression-bench --input /private/tmp/rwkv-checkpoint-zstd-2026-10-22/input.json --output /private/tmp/rwkv-checkpoint-zstd-2026-10-22/new-benchmark --rounds 5
-rtk proxy just check
+just rwkv-history-ablation-prepare --backup-copy /private/tmp/rwkv-checkpoint-zstd-2026-10-22/backup.colpkg --output /private/tmp/rwkv-checkpoint-zstd-2026-10-22/input.json --deck-match=
+just rwkv-checkpoint-compression-native -- --nocapture
+just rwkv-checkpoint-compression-bench --input /private/tmp/rwkv-checkpoint-zstd-2026-10-22/input.json --output /private/tmp/rwkv-checkpoint-zstd-2026-10-22/new-benchmark --rounds 5
+just check
 ```
 
 The [aggregate JSON](rwkv-checkpoint-zstd-2026-10-22.json) records exact source/input/model/executable hashes, per-run timings and RSS, byte checks and medians. The experiment began at HEAD `e3599ef5c3cbbea8b3c3ccbb6dc6fb01a3fd58aa` with uncommitted benchmark tooling and an unrelated existing edit in `review_order_bench.rs`; exact source hashes and the preserved source archive identify the tested code. Private backup/input files, native SQLite and block checkpoints, executable, requests and full logs remain under `/private/tmp/rwkv-checkpoint-zstd-2026-10-22/`. No per-card data is committed.
