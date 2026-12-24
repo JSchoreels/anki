@@ -142,6 +142,116 @@ def test_mixed_forecast_shares_limits_and_uses_curve_dates(
     assert [runtime.warm_up_state(q) for q in queries] == before
 
 
+@pytest.mark.parametrize("instant", [True, False])
+def test_review_limit_override_caps_separate_deck_trees_together(
+    instant: bool,
+) -> None:
+    runtime = _runtime("sm209tth")
+    cards = []
+    for deck in (1, 2):
+        base = _card(deck, 0)
+        for index in range(12):
+            identity = replace(
+                base.review_input.identity,
+                card_id=1000 * deck + index,
+                note_id=1000 * deck + index,
+            )
+            cards.append(
+                replace(
+                    base,
+                    desired_retention=0.99999,
+                    review_input=replace(base.review_input, identity=identity),
+                )
+            )
+    runtime.warm_up_reviews(
+        [
+            replace(card.review_input, is_query=False, ease=3, duration_millis=5000)
+            for card in cards
+        ],
+        return_snapshot=False,
+    )
+    # Each deck allows two reviews, and one was already done in the first.
+    decks = [
+        decks_pb2.Deck(
+            id=i,
+            name=name,
+            normal=decks_pb2.Deck.Normal(config_id=1, review_limit=2),
+            common=decks_pb2.Deck.Common(
+                last_day_studied=100, review_studied=int(i == 1)
+            ),
+        ).SerializeToString()
+        for i, name in [(1, "A"), (2, "B")]
+    ]
+    preset = deck_config_pb2.DeckConfig(
+        id=1,
+        config=deck_config_pb2.DeckConfig.Config(
+            rwkv_review_instant_order_enabled=instant,
+            rwkv_review_enabled=not instant,
+            reviews_per_day=200,
+            maximum_review_interval=36500,
+            initial_ease=2.5,
+        ),
+    ).SerializeToString()
+    review_model = SimpleNamespace(grade_seconds=(1.0,) * 4, bucket_probabilities={})
+
+    def done(review_limit: tuple[int, int | None] | None) -> list[float]:
+        common: dict[str, Any] = dict(
+            cards=cards,
+            days=2,
+            paths=1,
+            seed=0,
+            new_cards_ignore_review_limit=False,
+            review_order=0,
+            review_model=review_model,
+            review_limit=review_limit,
+            include_memorized=True,
+        )
+        output: Any
+        if instant:
+            output = runtime.forecast_instant_workload(
+                **common,
+                decks=decks,
+                deck_configs=[preset],
+                study_deck_id=1,
+                instant_decks={1, 2},
+                timing_patterns=[[(10_000, 2000), (15_000, 2000)]],
+                timing_pattern_success_shares=[(0.0, 1.0, 0.0)],
+                intervening_reviews={},
+                latest_answers_today={},
+                today=100,
+                fsrs_enabled=False,
+                fsrs_learning_queues_disabled=False,
+                fsrs_short_term_with_steps_enabled=True,
+                learn_ahead_secs=0,
+                day_start_secs=0,
+                now_millis=0,
+                same_day_allowed=False,
+                min_intervening_reviews=100,
+                min_elapsed_secs=0,
+                refresh_interval=1,
+                candidate_refresh_enabled=False,
+                candidate_refresh_limit=64,
+                precompute_next_card=True,
+            )
+        else:
+            output = runtime.forecast_workload(
+                **common,
+                groups=[],
+                deck_limits=(decks, [preset], 100),
+                default_review_limit=9999,
+                default_new_limit=0,
+                max_interval=36500,
+                suspend_after_lapses=None,
+                state_update_interval=1,
+            )
+        for day in output[1]:
+            assert 0 < day[7][0] <= len(cards)
+        return [day[2][0] for day in output[1]]
+
+    assert done(None) == [3, 4]
+    assert done((7, None)) == [6, 7]
+
+
 def test_mixed_forecast_requires_a_trained_curve_model() -> None:
     with pytest.raises(Exception, match="need the RWKV-Curve model"):
         _forecast(_runtime("sm204tio"), 0.9, False)

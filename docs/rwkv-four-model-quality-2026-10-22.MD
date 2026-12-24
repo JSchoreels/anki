@@ -48,7 +48,7 @@ The comparison uses the native source at `49d92c9a8af7748c9ef1ae77d0d7dd2aa8d3df
 The equivalent replay using the repository recipe is:
 
 ```sh
-rtk proxy env ANKI_RWKV_MODEL_INPUT=/private/tmp/rwkv-checkpoint-zstd-2026-10-22/input.json ANKI_RWKV_MODEL_OUTPUT=/private/tmp/rwkv-four-model-quality-2026-10-22/quality-legacy ANKI_RWKV_MODEL_WEIGHTS=/Users/jschoreels/workspace/anki/qt/aqt/rwkv_inference/RWKV_trained_on_5000_10000.bin ANKI_RWKV_MODEL_PRECISION=cards_int4_notes_int8 just rwkv-model-tests --no-default-features --release -- --ignored --exact rwkv::model_bench::rwkv_model_quality_case --nocapture
+env ANKI_RWKV_MODEL_INPUT=/private/tmp/rwkv-checkpoint-zstd-2026-10-22/input.json ANKI_RWKV_MODEL_OUTPUT=/private/tmp/rwkv-four-model-quality-2026-10-22/quality-legacy ANKI_RWKV_MODEL_WEIGHTS=/Users/jschoreels/workspace/anki/qt/aqt/rwkv_inference/RWKV_trained_on_5000_10000.bin ANKI_RWKV_MODEL_PRECISION=cards_int4_notes_int8 just rwkv-model-tests --no-default-features --release -- --ignored --exact rwkv::model_bench::rwkv_model_quality_case --nocapture
 ```
 
 The output directory must exist. The native quality case completed all retained answers and passed. Raw Legacy predictions, its log, the aggregation script, source archive and [aggregate JSON](rwkv-four-model-quality-2026-10-22.json) are preserved under `/private/tmp/rwkv-four-model-quality-2026-10-22/`. The small-model controls remain in their original private evidence directories. The JSON records all model/input/output hashes, full-precision losses and relative differences, and verification results; no private review rows or prediction arrays are committed.

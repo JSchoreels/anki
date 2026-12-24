@@ -11342,6 +11342,7 @@ order by e.id, e.cid
                     suspend_after_lapses: None,
                     state_update_interval,
                     single_step_answers,
+                    include_memorized: false,
                     review_model: RwkvWorkloadReviewModel {
                         grade_seconds: [12.0, 9.0, 7.0, 5.0],
                         bucket_probabilities: vec![],

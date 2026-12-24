@@ -52,7 +52,7 @@ already copied `.colpkg` under `/private/tmp` or the workspace. Each invocation
 imports into a fresh directory and writes a JSON report.
 
 ```sh
-rtk just sse-calibration-bench \
+just sse-calibration-bench \
   --source-root /path/to/preserved/build \
   --backup /private/tmp/calibration/backup.colpkg \
   --work-dir /private/tmp/calibration/runs \

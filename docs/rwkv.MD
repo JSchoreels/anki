@@ -2077,6 +2077,21 @@ on either side of the mean, clipped to the simulated extremes recovered from
 the 1st, 50th and 99th percentiles. With five or seven Curve paths, the dashed
 line is the median and the shading spans the 5th to 95th percentiles.
 
+**Average R of reviews** and **Total memorized** are levels, not counts, so the
+graph zooms in on their range and does not add up the days. The header shows
+average R over the period, weighted by reviews done, and the change in memorized
+cards from the end of today. Days without reviews have no average R.
+
+**Maximum reviews/day** replaces the review limits for one projection without
+changing the collection. It covers every preset, deck override and today-only
+limit in the forecast, so no subdeck keeps a lower limit. With a selected study
+deck, the limits of the decks above it are lifted. With **All Decks**, the limit
+is shared by all deck trees. Reviews already done today count toward it. Daily
+minimums, new-card limits and the options that let new cards or same-day reviews
+ignore the review limit keep working as configured. With an override, Curve uses
+the shared limit tree even without a study deck, so parent new-card limits apply
+too.
+
 **Instant algorithm.** When the search includes a deck studied with
 RWKV-Instant, each path starts from the resident Instant model state and
 simulates the actual matched cards. Each simulated day samples one complete
@@ -2117,7 +2132,33 @@ memory budget and support cancellation. The forecast reuses bounded decoded
 copies of compressed card and note states across paths and retains a bounded
 number of decoded per-path updates. It also reuses new-card ordering when the
 gather order does not depend on retrievability. These caches do not change the
-configured refresh cadence, selection, or compressed-state precision.
+selection or compressed-state precision.
+
+**Small refreshes.** The configured refresh would rescore the whole candidate
+window, or every review, after each simulated answer. Forecasts instead do that
+at the start of each day, when 16 answers have passed since the last full
+refresh, and before concluding that no review is left. Refreshes in between only
+rescore the first 32 queued reviews and the 32 Instant reviews closest above
+their target (without these, reviews could leave a short queue but not enter
+it). The recall that decides each answer and the reviews due at the end of the
+day are still computed exactly. The Rust setting is
+`approximate_refresh_answers`; 0 makes every refresh full.
+
+Measured on 2026-12-24 (M1 Max, three paths, SM113, a 1,024-card window after
+every answer), simulation time without preparation:
+
+| Forecast | Full refreshes | Small refreshes |
+| --- | --- | --- |
+| 9,151-card deck, 7 days | 9.0 s | 3.0 s |
+| 9,151-card deck, 30 days | 38.1 s | 13.1 s |
+| 28,980 cards in all decks, 7 days | 22.8 s | 8.4 s |
+
+Paired by seed, the mean difference (± standard error) on the deck over 20 seeds
+was +3.6 ± 2.1% due, -0.3 ± 0.6% lapses and +0.2 ± 0.3% study time, against a
+seed-to-seed deviation of 14%, 4% and 10%. Over all decks (12 seeds), due, lapses
+and time were within one standard error, done was -0.9 ± 0.4%, and new cards were
+overestimated by 16 ± 5% (about 21 in the week). Going back to full refreshes
+while a new card is queued did not reduce that bias and took 18 s.
 
 One local macOS measurement (2026-11-07), using an all-collection search on a
 copy with 28,925 matched cards and resident SM57 state warmed from 225,482 reviews at the
@@ -2132,13 +2173,11 @@ path phases`). On a synthetic 10,000-card benchmark (`cargo run -p anki --releas
 every answer took about 98% of path time. Per-queue card indexes and skipping
 the answered card's score, when a full refresh rescores it before any read,
 leave the output byte-identical but remove only a small part of the remaining
-time. For faster approximate runs, the Rust-only `approximate_refresh_answers`
-setting refreshes queued scores every k answers. On that benchmark k = 8 was
-about 7x faster, with daily done and lapse counts within seed-to-seed
-variation; due counts drift with k (about 5-12% at k = 2-16 over 7 days). It is
-not exposed in Anki or the add-on API. The calibration replay that estimates
-the forecast's recall bias is cached per history digest, runtime and state
-generation, so repeated forecasts do not replay the whole history again.
+time. The calibration replay that estimates the forecast's recall bias is cached
+per history digest, runtime and state generation, so repeated forecasts do not
+replay the whole history again. Calibration does not read today's answers and
+later answers do not change earlier predictions, so the cached replay also serves
+a history that only gained answers today, with the same result.
 
 New, learning and relearning cards use Anki scheduling states and the preset's
 FSRS or SM-2 settings. Intraday learning does not consume a review limit;
@@ -2203,15 +2242,17 @@ paths (linear interpolation between sorted values).
   graph then. Check `hasattr(aqt.rwkv_scheduler, "forecast_rwkv_workload")`
   first for older builds.
 - `forecast_rwkv_workload(*, mw=None, search="", study_deck_id=None, days=30, paths=200, seed=0,
-  state_update_interval=1, fast=False, max_interval=36500, progress=None,
-  cancel_event=None) -> dict`: blocking; run it off the UI thread. For Curve,
+  state_update_interval=1, fast=False, max_interval=36500, review_limit=None,
+  include_memorized=False, progress=None, cancel_event=None) -> dict`: blocking; run it off the UI thread. For Curve,
   `fast=True`
   takes RWKV intervals from the selected grade's curve alone (no grade-order
   check over all four grades), about 1.5x faster; see Speed. `search` is
   an Anki search (`""` = whole collection; SSE can pass `cid:1,2,3`). An optional
   `study_deck_id` restricts the search to that deck and its descendants and
   selects the study preset and limit tree without switching decks in Anki. `days`
-  1..365, `paths` 1..2000. `progress(current_path, total_paths)` is called as
+  1..365, `paths` 1..2000. `review_limit` (0..9999) replaces the maximum reviews
+  per day as described above. `include_memorized=True` also scores every studied
+  card at the end of each simulated day. `progress(current_path, total_paths)` is called as
   paths finish; setting `cancel_event` stops the run with an exception. Raises
   `ValueError` when the RWKV state cache is not ready.
 - `start_rwkv_workload_forecast(mw, **same keyword arguments) -> progress dict`,
@@ -2237,7 +2278,8 @@ paths (linear interpolation between sorted values).
   "daily": [
     {"day": 0,
      "due": {"mean": 0, "p1": 0, "p5": 0, "p50": 0, "p95": 0, "p99": 0},
-     "done": {...}, "new": {...}, "lapses": {...}, "seconds": {...}}
+     "done": {...}, "new": {...}, "lapses": {...}, "seconds": {...},
+     "recall": {...}, "memorized": null}
   ],
   "groups": [
     {"deck_id": 1, "due_mean": [...], "done_mean": [...], "new_mean": [...]}
@@ -2247,9 +2289,14 @@ paths (linear interpolation between sorted values).
 
 Units and meaning, per day (`day` 0 = today, then tomorrow, ...):
 
-- `due`: review cards due that day before limits, including backlog carried
-  over from earlier days (new cards excluded). Today's cards already answered
-  are not included; today's due count is today's remaining review queue.
+- `due`: review workload that day, including backlog carried over from earlier
+  days (new cards excluded). `due - done` is the backlog left at the end of the
+  day, so do not add up `due` over several days: a waiting card counts on each.
+  Curve counts the cards due before limits. In Instant, every answer moves the
+  predicted recall of the other cards, which can cross their target and return
+  without being reviewed. Instant therefore reports `done` plus the cards still
+  due after the day's last answer. Today's cards already answered are not
+  included.
 - `done`: review cards answered that day after deck limits.
 - `new`: new cards introduced that day.
 - `lapses`: review answers graded Again.
@@ -2257,6 +2304,14 @@ Units and meaning, per day (`day` 0 = today, then tomorrow, ...):
   learning and relearning, with R- and grade-adjusted historical durations for
   review answers; Curve uses
   the per-grade time model for reviews and new cards.
+- `recall`: average predicted recall just before each card's first review of the
+  day, from 0 to 1. New cards, learning steps and same-day repeats are excluded.
+  Paths without such a review are left out, and the value is `null` when no path
+  has one.
+- `memorized`: predicted recall summed over all studied cards in the forecast at
+  the end of the day, including cards introduced or suspended as leeches during
+  the simulation. Forecasts with Instant decks use the Instant prediction for
+  all cards. It is `null` unless `include_memorized` is set.
 - `groups`: per deck (limit group), the mean over paths of due, done and new
   per day (no bands).
 
@@ -2338,6 +2393,10 @@ refreshes continue to use the unconditioned model predictions. The estimate of
 remaining answers is necessarily approximate because future queues and learning
 steps can change.
 
+Simulated grades follow predictions that earlier simulated grades have moved, so
+the paths can drift away from the learner's real pass rate. The
+[forecast backtest](rwkv-forecast-backtest.MD) measures this on a copied backup.
+
 For eligible review days in the last year, a separate replay compares actual
 answers with pre-answer model predictions. The variance of daily mean residuals
 is compared with the expected Bernoulli variance of those same answers. Their
@@ -2382,7 +2441,8 @@ The API adds `scenario_kind: "stratified"`, `scenario_history_days` and
 `scenario_bias_sd` when calibration succeeds, and `scenario_daily`; each
 metric's array has one value per path, ordered from the lowest to the highest
 answer outcome (`[lower, central, higher]` for three paths), and the central
-scenario is at index `(paths - 1) / 2`. In a partial result, a path that has not
+scenario is at index `(paths - 1) / 2`. A path's `recall` is `null` on a day
+without reviews. In a partial result, a path that has not
 reported that day yet is `null`; a day appears once its central path reports. `daily`
 and `groups` retain their existing summary format; consumers should use the
 middle scenario for the central line rather than assume it is the median. If
@@ -2594,8 +2654,11 @@ subdecks, or **All Decks** for a collection-wide search. The optional search
 further narrows the cards. Selecting a deck here leaves the main window unchanged.
 **Reviews done** reflects the remaining review slots and Instant minimums,
 including the selected deck's **Also honor subdeck minimums** setting.
-**Reviews due** can exceed the maximum. Choose
-the number of days and paths (defaults of 7 and 3) and click **Run projection**.
+**Reviews due** adds the reviews still due at the end of each day, so it can
+exceed the maximum. Above its graph, **Still due after N days** shows the backlog
+left on the last day instead of a total. To see whether a daily maximum keeps up,
+compare that number with today's. Choose the number of days and paths (defaults
+of 7 and 3) and click **Run projection**.
 Switch between reviews done, reviews due, new cards, lapses and study minutes
 without running the simulation again. Instant shows preliminary results as
 days finish. Switching tabs keeps the run active. **Cancel** or closing the
@@ -3110,7 +3173,7 @@ The shapes were:
 The main bulk warm-up benchmark is:
 
 ```sh
-rtk env RAYON_NUM_THREADS=8 \
+env RAYON_NUM_THREADS=8 \
   ANKI_RWKV_BULK_BENCH_COLLECTION=/private/tmp/rwkv-synthetic-50k.anki2 \
   ANKI_RWKV_BULK_BENCH_MODEL=/Users/jschoreels/workspace/anki/qt/aqt/rwkv_inference/RWKV_trained_on_5000_10000.bin \
   ANKI_RWKV_BULK_BENCH_PROFILE=0 \
@@ -3130,7 +3193,7 @@ Useful variants:
 The scan/reduce benchmark command is:
 
 ```sh
-rtk env RAYON_NUM_THREADS=8 \
+env RAYON_NUM_THREADS=8 \
   ANKI_RWKV_SCAN_BENCH_COLLECTION=/private/tmp/rwkv-synthetic-50k.anki2 \
   ANKI_RWKV_SCAN_BENCH_MODEL=/Users/jschoreels/workspace/anki/qt/aqt/rwkv_inference/RWKV_trained_on_5000_10000.bin \
   ANKI_RWKV_SCAN_BENCH_BULK_SIZES=512,2048,8192,32768,50000 \
@@ -3184,9 +3247,9 @@ profile shape showed `warmup_ms=3228.209`, module buckets
 Verification run during this work:
 
 ```sh
-rtk cargo test -p anki bulk_warm_up -- --nocapture
-rtk cargo fmt --all
-rtk just test-py
+cargo test -p anki bulk_warm_up -- --nocapture
+cargo fmt --all
+just test-py
 ```
 
 `bulk_warm_up` passed. `cargo fmt --all` completed but printed the repository's

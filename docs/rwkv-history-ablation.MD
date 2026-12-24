@@ -61,12 +61,12 @@ backup in those locations and imports it into a new temporary collection through
 Anki's supported API. Never point it at the live profile.
 
 ```sh
-rtk proxy just rwkv-history-ablation-prepare \
+just rwkv-history-ablation-prepare \
   --backup-copy /private/tmp/rwkv-ablation/backup.colpkg \
   --output /private/tmp/rwkv-ablation/inputs.json \
   --deck-match Yomitan
 
-rtk proxy just rwkv-history-ablation-bench \
+just rwkv-history-ablation-bench \
   /private/tmp/rwkv-ablation/inputs.json \
   /private/tmp/rwkv-ablation/results.json 3
 ```
@@ -138,11 +138,11 @@ queries. The later-answer subset therefore matters when interpreting the
 unknown-elapsed sensitivity run.
 
 ```sh
-rtk proxy just rwkv-reset-history-prepare \
+just rwkv-reset-history-prepare \
   --backup-copy /private/tmp/rwkv-reset/backup.colpkg \
   --output /private/tmp/rwkv-reset/inputs.json
 
-rtk proxy just rwkv-reset-history-bench \
+just rwkv-reset-history-bench \
   /private/tmp/rwkv-reset/inputs.json \
   /private/tmp/rwkv-reset/results.json
 ```

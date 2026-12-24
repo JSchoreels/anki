@@ -38,9 +38,9 @@ The four conditions share the same retained history, first-review timing policy,
 
 One full prediction-enabled replay ran per condition. The run overlapped repository checks, and all weights were decoded before the replay. Recorded times therefore do not establish an int4 speed gain. Startup, real reviewer latency, process RSS, and changes to scheduled intervals were not measured.
 
-- `rtk proxy just rwkv-weight-precision-tests --release`: **four tests passed**. They cover signed codes, even rounding, zero and odd rows, group boundaries, exact preservation of untouched tensors, corrupted/truncated files, and real-model loading with int8 card state plus f32 deck state.
-- `rtk proxy just rwkv-weight-precision-bench ...`: the four-condition full-history experiment passed with complete prediction coverage and finite probabilities.
-- `rtk proxy just check`: passed after correcting a Clippy warning in the new helper's path argument. Existing state precision, replay, query, undo, checkpoint, and spill tests also remain in the full suite.
+- `just rwkv-weight-precision-tests --release`: **four tests passed**. They cover signed codes, even rounding, zero and odd rows, group boundaries, exact preservation of untouched tensors, corrupted/truncated files, and real-model loading with int8 card state plus f32 deck state.
+- `just rwkv-weight-precision-bench ...`: the four-condition full-history experiment passed with complete prediction coverage and finite probabilities.
+- `just check`: passed after correcting a Clippy warning in the new helper's path argument. Existing state precision, replay, query, undo, checkpoint, and spill tests also remain in the full suite.
 
 The [aggregate results](rwkv-int4-weights-int8-state-2026-10-14.json) include model sizes, parameter counts, final per-scope payloads, accuracy, probability changes, recorded timings, and input/original-model/packed-model/backup fingerprints. No raw history or card identities are included.
 
@@ -49,8 +49,8 @@ The [aggregate results](rwkv-int4-weights-int8-state-2026-10-14.json) include mo
 Prepare copied backup inputs with the existing recipe, or reuse the exact prepared file from the shared-state experiment. Create a dedicated output directory, then run:
 
 ```sh
-rtk proxy just rwkv-weight-precision-tests --release
-rtk proxy just rwkv-weight-precision-bench /private/tmp/rwkv-shared-int8-2026-10-14/inputs.json /private/tmp/rwkv-weight-int4-2026-10-14/results.json /private/tmp/rwkv-weight-int4-2026-10-14/model.int4.bin
+just rwkv-weight-precision-tests --release
+just rwkv-weight-precision-bench /private/tmp/rwkv-shared-int8-2026-10-14/inputs.json /private/tmp/rwkv-weight-int4-2026-10-14/results.json /private/tmp/rwkv-weight-int4-2026-10-14/model.int4.bin
 ```
 
 Keep raw replay inputs and experimental model binaries outside version control. Changing the model, backup, quantization scheme, or retained-history/timing policy requires new matched controls. These results do not establish the behavior of another int4 method or another collection.

@@ -33,7 +33,15 @@ _RWKV_FORECAST_SCHEDULER_NAMES = {
     RWKV_FORECAST_SCHEDULER_SM2: "sm2",
 }
 _RWKV_FORECAST_BAND_KEYS = ("mean", "p1", "p5", "p50", "p95", "p99")
-_RWKV_FORECAST_METRICS = ("due", "done", "new", "lapses", "seconds")
+_RWKV_FORECAST_METRICS = (
+    "due",
+    "done",
+    "new",
+    "lapses",
+    "seconds",
+    "recall",
+    "memorized",
+)
 # Instant path counts that run stratified answer outcomes: z = (i - c) / c
 # for path i and c = (paths - 1) / 2, so the outer paths stay at -1 and +1.
 _RWKV_FORECAST_STRATIFIED_PATHS = frozenset((3, 5, 7))
@@ -63,6 +71,7 @@ class _RwkvForecastReplaySource(NamedTuple):
     state_generation: int
     # Predictions for answers from this scheduler day on can be targets.
     window_start: int
+    today: int
     rows: Sequence[Any]
 
 
@@ -331,6 +340,9 @@ def _rwkv_forecast_history_calibration(
 
 
 class _RwkvForecastReplayPredictions(NamedTuple):
+    # The replayed history: its row count, and a digest of those rows.
+    row_count: int
+    rows_digest: bytes
     window_start: int
     review_ids: array
     predictions: array
@@ -628,6 +640,8 @@ def _rwkv_forecast_result(
                 "day": int(row[0]),
                 **{
                     metric: dict(zip(_RWKV_FORECAST_BAND_KEYS, map(float, band)))
+                    if band is not None
+                    else None
                     for metric, band in zip(_RWKV_FORECAST_METRICS, row[1:])
                 },
             }
@@ -644,12 +658,12 @@ def _rwkv_forecast_result(
         ],
     }
     if len(rows) == 5:
-        scenario_paths = cast(Sequence[Sequence[Sequence[float]]], rows[4])
+        scenario_paths = cast(Sequence[Sequence[Sequence[float | None]]], rows[4])
         result["scenario_daily"] = [
             {
                 "day": day,
                 **{
-                    metric: [float(path[day][index]) for path in scenario_paths]
+                    metric: [path[day][index] for path in scenario_paths]
                     for index, metric in enumerate(_RWKV_FORECAST_METRICS)
                 },
             }
@@ -661,8 +675,8 @@ def _rwkv_forecast_result(
 @dataclass
 class _RwkvForecastPartial:
     metadata: dict[str, object]
-    # Day -> path -> due, done, new, lapses, seconds.
-    rows: dict[int, dict[int, tuple[float, ...]]] = field(default_factory=dict)
+    # Day -> path -> the values of _RWKV_FORECAST_METRICS.
+    rows: dict[int, dict[int, tuple[float | None, ...]]] = field(default_factory=dict)
     completed: int = 0
 
 
@@ -678,8 +692,10 @@ def _rwkv_partial_forecast_result(partial: _RwkvForecastPartial) -> dict[str, ob
     daily: list[dict[str, object]] = []
     scenario_daily: list[dict[str, object]] = []
 
-    def band(values: list[float]) -> dict[str, float]:
-        values.sort()
+    def band(samples: list[float | None]) -> dict[str, float] | None:
+        values = sorted(value for value in samples if value is not None)
+        if not values:
+            return None
 
         def quantile(q: float) -> float:
             position = (len(values) - 1) * q

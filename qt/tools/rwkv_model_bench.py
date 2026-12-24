@@ -35,8 +35,6 @@ VARIANTS = {
 
 def build_native(root: Path, output: Path, model: str) -> Path:
     command = [
-        "rtk",
-        "proxy",
         "cargo",
         "test",
         "-p",
@@ -192,7 +190,7 @@ def main() -> None:
         },
         "source_sha256": {str(p.relative_to(root)): sha256(p) for p in sources},
         "git_commit": subprocess.check_output(
-            ["rtk", "proxy", "git", "rev-parse", "HEAD"], cwd=root, text=True
+            ["git", "rev-parse", "HEAD"], cwd=root, text=True
         ).strip(),
         "variants": {name: list(value) for name, value in VARIANTS.items()},
         "state_precision": "Legacy and SM40 each with f32 or INT8 card/note state; shared scopes f32",

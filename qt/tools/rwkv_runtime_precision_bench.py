@@ -62,10 +62,10 @@ def provenance(root: Path, output: Path) -> dict[str, Any]:
             saved.add(root / name, arcname=name)
     return {
         "git_commit": subprocess.check_output(
-            ["rtk", "git", "rev-parse", "HEAD"], cwd=root, text=True
+            ["git", "rev-parse", "HEAD"], cwd=root, text=True
         ).strip(),
         "working_tree_status": subprocess.check_output(
-            ["rtk", "git", "status", "--short"], cwd=root, text=True
+            ["git", "status", "--short"], cwd=root, text=True
         ).strip(),
         "source_sha256": {name: sha256(root / name) for name in SOURCE_FILES},
         "source_archive": str(archive),

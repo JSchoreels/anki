@@ -155,10 +155,14 @@ def test_forecast_scenario_result_preserves_path_identities() -> None:
     band = (10.0, 8.0, 9.0, 10.0, 11.0, 12.0)
     output = (
         3,
-        [(0, band, band, band, band, band)],
+        [(0, band, band, band, band, band, None, band)],
         [],
         0,
-        [[[1, 2, 3, 4, 5]], [[9, 8, 7, 6, 5]], [[4, 3, 2, 1, 0]]],
+        [
+            [[1, 2, 3, 4, 5, None, 7]],
+            [[9, 8, 7, 6, 5, 0.9, 8]],
+            [[4, 3, 2, 1, 0, 0.8, 9]],
+        ],
     )
     result = rwkv_scheduler._rwkv_forecast_result(output, [], days=1, seed=0)
     assert result["scenario_daily"] == [
@@ -169,8 +173,12 @@ def test_forecast_scenario_result_preserves_path_identities() -> None:
             "new": [3.0, 7.0, 2.0],
             "lapses": [4.0, 6.0, 1.0],
             "seconds": [5.0, 5.0, 0.0],
+            "recall": [None, 0.9, 0.8],
+            "memorized": [7, 8, 9],
         }
     ]
+    assert result["daily"][0]["recall"] is None
+    assert result["daily"][0]["memorized"]["p50"] == 10.0
     assert "scenario_daily" not in rwkv_scheduler._rwkv_forecast_result(
         output[:4], [], days=1, seed=0
     )
@@ -184,26 +192,30 @@ def test_partial_forecast_waits_for_center_and_keeps_missing_bounds(
 ) -> None:
     partial = rwkv_scheduler._RwkvForecastPartial(
         metadata={"days": 3, "paths": 3, "cards": 5, **metadata},
-        rows={0: {0: (5, 4, 3, 2, 1)}},
+        rows={0: {0: (5, 4, 3, 2, 1, 0.8, None)}},
     )
     assert rwkv_scheduler._rwkv_partial_forecast_result(partial)["daily"] == []
-    partial.rows[0][1] = (9, 8, 7, 6, 5)
-    partial.rows[1] = {1: (11, 10, 9, 8, 7)}
+    partial.rows[0][1] = (9, 8, 7, 6, 5, None, None)
+    partial.rows[1] = {1: (11, 10, 9, 8, 7, None, None)}
     result = rwkv_scheduler._rwkv_partial_forecast_result(partial)
     assert result["partial"] is True
     assert [entry["day"] for entry in result["daily"]] == [0, 1]
     assert result["scenario_daily"][0]["due"] == [5, 9, None]
     assert result["scenario_daily"][1]["due"] == [None, 11, None]
+    # Paths without reviews are left out of the recall summary.
+    assert result["daily"][0]["recall"]["mean"] == 0.8
+    assert result["daily"][1]["recall"] is None
+    assert result["daily"][0]["memorized"] is None
 
 
 def test_partial_forecast_waits_for_center_of_five_stratified_paths() -> None:
     partial = rwkv_scheduler._RwkvForecastPartial(
         metadata={"days": 2, "paths": 5, "cards": 5, "scenario_kind": "stratified"},
-        rows={0: {1: (5, 4, 3, 2, 1)}},
+        rows={0: {1: (5, 4, 3, 2, 1, 0.8, None)}},
     )
     assert rwkv_scheduler._rwkv_partial_forecast_result(partial)["daily"] == []
-    partial.rows[0][2] = (9, 8, 7, 6, 5)
-    partial.rows[0][4] = (12, 11, 10, 9, 8)
+    partial.rows[0][2] = (9, 8, 7, 6, 5, 0.8, None)
+    partial.rows[0][4] = (12, 11, 10, 9, 8, 0.8, None)
     result = rwkv_scheduler._rwkv_partial_forecast_result(partial)
     assert [entry["day"] for entry in result["daily"]] == [0]
     assert result["scenario_daily"][0]["due"] == [None, 5, 9, None, 12]
@@ -221,7 +233,7 @@ def test_partial_forecast_job_reports_days_while_still_running(
             {"days": 2, "paths": 3, "cards": 1, "scenario_sigma": 0.04},
             1,
             0,
-            [9, 8, 7, 6, 5],
+            [9, 8, 7, 6, 5, 0.9, None],
         )
         reported.set()
         assert release.wait(timeout=5)
@@ -723,7 +735,7 @@ def test_forecast_dispatches_instant_with_history_and_scheduler_settings(
             calls.append(kwargs)
             kwargs["progress"](1, 1)
             if "day_progress" in kwargs:
-                kwargs["day_progress"](1, 0, [1, 1, 1, 1, 1])
+                kwargs["day_progress"](1, 0, [1, 1, 1, 1, 1, 1, None])
             band = (1.0,) * 6
             return (1, [(0, band, band, band, band, band)], [], 0)
 
@@ -836,6 +848,21 @@ def test_forecast_dispatches_instant_with_history_and_scheduler_settings(
     assert call["precompute_next_card"] is precompute
     assert call["min_intervening_reviews"] == 2
     assert call["min_elapsed_secs"] == 30
+    assert call["review_limit"] is None
+    assert call["include_memorized"] is False
+    rwkv_scheduler.forecast_rwkv_workload(
+        mw=SimpleNamespace(col=col),
+        days=1,
+        paths=1,
+        review_limit=0,
+        include_memorized=True,
+    )
+    assert calls[-1]["review_limit"] == (0, None)
+    assert calls[-1]["include_memorized"] is True
+    with pytest.raises(ValueError, match="review limit"):
+        rwkv_scheduler.forecast_rwkv_workload(
+            mw=SimpleNamespace(col=col), days=1, paths=1, review_limit=10_000
+        )
     streamed: list[dict[str, object]] = []
     stratified = rwkv_scheduler.forecast_rwkv_workload(
         mw=SimpleNamespace(col=col),
@@ -1111,14 +1138,51 @@ def test_forecast_calibration_replay_cache_holds_two_entries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     backend = _ReplayBackend()
-    for count in (5, 6, 7):
+    for count in (3, 4, 5):
         _calibrate(_replay_history(monkeypatch, _replay_rows(count)), backend)
     assert backend.calls == 3
     assert len(rwkv_scheduler._rwkv_forecast_replay_cache) == 2
-    _calibrate(_replay_history(monkeypatch, _replay_rows(7)), backend)
-    assert backend.calls == 3
     _calibrate(_replay_history(monkeypatch, _replay_rows(5)), backend)
+    assert backend.calls == 3
+    _calibrate(_replay_history(monkeypatch, _replay_rows(3)), backend)
     assert backend.calls == 4
+
+
+def test_forecast_calibration_replay_is_reused_after_answers_given_today(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def answered_today(count: int) -> list[Any]:
+        return _replay_rows() + [
+            scheduler_pb2.RwkvHistoricalReviewInputsResponse.Review(
+                review_id=(_REPLAY_TODAY_START + 5 + index) * 1_000,
+                day_offset=100,
+                deck_id=1,
+                card_id=95_000,
+                ease=3,
+                review_kind=1,
+                duration_millis=1_000,
+            )
+            for index in range(count)
+        ]
+
+    backend = _ReplayBackend()
+    _calibrate(_replay_history(monkeypatch, _replay_rows()), backend)
+    for count in (1, 3):
+        history = _replay_history(monkeypatch, answered_today(count))
+        expected = _uncached_calibration(history, backend)
+        backend.calls = 0
+        assert _calibrate(history, backend) == expected
+        assert backend.calls == 0
+
+    # An edited earlier answer changes every later prediction.
+    edited = answered_today(4)
+    edited[3].ease = 1 if edited[3].ease != 1 else 2
+    _calibrate(_replay_history(monkeypatch, edited), backend)
+    assert backend.calls == 1
+
+    # The next day, calibration reads the answers given today.
+    _calibrate(_replay_history(monkeypatch, answered_today(3), today=101), backend)
+    assert backend.calls == 2
 
 
 def test_forecast_calibration_replay_cache_misses_when_anything_changes(
@@ -1129,12 +1193,12 @@ def test_forecast_calibration_replay_cache_misses_when_anything_changes(
     _calibrate(_replay_history(monkeypatch, rows), backend)
     assert backend.calls == 1
 
-    # An extra review.
+    # An extra review yesterday, which calibration reads.
     extra = _replay_rows()
     extra.append(
         scheduler_pb2.RwkvHistoricalReviewInputsResponse.Review(
-            review_id=(_REPLAY_TODAY_START + 5) * 1_000,
-            day_offset=100,
+            review_id=(_REPLAY_TODAY_START - 5) * 1_000,
+            day_offset=99,
             deck_id=1,
             card_id=99,
             ease=3,
@@ -1385,8 +1449,16 @@ def test_instant_native_bridge_simulates_without_mutating_warm_state() -> None:
     assert len(scenarios) == 5
     assert scenarios[4][0] == scenarios[4][1] == scenarios[4][2]
     assert scenarios[4][1][0] == pytest.approx(
-        [single[1][0][i][0] for i in range(1, 6)]
+        [single[1][0][i][0] for i in range(1, 7)] + [None]
     )
+    # The only card was answered, so its recall is known just before the
+    # answer and higher at the end of the day.
+    scored = runtime.forecast_instant_workload(
+        **{**args, "paths": 1}, include_memorized=True
+    )
+    assert scored[1][0][:7] == single[1][0][:7]
+    assert 0 < scored[1][0][6][0] < 1
+    assert 0 < scored[1][0][7][0] <= 1
     day_events: list[tuple[int, int, list[float]]] = []
     shifted = runtime.forecast_instant_workload(
         **{**args, "paths": 3},

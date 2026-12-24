@@ -102,9 +102,13 @@ type RwkvForecastDayTuple = (
     RwkvForecastBandTuple,
     RwkvForecastBandTuple,
     RwkvForecastBandTuple,
+    Option<RwkvForecastBandTuple>,
+    Option<RwkvForecastBandTuple>,
 );
 type RwkvForecastGroupTuple = (i64, Vec<f32>, Vec<f32>, Vec<f32>);
 type RwkvForecastDeckLimitsTuple = (Vec<Vec<u8>>, Vec<Vec<u8>>, u32);
+/// Maximum reviews per day and the explicitly selected study deck, if any.
+type RwkvForecastReviewLimitTuple = (u32, Option<i64>);
 type RwkvForecastOutputTuple = (
     u32,
     Vec<RwkvForecastDayTuple>,
@@ -1157,15 +1161,16 @@ impl RwkvInference {
     /// Day-by-day workload forecast over `paths` seeded answer paths, from the
     /// resident warmed state (left unchanged). Returns
     /// `(paths, days, groups, estimated_fsrs_states)` where each day is
-    /// `(day, due, done, new, lapses, seconds)` and each of those a
-    /// `(mean, p1, p5, p50, p95, p99)` band; each group is
+    /// `(day, due, done, new, lapses, seconds, recall, memorized)` and each of
+    /// those a `(mean, p1, p5, p50, p95, p99)` band, where the last two can be
+    /// None; each group is
     /// `(group, due_mean, done_mean, new_mean)` with one value per day.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         inputs, groups, days, paths, seed, default_review_limit, default_new_limit,
         new_cards_ignore_review_limit, max_interval, review_order, suspend_after_lapses,
         state_update_interval, single_step_answers, grade_seconds, bucket_probabilities,
-        progress, deck_limits=None
+        progress, deck_limits=None, review_limit=None, include_memorized=false
     ))]
     fn forecast_workload_from_warm_up(
         &self,
@@ -1187,6 +1192,8 @@ impl RwkvInference {
         bucket_probabilities: &Bound<'_, PyAny>,
         progress: Option<&Bound<'_, PyAny>>,
         deck_limits: Option<RwkvForecastDeckLimitsTuple>,
+        review_limit: Option<RwkvForecastReviewLimitTuple>,
+        include_memorized: bool,
     ) -> PyResult<RwkvForecastOutputTuple> {
         let mut parsed_inputs = Vec::new();
         for value in inputs.try_iter()? {
@@ -1227,8 +1234,7 @@ impl RwkvInference {
             });
         }
         let deck_limits = if let Some((decks, configs, today)) = deck_limits {
-            let (decks, configs) = rwkv::decode_instant_forecast_decks(decks, configs)
-                .map_err(|error| PyException::new_err(error.to_string()))?;
+            let (decks, configs) = rwkv_forecast_decks(decks, configs, today, review_limit)?;
             Some(rwkv::RwkvForecastDeckLimits {
                 decks,
                 configs: configs
@@ -1256,6 +1262,7 @@ impl RwkvInference {
             suspend_after_lapses,
             state_update_interval,
             single_step_answers,
+            include_memorized,
             review_model: rwkv::RwkvWorkloadReviewModel {
                 grade_seconds: parse_f32_quad(grade_seconds, "grade seconds")?,
                 bucket_probabilities: parse_rwkv_workload_bucket_probabilities(
@@ -1286,7 +1293,7 @@ impl RwkvInference {
         precompute_next_card, review_order, grade_seconds, bucket_probabilities,
         progress=None, scenario_sigma=None, day_progress=None, stratified_answers=false,
         stratified_scale=1.0, stratified_bias_sd=0.0, stratified_review_variance=0.0,
-        review_time_model=None
+        review_time_model=None, review_limit=None, include_memorized=false
     ))]
     fn forecast_instant_workload_from_warm_up(
         &self,
@@ -1324,6 +1331,8 @@ impl RwkvInference {
         stratified_bias_sd: f32,
         stratified_review_variance: f32,
         review_time_model: Option<RwkvInstantReviewTimeModelTuple>,
+        review_limit: Option<RwkvForecastReviewLimitTuple>,
+        include_memorized: bool,
     ) -> PyResult<Py<PyAny>> {
         let mut parsed_inputs = Vec::new();
         for value in inputs.try_iter()? {
@@ -1352,8 +1361,7 @@ impl RwkvInference {
                 fsrs_historical_retention: tuple.get_item(14)?.extract()?,
             });
         }
-        let (decks, deck_configs) = rwkv::decode_instant_forecast_decks(decks, deck_configs)
-            .map_err(|error| PyException::new_err(error.to_string()))?;
+        let (decks, deck_configs) = rwkv_forecast_decks(decks, deck_configs, today, review_limit)?;
         let review_time_model = review_time_model
             .map(|(reference_seconds, grades)| {
                 let grades: [Option<rwkv::RwkvInstantReviewTimeGrade>; 4] = grades
@@ -1391,6 +1399,7 @@ impl RwkvInference {
             stratified_bias_sd,
             stratified_review_variance,
             report_days: day_progress.is_some(),
+            include_memorized,
             seed,
             decks,
             deck_configs,
@@ -1411,7 +1420,7 @@ impl RwkvInference {
             min_intervening_reviews,
             min_elapsed_secs,
             refresh_interval,
-            approximate_refresh_answers: 0,
+            approximate_refresh_answers: rwkv::INSTANT_FORECAST_FULL_REFRESH_ANSWERS,
             candidate_refresh_enabled,
             candidate_refresh_limit,
             precompute_next_card,
@@ -1430,7 +1439,7 @@ impl RwkvInference {
         let mut progress_callback = |current: u32, total: u32| {
             report_rwkv_workload_progress(progress.as_ref(), current, total)
         };
-        let mut day_callback = |path: u32, day: u32, values: [f32; 5]| {
+        let mut day_callback = |path: u32, day: u32, values: rwkv::RwkvForecastDayValues| {
             if let Some(callback) = &day_progress {
                 Python::attach(|py| callback.call1(py, (path, day, values))).map_err(|err| {
                     std::io::Error::new(std::io::ErrorKind::Other, err.to_string())
@@ -1962,6 +1971,26 @@ fn report_rwkv_workload_progress(
     Ok(())
 }
 
+fn rwkv_forecast_decks(
+    decks: Vec<Vec<u8>>,
+    configs: Vec<Vec<u8>>,
+    today: u32,
+    review_limit: Option<RwkvForecastReviewLimitTuple>,
+) -> PyResult<(Vec<anki::decks::Deck>, Vec<anki::deckconfig::DeckConfig>)> {
+    let (mut decks, mut configs) = rwkv::decode_instant_forecast_decks(decks, configs)
+        .map_err(|error| PyException::new_err(error.to_string()))?;
+    if let Some((per_day, study_deck_id)) = review_limit {
+        rwkv::override_forecast_review_limit(
+            &mut decks,
+            &mut configs,
+            today,
+            per_day,
+            study_deck_id,
+        );
+    }
+    Ok((decks, configs))
+}
+
 fn rwkv_forecast_band(band: rwkv::RwkvForecastBand) -> RwkvForecastBandTuple {
     (band.mean, band.p1, band.p5, band.p50, band.p95, band.p99)
 }
@@ -1980,6 +2009,8 @@ fn rwkv_forecast_output(output: rwkv::RwkvWorkloadForecastOutput) -> RwkvForecas
                     rwkv_forecast_band(day.new),
                     rwkv_forecast_band(day.lapses),
                     rwkv_forecast_band(day.seconds),
+                    day.recall.map(rwkv_forecast_band),
+                    day.memorized.map(rwkv_forecast_band),
                 )
             })
             .collect(),

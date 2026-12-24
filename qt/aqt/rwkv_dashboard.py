@@ -224,7 +224,7 @@ class RwkvDashboardDialog(QDialog):
         if self.workload_job is not None:
             return
         try:
-            days, paths, deck, search = request.split(":", 3)
+            days, paths, deck, limit, search = request.split(":", 4)
             if not 1 <= int(days) <= 365 or int(paths) not in (3, 5, 7):
                 raise ValueError("Invalid workload settings")
             if (
@@ -243,6 +243,8 @@ class RwkvDashboardDialog(QDialog):
                 days=int(days),
                 paths=int(paths),
                 study_deck_id=int(deck) if deck else None,
+                review_limit=int(limit) if limit else None,
+                include_memorized=True,
                 search=search,
             )
         except Exception as exc:

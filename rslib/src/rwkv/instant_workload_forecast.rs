@@ -20,6 +20,7 @@ use super::instant_forecast_sampling::PREVIEW_LIMIT;
 use super::instant_forecast_sampling::STRATIFIED_PATH_COUNTS;
 use super::workload_comparison::paired_grade;
 use super::workload_forecast::summarize_forecast;
+use super::workload_forecast::DayRecall;
 use super::workload_forecast::ForecastPath;
 use super::*;
 use crate::deckconfig::DeckConfig;
@@ -46,6 +47,9 @@ const DAY_MILLIS: i64 = 86_400_000;
 const SESSION_BREAK_MILLIS: u32 = 30 * 60 * 1000;
 const DECODED_BASE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 const DECODED_PATH_BUDGET_BYTES: usize = 16 * 1024 * 1024;
+/// A small refresh rescores this many queued reviews, and as many reviews just
+/// above their target.
+const SMALL_REFRESH_CARDS: usize = 32;
 
 struct InstantPathParameters {
     seed: u32,
@@ -102,7 +106,7 @@ struct InstantPathStates<'a> {
 
 struct InstantPathProgress<'a> {
     check_cancel: &'a mut dyn FnMut() -> io::Result<()>,
-    report_day: &'a mut dyn FnMut(u32, [f32; 5]) -> io::Result<()>,
+    report_day: &'a mut dyn FnMut(u32, RwkvForecastDayValues) -> io::Result<()>,
 }
 
 struct InstantCard {
@@ -524,7 +528,7 @@ impl RwkvInference {
         inputs: Vec<RwkvInstantForecastCard>,
         config: RwkvInstantForecastConfig,
         progress: &mut dyn FnMut(u32, u32) -> io::Result<()>,
-        day_progress: &mut dyn FnMut(u32, u32, [f32; 5]) -> io::Result<()>,
+        day_progress: &mut dyn FnMut(u32, u32, RwkvForecastDayValues) -> io::Result<()>,
     ) -> io::Result<RwkvWorkloadForecastOutput> {
         self.forecast_with_curve(inputs, config, None, progress, day_progress)
     }
@@ -535,7 +539,7 @@ impl RwkvInference {
         config: RwkvInstantForecastConfig,
         separate_curve: Option<&Self>,
         progress: &mut dyn FnMut(u32, u32) -> io::Result<()>,
-        day_progress: &mut dyn FnMut(u32, u32, [f32; 5]) -> io::Result<()>,
+        day_progress: &mut dyn FnMut(u32, u32, RwkvForecastDayValues) -> io::Result<()>,
     ) -> io::Result<RwkvWorkloadForecastOutput> {
         if !(1..=365).contains(&config.days) || !(1..=2000).contains(&config.paths) {
             return Err(io::Error::new(
@@ -623,7 +627,7 @@ impl RwkvInference {
         .min(config.paths as usize);
         enum Message {
             Heartbeat,
-            Day(u32, u32, [f32; 5]),
+            Day(u32, u32, RwkvForecastDayValues),
             Finished(u32, io::Result<(ForecastPath, u32)>),
         }
         let next_path = AtomicUsize::new(0);
@@ -765,15 +769,7 @@ impl RwkvInference {
                     .iter()
                     .map(|path| {
                         (0..config.days as usize)
-                            .map(|day| {
-                                [
-                                    path.due[day] as f32,
-                                    path.done[day] as f32,
-                                    path.new[day] as f32,
-                                    path.lapses[day] as f32,
-                                    path.seconds[day],
-                                ]
-                            })
+                            .map(|day| path.day_values(day))
                             .collect()
                     })
                     .collect(),
@@ -837,10 +833,7 @@ impl RwkvInference {
             NewCardGatherPriority::AscendingRetrievability
                 | NewCardGatherPriority::DescendingRetrievability
         );
-        let refresh_interval = config
-            .refresh_interval
-            .max(1)
-            .max(config.approximate_refresh_answers);
+        let refresh_interval = config.refresh_interval.max(1);
         let mut models = HashMap::new();
         let mut cards = Vec::with_capacity(inputs.len());
         let mut estimated = 0;
@@ -883,18 +876,7 @@ impl RwkvInference {
                 kappa,
             )
         });
-        let mut output = ForecastPath {
-            due: vec![0; days],
-            done: vec![0; days],
-            new: vec![0; days],
-            lapses: vec![0; days],
-            seconds: vec![0.0; days],
-            group_days: (0..group_ids.len())
-                .map(|_| [vec![0; days], vec![0; days], vec![0; days]])
-                .collect(),
-            total_cost: 0.0,
-            review_count: 0,
-        };
+        let mut output = ForecastPath::new(days, group_ids.len());
         // Card indexes in ascending order for queues 0 (new), 1 (intraday
         // learning), 2 (review) and 3 (interday learning). A card's queue only
         // changes when it is answered, so these replace full scans of `cards`.
@@ -905,6 +887,15 @@ impl RwkvInference {
             }
         }
         let mut review_candidates = Vec::new();
+        // What a small refresh rescores: the last queue's first reviews, and
+        // the reviews closest above their target at the last full refresh.
+        // With the queue alone, reviews could leave it but never enter it.
+        let mut queue_head: Vec<usize> = Vec::new();
+        let mut near_target: Vec<usize> = Vec::new();
+        let mut last_full_refresh = 0u32;
+        let small_refresh_allowed = |answers: u32, last_full_refresh: u32| {
+            answers - last_full_refresh < config.approximate_refresh_answers
+        };
         let mut answers = 0u32;
         let path_started = std::time::Instant::now();
         let mut times = InstantPhaseTimes::default();
@@ -930,7 +921,6 @@ impl RwkvInference {
                 .get(short_gaps.len() / 2)
                 .copied()
                 .unwrap_or(1_000);
-            let mut due_seen = vec![false; cards.len()];
             let day_start = day as i64 * DAY_MILLIS;
             let mut millis = day_start
                 + i64::from(
@@ -947,19 +937,43 @@ impl RwkvInference {
             let mut new_answered = 0usize;
             let mut main_answered = 0usize;
             let mut answer_stratum = None;
+            let mut day_recall = DayRecall::default();
             // Except when gathering by retrievability, new-card ordering only
             // depends on the day, seed and immutable card metadata. Answering
             // a new card removes it from this order; it never becomes new again.
             let mut new_order: Option<Vec<usize>> = None;
+            let policy_at = |answers: u32| InstantReviewPolicy {
+                study_deck_id: DeckId(config.study_deck_id),
+                new_cards_ignore_minimum_reviews,
+                min_intervening: config.min_intervening_reviews,
+                min_elapsed_seconds: config.min_elapsed_secs,
+                order: config.review_order,
+                shuffle: i64::from(answers) ^ i64::from(seed),
+                day: day as i64,
+            };
             while millis < day_start + DAY_MILLIS {
                 if sample.is_multiple_of(128) {
                     check_cancel()?;
                 }
                 times.iterations += 1;
                 let did_refresh = refresh;
+                let small_refresh = did_refresh
+                    && !force_full_refresh
+                    && !queue_head.is_empty()
+                    && small_refresh_allowed(answers, last_full_refresh);
                 if did_refresh {
                     let started = std::time::Instant::now();
-                    let mut indexes = if config.candidate_refresh_enabled && !force_full_refresh {
+                    let mut indexes = if small_refresh {
+                        let mut indexes = queue_head
+                            .iter()
+                            .chain(&near_target)
+                            .copied()
+                            .filter(|&index| cards[index].input.queue == 2)
+                            .collect::<Vec<_>>();
+                        indexes.sort_unstable();
+                        indexes.dedup();
+                        indexes
+                    } else if config.candidate_refresh_enabled && !force_full_refresh {
                         cards
                             .iter()
                             .enumerate()
@@ -979,7 +993,7 @@ impl RwkvInference {
                         }
                         indexes
                     };
-                    if config.candidate_refresh_enabled && !force_full_refresh {
+                    if config.candidate_refresh_enabled && !force_full_refresh && !small_refresh {
                         indexes.sort_by(|&a, &b| {
                             let priority = |card: &InstantCard| match config.review_order {
                                 ReviewCardOrder::RetrievabilityDescending => -card.score,
@@ -1018,6 +1032,10 @@ impl RwkvInference {
                         cards[index].score_in_map = true;
                     }
                     force_full_refresh = false;
+                    if !small_refresh && config.approximate_refresh_answers > 0 {
+                        last_full_refresh = answers;
+                        near_target = closest_above_target(&cards, &queue_members[2]);
+                    }
                     times.refreshes += 1;
                     times.refreshed_cards += queries.len() as u64;
                     times.refresh += started.elapsed();
@@ -1029,25 +1047,7 @@ impl RwkvInference {
                 let candidate = |index: usize| cards[index].candidate(day as i64, millis, answers);
                 review_candidates.clear();
                 review_candidates.extend(queue_members[2].iter().map(|&index| candidate(index)));
-                let policy = InstantReviewPolicy {
-                    study_deck_id: DeckId(config.study_deck_id),
-                    new_cards_ignore_minimum_reviews,
-                    min_intervening: config.min_intervening_reviews,
-                    min_elapsed_seconds: config.min_elapsed_secs,
-                    order: config.review_order,
-                    shuffle: i64::from(answers) ^ i64::from(seed),
-                    day: day as i64,
-                };
-                for (&index, candidate) in queue_members[2].iter().zip(&review_candidates) {
-                    if !due_seen[index] && instant_due(candidate, policy) {
-                        due_seen[index] = true;
-                        let group = group_ids
-                            .binary_search(&candidate.deck_id)
-                            .expect("group is listed");
-                        output.due[day] += 1;
-                        output.group_days[group][0][day] += 1;
-                    }
-                }
+                let policy = policy_at(answers);
                 times.candidates += started.elapsed();
                 let started = std::time::Instant::now();
                 let mut day_learning = queue_members[3]
@@ -1213,7 +1213,18 @@ impl RwkvInference {
                 if !queues.precomputed_allowed {
                     precomputed = None;
                 }
-                if queue.is_empty() && precomputed.is_none() && !did_refresh {
+                if config.approximate_refresh_answers > 0 {
+                    queue_head.clear();
+                    queue_head.extend(
+                        queue
+                            .iter()
+                            .copied()
+                            .filter(|&index| cards[index].input.queue == 2)
+                            .take(SMALL_REFRESH_CARDS),
+                    );
+                }
+                // Only a full refresh can tell that no review is left.
+                if queue.is_empty() && precomputed.is_none() && (!did_refresh || small_refresh) {
                     refresh = true;
                     refresh_at = millis;
                     continue;
@@ -1279,11 +1290,6 @@ impl RwkvInference {
                         .binary_search(&answered.deck_id)
                         .expect("group is listed");
                     let queue_kind = cards[index].input.queue;
-                    if queue_kind == 2 && !due_seen[index] {
-                        due_seen[index] = true;
-                        output.due[day] += 1;
-                        output.group_days[group_index][0][day] += 1;
-                    }
                     let exempt = matches!(queue_kind, 2 | 3)
                         && ignores_review_limit(&answered, &decks, &deck_configs)?;
                     let card = &mut cards[index];
@@ -1398,8 +1404,9 @@ impl RwkvInference {
                             output.review_count += 1;
                             output.done[day] += 1;
                             output.group_days[group_index][1][day] += 1;
-                            if ease == 1 && !reviewed_today {
-                                output.lapses[day] += 1;
+                            if !reviewed_today {
+                                day_recall.add(model_recall);
+                                output.lapses[day] += u32::from(ease == 1);
                             }
                         }
                         3 => main_answered += 1,
@@ -1446,8 +1453,11 @@ impl RwkvInference {
                         // next day also starts with a full refresh.
                         let scored_queue =
                             card.input.queue == 2 || (score_new && card.input.queue == 0);
-                        let rescored_before_read =
-                            !config.candidate_refresh_enabled && (refresh || !scored_queue);
+                        // A small refresh may not include this card.
+                        let full_refresh_next =
+                            refresh && !small_refresh_allowed(answers, last_full_refresh);
+                        let rescored_before_read = !config.candidate_refresh_enabled
+                            && (full_refresh_next || !scored_queue);
                         if !rescored_before_read {
                             let query = card.query(day as i64, millis);
                             card.score = self.instant_scores(&[query], &states)?[0];
@@ -1484,19 +1494,53 @@ impl RwkvInference {
                 millis += i64::from(gap.max(1));
                 sample += 1;
             }
+            // Every answer moves the predicted recall of the other cards, so a
+            // review can cross its target and return above it unanswered. Due
+            // is therefore the work done plus what is still due at the end.
+            let day_end = millis.min(day_start + DAY_MILLIS - 1);
+            let queries = queue_members[2]
+                .iter()
+                .map(|&index| cards[index].query(day as i64, day_end))
+                .collect::<Vec<_>>();
+            for (&index, score) in queue_members[2]
+                .iter()
+                .zip(self.instant_scores(&queries, &states)?)
+            {
+                let card = InstantCandidate {
+                    score,
+                    ..cards[index].candidate(day as i64, day_end, answers)
+                };
+                if instant_due(&card, policy_at(answers)) {
+                    let group = group_ids
+                        .binary_search(&card.deck_id)
+                        .expect("group is listed");
+                    output.due[day] += 1;
+                    output.group_days[group][0][day] += 1;
+                }
+            }
+            output.due[day] += output.done[day];
+            for group in &mut output.group_days {
+                group[0][day] += group[1][day];
+            }
             if let (Some(answer_stratum), Some(path)) = (&answer_stratum, stratum) {
                 answer_stratum.log_summary(path, day);
             }
-            report_day(
-                day as u32,
-                [
-                    output.due[day] as f32,
-                    output.done[day] as f32,
-                    output.new[day] as f32,
-                    output.lapses[day] as f32,
-                    output.seconds[day],
-                ],
-            )?;
+            output.recall[day] = day_recall.average();
+            if config.include_memorized {
+                check_cancel()?;
+                let queries = cards
+                    .iter()
+                    .filter(|card| !matches!(card.state, CardState::Normal(NormalState::New(_))))
+                    .map(|card| card.query(day as i64, day_start + DAY_MILLIS - 1))
+                    .collect::<Vec<_>>();
+                let memorized = self
+                    .instant_scores(&queries, &states)?
+                    .into_iter()
+                    .map(f64::from)
+                    .sum::<f64>();
+                output.memorized[day] = Some(memorized as f32);
+            }
+            report_day(day as u32, output.day_values(day))?;
         }
         times.log(seed, stratum, answers, path_started.elapsed());
         Ok((output, estimated))
@@ -1516,6 +1560,26 @@ impl RwkvInference {
             .collect::<Vec<_>>();
         self.model.review_retrievability_many_borrowed(&work_items)
     }
+}
+
+/// The Instant reviews whose score is closest above their target.
+fn closest_above_target(cards: &[InstantCard], reviews: &[usize]) -> Vec<usize> {
+    let mut margins = reviews
+        .iter()
+        .filter(|&&index| cards[index].input.instant_enabled)
+        .map(|&index| {
+            let card = &cards[index];
+            (card.score - card.input.desired_retention, index)
+        })
+        .filter(|(margin, _)| *margin >= 0.0)
+        .collect::<Vec<_>>();
+    if margins.len() > SMALL_REFRESH_CARDS {
+        margins.select_nth_unstable_by(SMALL_REFRESH_CARDS, |a, b| {
+            a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+        });
+        margins.truncate(SMALL_REFRESH_CARDS);
+    }
+    margins.into_iter().map(|(_, index)| index).collect()
 }
 
 /// Mirrors the reviewer's partial refresh of a stale, priority-sorted score
@@ -1614,11 +1678,8 @@ fn increment_study_counts(
         .as_native_str()
         .to_owned();
     for deck in decks {
-        let ancestor = deck.name.as_native_str();
-        if name == ancestor
-            || name
-                .strip_prefix(ancestor)
-                .is_some_and(|suffix| suffix.starts_with('\u{1f}'))
+        // The joining root is above every deck, but not by name.
+        if deck.id == FORECAST_ROOT_DECK_ID || native_name_in_tree(&name, deck.name.as_native_str())
         {
             let common = &mut deck.common;
             if common.last_day_studied != today {
@@ -1654,6 +1715,29 @@ mod tests {
             );
             assert_eq!(ranked, expected);
         }
+    }
+
+    #[test]
+    fn small_refreshes_include_the_instant_reviews_closest_above_target() {
+        let mut cards = (0..SMALL_REFRESH_CARDS + 4)
+            .map(|index| {
+                let mut card = input(2, 2, false);
+                card.instant_enabled = true;
+                card.desired_retention = 0.5;
+                let (mut card, _) = InstantCard::new(card, 0, &mut HashMap::new()).unwrap();
+                // Descending, so the closest cards come last.
+                card.score = 0.9 - index as f32 * 0.01;
+                card
+            })
+            .collect::<Vec<_>>();
+        let last = cards.len() - 1;
+        cards[last].score = 0.4;
+        cards[last - 1].input.instant_enabled = false;
+        let all = (0..cards.len()).collect::<Vec<_>>();
+        let mut closest = closest_above_target(&cards, &all);
+        closest.sort_unstable();
+        assert_eq!(closest, (2..last - 1).collect::<Vec<_>>());
+        assert_eq!(closest_above_target(&cards, &[last, 0]), [0]);
     }
 
     #[test]

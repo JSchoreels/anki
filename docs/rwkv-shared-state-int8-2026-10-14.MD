@@ -39,7 +39,7 @@ Shared state advances on reviews across many cards. The observed loss and calibr
 - Computed natural-log binary loss with recall outcome `rating != 1` and probabilities clipped to `[1e-6, 1 − 1e-6]`. Calibration RMSE is the count-weighted error of empirical recall within fixed elapsed/review/lapse bins. Binning follows the head/temporal probe helpers: `multiplier × base^floor(log_base(value))`, rounded to nearest even, with `(248, 3.62)`, `(1.99, 1.89)`, and `(1.65, 1.73)`. Review count is the prior number of answers with elapsed days at least one, plus two; lapse count includes all prior Again answers. Zero lapses use bin zero. First-answer and unselected outcomes still advance state and counters.
 - One full prediction-enabled replay ran per condition. Recorded replay times include prediction work and ran alongside repository checks; they do not establish comparative performance. This POC measures accuracy and final state payload, not startup, GUI memory, or per-answer latency.
 - Extended the existing precision regression tests with all-scope int8. Bulk replay matches sequential answers byte for byte across chunk sizes 1, 9, and 51. Scalar/batch queries consume the same decoded history, answer undo restores all scopes, and seven checkpoint/reload sessions plus spill restoration preserve exact continuation.
-- `rtk proxy just rwkv-state-precision-tests --release`: five tests passed. The full experiment passed. `rtk proxy just check` passed after granting access to normal Cargo/uv build caches; its first sandboxed attempt failed on cache permissions. The suite also covers the benchmark's interday selection and calibration metric calculation.
+- `just rwkv-state-precision-tests --release`: five tests passed. The full experiment passed. `just check` passed after granting access to normal Cargo/uv build caches; its first sandboxed attempt failed on cache permissions. The suite also covers the benchmark's interday selection and calibration metric calculation.
 
 The [aggregate results](rwkv-shared-state-int8-2026-10-14.json) contain per-scope payloads, accuracy, probability-change summaries, recorded timings, and input/model/backup fingerprints. They contain no raw review history or card identities.
 
@@ -48,8 +48,8 @@ The [aggregate results](rwkv-shared-state-int8-2026-10-14.json) contain per-scop
 Copy the chosen backup to a dedicated temporary directory first, then use the existing preparation recipe and the new offline benchmark recipe:
 
 ```sh
-rtk proxy just rwkv-history-ablation-prepare --backup-copy /private/tmp/rwkv-shared-int8-2026-10-14/backup.colpkg --output /private/tmp/rwkv-shared-int8-2026-10-14/inputs.json --deck-match=
-rtk proxy just rwkv-state-scope-bench /private/tmp/rwkv-shared-int8-2026-10-14/inputs.json /private/tmp/rwkv-shared-int8-2026-10-14/results.json
+just rwkv-history-ablation-prepare --backup-copy /private/tmp/rwkv-shared-int8-2026-10-14/backup.colpkg --output /private/tmp/rwkv-shared-int8-2026-10-14/inputs.json --deck-match=
+just rwkv-state-scope-bench /private/tmp/rwkv-shared-int8-2026-10-14/inputs.json /private/tmp/rwkv-shared-int8-2026-10-14/results.json
 ```
 
 Keep prepared input files outside version control. Changing the backup, retained-history policy, first-answer timing, or model requires a fresh baseline; do not compare absolute metrics with the earlier [state precision benchmark](rwkv-state-precision-2026-10-10.MD).

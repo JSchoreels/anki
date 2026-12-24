@@ -8,7 +8,13 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     import * as tr from "@generated/ftl";
     import { onMount } from "svelte";
     import { bridgeCommand } from "@tslib/bridgecommand";
-    import { type Metric, projectWorkload, type WorkloadUpdate } from "./workload";
+    import {
+        type Metric,
+        nearestPoint,
+        projectWorkload,
+        summaryKind,
+        type WorkloadUpdate,
+    } from "./workload";
     import WorkloadChart from "./WorkloadChart.svelte";
 
     export let workload: WorkloadUpdate;
@@ -20,6 +26,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         new: tr.schedulingNewCards(),
         lapses: tr.schedulingLapses(),
         seconds: tr.statisticsRwkvMinutes(),
+        recall: tr.statisticsRwkvAverageRecall(),
+        memorized: tr.statisticsRwkvMemorized(),
+    };
+    const metricHelp: Partial<Record<Metric, string>> = {
+        recall: tr.statisticsRwkvAverageRecallHelp(),
+        memorized: tr.statisticsRwkvMemorizedHelp(),
     };
     let decks: DeckNameId[] = [];
     let deck = "";
@@ -27,20 +39,46 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     let search = "";
     let days = 7;
     let paths = 3;
+    // Empty keeps the limits of the deck options.
+    let limit: number | null = null;
     let metric: Metric = "done";
-    let selected = 0;
+    let day = 0;
     $: running = workload.phase === "running";
     $: result = workload.result;
     $: projection = result && projectWorkload(result, metric);
+    $: selected = projection ? nearestPoint(projection.points, day) : 0;
     $: point = projection?.points[selected];
+    $: simulated = !!result && (result.scenario_daily ?? result.daily).length > 0;
+    $: summary = summaryKind(metric);
     $: instant = !!result?.scenario_daily;
     $: curveRange =
         result?.paths === 3
             ? tr.statisticsRwkvEstimate()
             : tr.statisticsRwkvPercentiles();
     $: format = new Intl.NumberFormat(undefined, {
-        maximumFractionDigits: metric === "seconds" ? 1 : 0,
+        style: metric === "recall" ? "percent" : "decimal",
+        maximumFractionDigits: metric === "seconds" || metric === "recall" ? 1 : 0,
     });
+    $: summaryFormat =
+        summary === "change"
+            ? new Intl.NumberFormat(undefined, {
+                  maximumFractionDigits: 0,
+                  signDisplay: "exceptZero",
+              })
+            : format;
+
+    function summaryLabel(kind: typeof summary, days: number): string {
+        switch (kind) {
+            case "average":
+                return tr.statisticsRwkvAverage({ days });
+            case "change":
+                return tr.statisticsRwkvChange();
+            case "backlog":
+                return tr.statisticsRwkvBacklog({ days });
+            case "total":
+                return tr.statisticsRwkvTotal({ days });
+        }
+    }
 
     onMount(async () => {
         try {
@@ -61,9 +99,11 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     });
 
     function run(): void {
-        selected = 0;
+        day = 0;
         workload = { phase: "running" };
-        bridgeCommand(`rwkv:workload:${days}:${paths}:${deck}:${search.trim()}`);
+        bridgeCommand(
+            `rwkv:workload:${days}:${paths}:${deck}:${limit ?? ""}:${search.trim()}`,
+        );
     }
 
     function reset(): void {
@@ -106,6 +146,18 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             {/each}
         </select>
     </label>
+    <label title={tr.statisticsRwkvLimitHelp()}>
+        {tr.schedulingMaximumReviewsday()}
+        <input
+            type="number"
+            min="0"
+            max="9999"
+            step="1"
+            placeholder={tr.statisticsRwkvDeckLimits()}
+            bind:value={limit}
+            disabled={running}
+        />
+    </label>
     {#if running}
         <button type="button" on:click={() => bridgeCommand("rwkv:cancel")}>
             {tr.actionsCancel()}
@@ -132,36 +184,40 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     <p role="alert">{workload.error || tr.statisticsRwkvProjectionFailed()}</p>
 {/if}
 
-{#if result && projection && point}
+{#if result && projection && simulated}
     <div class="row">
         <select aria-label={tr.statisticsRwkvWorkload()} bind:value={metric}>
             {#each Object.entries(metrics) as [key, title]}
                 <option value={key}>{title}</option>
             {/each}
         </select>
-        {#if !result.partial}
+        {#if !result.partial && projection.summary !== undefined}
             <span class="total">
-                {tr.statisticsRwkvTotal({ days: result.days })} ·
-                <b>{format.format(projection.total)}</b>
+                {summaryLabel(summary, result.days)} ·
+                <b>{summaryFormat.format(projection.summary)}</b>
                 {#if projection.range}
-                    ({format.format(projection.range[0])}–{format.format(
-                        projection.range[1],
-                    )})
+                    ({projection.range
+                        .map((value) => summaryFormat.format(value))
+                        .join(summary === "change" ? " – " : "–")})
                 {/if}
             </span>
         {/if}
     </div>
+{/if}
+{#if result && projection && point}
     <WorkloadChart
         points={projection.points}
         days={result.days}
         label={metrics[metric]}
-        bind:selected
+        level={summary !== "total"}
+        percent={metric === "recall"}
+        bind:day
     />
     <div class="row">
         <button
             aria-label={tr.statisticsRwkvPrevious()}
             disabled={!selected}
-            on:click={() => selected--}
+            on:click={() => (day = projection.points[selected - 1].day)}
         >
             ‹
         </button>
@@ -169,7 +225,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         <button
             aria-label={tr.statisticsRwkvNext()}
             disabled={selected === projection.points.length - 1}
-            on:click={() => selected++}
+            on:click={() => (day = projection.points[selected + 1].day)}
         >
             ›
         </button>
@@ -189,11 +245,14 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         {/if}
     </div>
     <p>
+        {metricHelp[metric] ?? ""}
         {instant ? tr.statisticsRwkvInstantHelp() : tr.statisticsRwkvCurveHelp()}
         {#if result.scenario_calibration}
             {tr.statisticsRwkvInsufficient()}
         {/if}
     </p>
+{:else if simulated}
+    <p role="status">{tr.statisticsRwkvSkipped()}</p>
 {:else if result && !result.partial}
     <p role="status">{tr.statisticsRwkvNoCards()}</p>
 {:else if !running}
@@ -209,10 +268,13 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         align-items: center;
         margin-bottom: 1rem;
     }
-    input,
+    [type="search"],
     progress {
         flex: 1;
         min-width: 8rem;
+    }
+    [type="number"] {
+        width: 6.5rem;
     }
     .deck {
         flex: 1 1 12rem;
