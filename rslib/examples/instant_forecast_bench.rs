@@ -21,7 +21,7 @@
 //! stratified paths) and `indepN` (N independent paths). Variants: `base`,
 //! `cand` (candidate refresh window 64), `ri4` (refresh every 4 answers),
 //! `noprecomp`, `scorenew` (retrievability new-card gather and a low review
-//! limit), and `fullN` (item 4: full refresh every N answers).
+//! limit), and `fullN` (full refresh every N answers, small ones between).
 
 use std::path::PathBuf;
 use std::time::Instant;

@@ -1411,7 +1411,7 @@ impl RwkvInference {
             min_intervening_reviews,
             min_elapsed_secs,
             refresh_interval,
-            approximate_refresh_answers: 0,
+            approximate_refresh_answers: rwkv::INSTANT_FORECAST_FULL_REFRESH_ANSWERS,
             candidate_refresh_enabled,
             candidate_refresh_limit,
             precompute_next_card,

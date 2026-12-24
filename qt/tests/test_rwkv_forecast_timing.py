@@ -1111,14 +1111,51 @@ def test_forecast_calibration_replay_cache_holds_two_entries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     backend = _ReplayBackend()
-    for count in (5, 6, 7):
+    for count in (3, 4, 5):
         _calibrate(_replay_history(monkeypatch, _replay_rows(count)), backend)
     assert backend.calls == 3
     assert len(rwkv_scheduler._rwkv_forecast_replay_cache) == 2
-    _calibrate(_replay_history(monkeypatch, _replay_rows(7)), backend)
-    assert backend.calls == 3
     _calibrate(_replay_history(monkeypatch, _replay_rows(5)), backend)
+    assert backend.calls == 3
+    _calibrate(_replay_history(monkeypatch, _replay_rows(3)), backend)
     assert backend.calls == 4
+
+
+def test_forecast_calibration_replay_is_reused_after_answers_given_today(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def answered_today(count: int) -> list[Any]:
+        return _replay_rows() + [
+            scheduler_pb2.RwkvHistoricalReviewInputsResponse.Review(
+                review_id=(_REPLAY_TODAY_START + 5 + index) * 1_000,
+                day_offset=100,
+                deck_id=1,
+                card_id=95_000,
+                ease=3,
+                review_kind=1,
+                duration_millis=1_000,
+            )
+            for index in range(count)
+        ]
+
+    backend = _ReplayBackend()
+    _calibrate(_replay_history(monkeypatch, _replay_rows()), backend)
+    for count in (1, 3):
+        history = _replay_history(monkeypatch, answered_today(count))
+        expected = _uncached_calibration(history, backend)
+        backend.calls = 0
+        assert _calibrate(history, backend) == expected
+        assert backend.calls == 0
+
+    # An edited earlier answer changes every later prediction.
+    edited = answered_today(4)
+    edited[3].ease = 1 if edited[3].ease != 1 else 2
+    _calibrate(_replay_history(monkeypatch, edited), backend)
+    assert backend.calls == 1
+
+    # The next day, calibration reads the answers given today.
+    _calibrate(_replay_history(monkeypatch, answered_today(3), today=101), backend)
+    assert backend.calls == 2
 
 
 def test_forecast_calibration_replay_cache_misses_when_anything_changes(
@@ -1129,12 +1166,12 @@ def test_forecast_calibration_replay_cache_misses_when_anything_changes(
     _calibrate(_replay_history(monkeypatch, rows), backend)
     assert backend.calls == 1
 
-    # An extra review.
+    # An extra review yesterday, which calibration reads.
     extra = _replay_rows()
     extra.append(
         scheduler_pb2.RwkvHistoricalReviewInputsResponse.Review(
-            review_id=(_REPLAY_TODAY_START + 5) * 1_000,
-            day_offset=100,
+            review_id=(_REPLAY_TODAY_START - 5) * 1_000,
+            day_offset=99,
             deck_id=1,
             card_id=99,
             ease=3,

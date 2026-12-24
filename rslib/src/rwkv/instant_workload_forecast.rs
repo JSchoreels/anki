@@ -46,6 +46,9 @@ const DAY_MILLIS: i64 = 86_400_000;
 const SESSION_BREAK_MILLIS: u32 = 30 * 60 * 1000;
 const DECODED_BASE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 const DECODED_PATH_BUDGET_BYTES: usize = 16 * 1024 * 1024;
+/// A small refresh rescores this many queued reviews, and as many reviews just
+/// above their target.
+const SMALL_REFRESH_CARDS: usize = 32;
 
 struct InstantPathParameters {
     seed: u32,
@@ -837,10 +840,7 @@ impl RwkvInference {
             NewCardGatherPriority::AscendingRetrievability
                 | NewCardGatherPriority::DescendingRetrievability
         );
-        let refresh_interval = config
-            .refresh_interval
-            .max(1)
-            .max(config.approximate_refresh_answers);
+        let refresh_interval = config.refresh_interval.max(1);
         let mut models = HashMap::new();
         let mut cards = Vec::with_capacity(inputs.len());
         let mut estimated = 0;
@@ -905,6 +905,15 @@ impl RwkvInference {
             }
         }
         let mut review_candidates = Vec::new();
+        // What a small refresh rescores: the last queue's first reviews, and
+        // the reviews closest above their target at the last full refresh.
+        // With the queue alone, reviews could leave it but never enter it.
+        let mut queue_head: Vec<usize> = Vec::new();
+        let mut near_target: Vec<usize> = Vec::new();
+        let mut last_full_refresh = 0u32;
+        let small_refresh_allowed = |answers: u32, last_full_refresh: u32| {
+            answers - last_full_refresh < config.approximate_refresh_answers
+        };
         let mut answers = 0u32;
         let path_started = std::time::Instant::now();
         let mut times = InstantPhaseTimes::default();
@@ -965,9 +974,23 @@ impl RwkvInference {
                 }
                 times.iterations += 1;
                 let did_refresh = refresh;
+                let small_refresh = did_refresh
+                    && !force_full_refresh
+                    && !queue_head.is_empty()
+                    && small_refresh_allowed(answers, last_full_refresh);
                 if did_refresh {
                     let started = std::time::Instant::now();
-                    let mut indexes = if config.candidate_refresh_enabled && !force_full_refresh {
+                    let mut indexes = if small_refresh {
+                        let mut indexes = queue_head
+                            .iter()
+                            .chain(&near_target)
+                            .copied()
+                            .filter(|&index| cards[index].input.queue == 2)
+                            .collect::<Vec<_>>();
+                        indexes.sort_unstable();
+                        indexes.dedup();
+                        indexes
+                    } else if config.candidate_refresh_enabled && !force_full_refresh {
                         cards
                             .iter()
                             .enumerate()
@@ -987,7 +1010,7 @@ impl RwkvInference {
                         }
                         indexes
                     };
-                    if config.candidate_refresh_enabled && !force_full_refresh {
+                    if config.candidate_refresh_enabled && !force_full_refresh && !small_refresh {
                         indexes.sort_by(|&a, &b| {
                             let priority = |card: &InstantCard| match config.review_order {
                                 ReviewCardOrder::RetrievabilityDescending => -card.score,
@@ -1026,6 +1049,10 @@ impl RwkvInference {
                         cards[index].score_in_map = true;
                     }
                     force_full_refresh = false;
+                    if !small_refresh && config.approximate_refresh_answers > 0 {
+                        last_full_refresh = answers;
+                        near_target = closest_above_target(&cards, &queue_members[2]);
+                    }
                     times.refreshes += 1;
                     times.refreshed_cards += queries.len() as u64;
                     times.refresh += started.elapsed();
@@ -1203,7 +1230,18 @@ impl RwkvInference {
                 if !queues.precomputed_allowed {
                     precomputed = None;
                 }
-                if queue.is_empty() && precomputed.is_none() && !did_refresh {
+                if config.approximate_refresh_answers > 0 {
+                    queue_head.clear();
+                    queue_head.extend(
+                        queue
+                            .iter()
+                            .copied()
+                            .filter(|&index| cards[index].input.queue == 2)
+                            .take(SMALL_REFRESH_CARDS),
+                    );
+                }
+                // Only a full refresh can tell that no review is left.
+                if queue.is_empty() && precomputed.is_none() && (!did_refresh || small_refresh) {
                     refresh = true;
                     refresh_at = millis;
                     continue;
@@ -1431,8 +1469,11 @@ impl RwkvInference {
                         // next day also starts with a full refresh.
                         let scored_queue =
                             card.input.queue == 2 || (score_new && card.input.queue == 0);
-                        let rescored_before_read =
-                            !config.candidate_refresh_enabled && (refresh || !scored_queue);
+                        // A small refresh may not include this card.
+                        let full_refresh_next =
+                            refresh && !small_refresh_allowed(answers, last_full_refresh);
+                        let rescored_before_read = !config.candidate_refresh_enabled
+                            && (full_refresh_next || !scored_queue);
                         if !rescored_before_read {
                             let query = card.query(day as i64, millis);
                             card.score = self.instant_scores(&[query], &states)?[0];
@@ -1529,6 +1570,26 @@ impl RwkvInference {
             .collect::<Vec<_>>();
         self.model.review_retrievability_many_borrowed(&work_items)
     }
+}
+
+/// The Instant reviews whose score is closest above their target.
+fn closest_above_target(cards: &[InstantCard], reviews: &[usize]) -> Vec<usize> {
+    let mut margins = reviews
+        .iter()
+        .filter(|&&index| cards[index].input.instant_enabled)
+        .map(|&index| {
+            let card = &cards[index];
+            (card.score - card.input.desired_retention, index)
+        })
+        .filter(|(margin, _)| *margin >= 0.0)
+        .collect::<Vec<_>>();
+    if margins.len() > SMALL_REFRESH_CARDS {
+        margins.select_nth_unstable_by(SMALL_REFRESH_CARDS, |a, b| {
+            a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+        });
+        margins.truncate(SMALL_REFRESH_CARDS);
+    }
+    margins.into_iter().map(|(_, index)| index).collect()
 }
 
 /// Mirrors the reviewer's partial refresh of a stale, priority-sorted score
@@ -1667,6 +1728,29 @@ mod tests {
             );
             assert_eq!(ranked, expected);
         }
+    }
+
+    #[test]
+    fn small_refreshes_include_the_instant_reviews_closest_above_target() {
+        let mut cards = (0..SMALL_REFRESH_CARDS + 4)
+            .map(|index| {
+                let mut card = input(2, 2, false);
+                card.instant_enabled = true;
+                card.desired_retention = 0.5;
+                let (mut card, _) = InstantCard::new(card, 0, &mut HashMap::new()).unwrap();
+                // Descending, so the closest cards come last.
+                card.score = 0.9 - index as f32 * 0.01;
+                card
+            })
+            .collect::<Vec<_>>();
+        let last = cards.len() - 1;
+        cards[last].score = 0.4;
+        cards[last - 1].input.instant_enabled = false;
+        let all = (0..cards.len()).collect::<Vec<_>>();
+        let mut closest = closest_above_target(&cards, &all);
+        closest.sort_unstable();
+        assert_eq!(closest, (2..last - 1).collect::<Vec<_>>());
+        assert_eq!(closest_above_target(&cards, &[last, 0]), [0]);
     }
 
     #[test]

@@ -404,6 +404,10 @@ impl RwkvInstantReviewTimeModel {
     }
 }
 
+/// The [`RwkvInstantForecastConfig::approximate_refresh_answers`] of forecasts
+/// started from Anki. See "Small refreshes" in docs/rwkv.MD.
+pub const INSTANT_FORECAST_FULL_REFRESH_ANSWERS: u32 = 16;
+
 pub struct RwkvInstantForecastConfig {
     pub days: u32,
     pub paths: u32,
@@ -437,9 +441,9 @@ pub struct RwkvInstantForecastConfig {
     pub min_intervening_reviews: u32,
     pub min_elapsed_secs: u32,
     pub refresh_interval: u32,
-    /// Forecast-only speed/fidelity trade-off: when greater than
-    /// `refresh_interval`, queued scores are refreshed only every this many
-    /// answers instead. 0 keeps the configured refresh interval.
+    /// Forecast-only speed/fidelity trade-off: refreshes less than this many
+    /// answers after the last full one only rescore the head of the queue and
+    /// the reviews closest above their target. 0 makes every refresh full.
     pub approximate_refresh_answers: u32,
     pub candidate_refresh_enabled: bool,
     pub candidate_refresh_limit: usize,

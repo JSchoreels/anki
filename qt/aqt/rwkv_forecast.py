@@ -63,6 +63,7 @@ class _RwkvForecastReplaySource(NamedTuple):
     state_generation: int
     # Predictions for answers from this scheduler day on can be targets.
     window_start: int
+    today: int
     rows: Sequence[Any]
 
 
@@ -331,6 +332,9 @@ def _rwkv_forecast_history_calibration(
 
 
 class _RwkvForecastReplayPredictions(NamedTuple):
+    # The replayed history: its row count, and a digest of those rows.
+    row_count: int
+    rows_digest: bytes
     window_start: int
     review_ids: array
     predictions: array

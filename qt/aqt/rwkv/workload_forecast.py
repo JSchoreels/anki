@@ -64,7 +64,7 @@ from aqt.rwkv_forecast import (
     _RwkvInstantForecastHistory,
     forecast_history_from_reviews,
 )
-from aqt.rwkv_history_rows import review_input_from_row
+from aqt.rwkv_history_rows import NativeReviewInputs
 from aqt.rwkv_types import (
     RwkvForecastCardInput,
     RwkvReviewInput,
@@ -109,6 +109,7 @@ def _rwkv_forecast_review_history(
             state_key,
             state_generation,
             today - 365,
+            today,
             history.reviews,
         )
 
@@ -170,6 +171,33 @@ def _rwkv_forecast_runtime_identity(backend: object) -> tuple[object, ...] | Non
     )
 
 
+def _rwkv_forecast_rows_digest(rows: Sequence[Any]) -> bytes:
+    digest = hashlib.blake2b(digest_size=16)
+    for row in rows:
+        encoded = row.SerializeToString(deterministic=True)
+        digest.update(len(encoded).to_bytes(4, "little"))
+        digest.update(encoded)
+    return digest.digest()
+
+
+def _rwkv_forecast_replay_covers(
+    cached: _RwkvForecastReplayPredictions, source: _RwkvForecastReplaySource
+) -> bool:
+    """Whether `source` only adds answers given today to the cached history.
+
+    Later answers do not change earlier predictions, and calibration does not
+    read today's answers, so the cached predictions are the ones it needs.
+    """
+    added = source.rows[cached.row_count :]
+    return (
+        cached.window_start <= source.window_start
+        and bool(added)
+        and all(int(row.day_offset) >= source.today for row in added)
+        and _rwkv_forecast_rows_digest(source.rows[: cached.row_count])
+        == cached.rows_digest
+    )
+
+
 def _rwkv_forecast_replay_cache_key(
     backend: object, source: _RwkvForecastReplaySource
 ) -> tuple[object, ...] | None:
@@ -216,7 +244,25 @@ def _rwkv_forecast_replay_predictions(
                     (time.monotonic() - started) * 1000,
                 )
                 return cached
-    reviews = [review_input_from_row(row) for row in source.rows]
+            # Same profile, state and runtime, whatever the history.
+            earlier = [
+                (other, value)
+                for other, value in runtime_state._rwkv_forecast_replay_cache.items()
+                if other[:3] == key[:3] and other[4:] == key[4:]
+            ]
+        for other, value in reversed(earlier):
+            if _rwkv_forecast_replay_covers(value, source):
+                with runtime_state._rwkv_forecast_replay_cache_lock:
+                    if other in runtime_state._rwkv_forecast_replay_cache:
+                        runtime_state._rwkv_forecast_replay_cache.move_to_end(other)
+                logger.debug(
+                    "RWKV Instant forecast replay cache reused: added=%s saved_ms=%.1f",
+                    len(source.rows) - value.row_count,
+                    value.elapsed_ms,
+                )
+                return value
+    # Canonical rows pack to the same bytes without an object per review.
+    reviews = NativeReviewInputs(source.rows)
     predictions = replay(
         reviews=reviews,
         progress=lambda _current, _total: report_progress(0, paths),
@@ -231,6 +277,8 @@ def _rwkv_forecast_replay_predictions(
             review_ids.append(int(source.rows[index].review_id))
             kept.append(float(prediction))
     result = _RwkvForecastReplayPredictions(
+        len(source.rows),
+        _rwkv_forecast_rows_digest(source.rows) if key is not None else b"",
         source.window_start,
         review_ids,
         kept,

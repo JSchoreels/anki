@@ -3413,7 +3413,7 @@ mod tests {
         let answers = crate::rwkv::precision_tests::reviews(4);
         runtime.warm_up_reviews(answers.clone(), false).unwrap();
         let card = instant_forecast_card(query_of(&answers[0], 3), 30, 0.01);
-        let day = instant_forecast_day(&runtime, vec![card], 1);
+        let day = instant_forecast_day(&runtime, vec![card], 1, 0);
         assert_eq!(day.done.mean, 1.0);
         assert_eq!(day.due.mean, 1.0);
     }
@@ -3457,7 +3457,7 @@ mod tests {
                 instant_forecast_card(query_at(0, 0), 0, 0.99),
                 instant_forecast_card(query_at(1, 0), 1, target),
             ];
-            let day = instant_forecast_day(&runtime, cards, 1);
+            let day = instant_forecast_day(&runtime, cards, 1, 0);
             assert_eq!((day.done.mean, day.lapses.mean), (1.0, 0.0));
             day.due.mean
         };
@@ -3465,6 +3465,29 @@ mod tests {
         assert_eq!(forecast((before + after) / 2.0), 1.0);
         // Still due after it.
         assert_eq!(forecast(0.99), 2.0);
+    }
+
+    /// Small refreshes cover every review of a deck this small, so they must
+    /// not change the forecast, including when the last review leaves the queue.
+    #[test]
+    fn instant_forecast_small_refreshes_match_full_ones_on_a_small_deck() {
+        let mut runtime = load(ModelKind::Sm99, StatePrecision::F32);
+        let answers = crate::rwkv::precision_tests::reviews(8);
+        runtime.warm_up_reviews(answers.clone(), false).unwrap();
+        let forecast = |approximate_refresh_answers| {
+            let cards = answers
+                .iter()
+                .enumerate()
+                .map(|(index, answer)| {
+                    let target = if index % 2 == 0 { 0.99 } else { 0.5 };
+                    instant_forecast_card(query_of(answer, 3), index as i64, target)
+                })
+                .collect();
+            instant_forecast_day(&runtime, cards, 100, approximate_refresh_answers)
+        };
+        let exact = forecast(0);
+        assert!(exact.done.mean >= 4.0, "{exact:?}");
+        assert_eq!(exact, forecast(crate::rwkv::INSTANT_FORECAST_FULL_REFRESH_ANSWERS));
     }
 
     fn instant_forecast_card(
@@ -3502,6 +3525,7 @@ mod tests {
         runtime: &RwkvRuntime,
         cards: Vec<RwkvInstantForecastCard>,
         reviews_per_day: u32,
+        approximate_refresh_answers: u32,
     ) -> crate::rwkv::RwkvForecastDay {
         let mut deck = crate::decks::Deck::new_normal();
         deck.id = crate::decks::DeckId(1);
@@ -3542,7 +3566,7 @@ mod tests {
                     min_intervening_reviews: 0,
                     min_elapsed_secs: 0,
                     refresh_interval: 1,
-                    approximate_refresh_answers: 0,
+                    approximate_refresh_answers,
                     candidate_refresh_enabled: false,
                     candidate_refresh_limit: 64,
                     precompute_next_card: true,

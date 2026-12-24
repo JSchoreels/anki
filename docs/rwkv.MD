@@ -2117,7 +2117,33 @@ memory budget and support cancellation. The forecast reuses bounded decoded
 copies of compressed card and note states across paths and retains a bounded
 number of decoded per-path updates. It also reuses new-card ordering when the
 gather order does not depend on retrievability. These caches do not change the
-configured refresh cadence, selection, or compressed-state precision.
+selection or compressed-state precision.
+
+**Small refreshes.** The configured refresh would rescore the whole candidate
+window, or every review, after each simulated answer. Forecasts instead do that
+at the start of each day, when 16 answers have passed since the last full
+refresh, and before concluding that no review is left. Refreshes in between only
+rescore the first 32 queued reviews and the 32 Instant reviews closest above
+their target (without these, reviews could leave a short queue but not enter
+it). The recall that decides each answer and the reviews due at the end of the
+day are still computed exactly. The Rust setting is
+`approximate_refresh_answers`; 0 makes every refresh full.
+
+Measured on 2026-12-24 (M1 Max, three paths, SM113, a 1,024-card window after
+every answer), simulation time without preparation:
+
+| Forecast | Full refreshes | Small refreshes |
+| --- | --- | --- |
+| 9,151-card deck, 7 days | 9.0 s | 2.5 s |
+| 9,151-card deck, 30 days | 38.1 s | 11.1 s |
+| 28,980 cards in all decks, 7 days | 22.8 s | 7.4 s |
+
+Paired by seed, the mean difference (± standard error) on the deck over 20 seeds
+was +3.6 ± 2.1% due, -0.3 ± 0.6% lapses and +0.2 ± 0.3% study time, against a
+seed-to-seed deviation of 14%, 4% and 10%. Over all decks (12 seeds), due, lapses
+and time were within one standard error, done was -0.7 ± 0.4%, and new cards were
+overestimated by 13 ± 4% (about 21 in the week). Going back to full refreshes
+while a new card is queued did not reduce that bias and took 18 s.
 
 One local macOS measurement (2026-11-07), using an all-collection search on a
 copy with 28,925 matched cards and resident SM57 state warmed from 225,482 reviews at the
@@ -2132,13 +2158,11 @@ path phases`). On a synthetic 10,000-card benchmark (`cargo run -p anki --releas
 every answer took about 98% of path time. Per-queue card indexes and skipping
 the answered card's score, when a full refresh rescores it before any read,
 leave the output byte-identical but remove only a small part of the remaining
-time. For faster approximate runs, the Rust-only `approximate_refresh_answers`
-setting refreshes queued scores every k answers. On that benchmark k = 8 was
-about 7x faster, with daily done and lapse counts within seed-to-seed
-variation; due counts drift with k (about 5-12% at k = 2-16 over 7 days). It is
-not exposed in Anki or the add-on API. The calibration replay that estimates
-the forecast's recall bias is cached per history digest, runtime and state
-generation, so repeated forecasts do not replay the whole history again.
+time. The calibration replay that estimates the forecast's recall bias is cached
+per history digest, runtime and state generation, so repeated forecasts do not
+replay the whole history again. Calibration does not read today's answers and
+later answers do not change earlier predictions, so the cached replay also serves
+a history that only gained answers today, with the same result.
 
 New, learning and relearning cards use Anki scheduling states and the preset's
 FSRS or SM-2 settings. Intraday learning does not consume a review limit;
