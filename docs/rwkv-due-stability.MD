@@ -9,7 +9,7 @@ This check scores every card several times from the same history. Run it on cand
 Copy a backup first, then run from the repository:
 
 ```sh
-RELEASE=1 just rwkv-due-stability /private/tmp/history.colpkg --models sm99 sm113 sm130io
+RELEASE=1 just rwkv-due-stability /private/tmp/history.colpkg --models sm99 sm242io sm130io
 ```
 
 It extracts the archive into a temporary directory and never opens a profile. An optimized build takes about ten seconds per Small model on 11,000 review cards. The command exits with status 1 if a model exceeds a limit. `--output` saves a JSON file with aggregate figures only: no card IDs, deck names or content. `--models` takes the keys of `RWKV_MODEL_FILES`; without it, the check covers the shipped Instant-Only models.
@@ -37,7 +37,7 @@ They apply to the worst of the six moments.
 | Mean recall after one answer | 4 points | 1.7–3.0 | 16–22 |
 | Due cards after one answer | 15% of cards | 7–12% | 45–50% |
 
-Measured on December 25, 2026 on one collection with 11,000 review cards. The shipped models are `sm99`, `sm113` and `sm130io` (Instant-Only) and `legacy`, `sm118` and `sm130th` (two-head). The build 125 models are `sm188`, `sm205sio` and `sm217tio`.
+Measured on December 25, 2026 on one collection with 11,000 review cards. The shipped models at the time were `sm99`, `sm113` and `sm130io` (Instant-Only) and `legacy`, `sm118` and `sm130th` (two-head). The build 125 models are `sm188`, `sm205sio` and `sm217tio`.
 
 - **Waiting** should change almost nothing in ten minutes, so its limits are far below the failures and well above the shipped models.
 - **One answer** legitimately moves other cards, because RWKV shares state between them. These limits only leave about a quarter more room than the worst shipped model, `sm130th`.
@@ -50,6 +50,19 @@ Mean predictions over the six moments, by seconds since the last answer:
 | `sm113`, due | 5,519 | 5,520 | 5,520 | 5,520 | 5,519 | 5,519 | 5,520 | 5,520 |
 | `sm205sio`, recall | 84.4% | 76.1% | 68.4% | 68.7% | 72.3% | 74.3% | 77.3% | 78.2% |
 | `sm205sio`, due | 5,151 | 8,264 | 9,610 | 9,767 | 9,351 | 8,942 | 8,036 | 7,716 |
+
+## Small's model since December 25, 2026
+
+`sm242io` replaced `sm113` after both ran on 22 donated histories with 8,000 to 20,000 reviewed cards each. The table gives the median and mean over histories of the worst of the six moments.
+
+| Change | `sm242io` | `sm113` | Mean difference [95% interval] |
+| --- | ---: | ---: | ---: |
+| Mean recall while waiting (points) | 0.01, 0.01 | 0.01, 0.01 | 0.00 [0.00, 0.00] |
+| Due cards while waiting (% of cards) | 0.05, 0.06 | 0.06, 0.09 | -0.03 [-0.06, 0.00] |
+| Mean recall after one answer (points) | 2.0, 4.6 | 1.8, 4.0 | +0.6 [-0.1, +1.5] |
+| Due cards after one answer (% of cards) | 7.6, 13.3 | 7.2, 13.9 | -0.6 [-2.7, +1.5] |
+
+Neither model exceeded a waiting limit. The limits after one answer come from a single collection and are too tight for some others: `sm113` exceeded the recall limit on 6 of the 22 histories and `sm242io` on 7. Compare a candidate with the model it replaces on several histories.
 
 ## Grade Now has no limit yet
 
