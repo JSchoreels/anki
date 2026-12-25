@@ -39,6 +39,7 @@ repeated here unless they materially affect a fork feature.
 
 #### New Features
 
+- **More accurate RWKV-Instant for Small.** The default size predicts recall slightly better. After updating, Anki rebuilds its RWKV data from your review history once. RWKV-Curve predictions stay the same.
 - **Desktop downloads.** The Downloads table at the top of each GitHub release links to the installer and portable edition for your operating system and processor.
 - **Immutable Linux desktops.** Look for experimental AppImage and Flatpak downloads on GitHub Releases. Each format keeps its own profiles and requires manual updates.
 - **Beta updates.** Turn on **Include beta releases** in **Preferences → Appearance → Updates** to try betas. Choose **Later** to be reminded again, or **Skip this beta** to stop reminders for that beta and get a new prompt when it becomes stable.
@@ -57,6 +58,7 @@ repeated here unless they materially affect a fork feature.
 <details>
 <summary><strong>Technical details</strong></summary>
 
+- Small's Instant-Only model is now `sm242io` (SM242) in place of `sm113`. It has the same 92 inputs, architecture and size, and uses no session inputs. Training gives the choice between passing grades 20% of its usual weight in the loss. Against `sm113`, Instant LogLoss is 0.152% lower [0.138, 0.167] when a card is shown and 0.104% lower [0.093, 0.116] at the previous answer, which sets the due queue (723 public users). On 761 other users it is 0.141% lower [0.129, 0.153] when a card is shown. A second training seed gave 0.145% and 0.102%. Four-grade loss is 0.09% higher than with `sm113`. Its answer-time head was refitted (SM245). `sm113` stays bundled. The new `sm243io` for Tiny is bundled for testing and is not a default yet.
 - The dashboard uses the same workload simulator as Search Stats Extended. Selecting a deck makes it the study deck for Instant minimums and queue settings. Both Instant and Curve apply deck overrides, today's remaining limits and applicable parent maximums across subdecks. Mixed forecasts share one queue and answer history. Instant predicts recall, and Curve recalculates intervals for cards scheduled by due date.
 - Instant workload forecasts counted a review as due as soon as its predicted recall crossed the target at any refresh, even if later answers to other cards lifted it back. `due` is now `done` plus the reviews still due after the day's last answer, in the daily, per-path and per-deck results that add-ons read. Curve forecasts are unchanged.
 - Between full refreshes every 16 simulated answers, Instant workload forecasts now rescore only the first 32 queued reviews and the 32 closest above their target. On a 9,151-card deck, a 7-day simulation went from 9.0 to 3.0 seconds and a 30-day one from 38.1 to 13.1 seconds. Over 20 seeds, lapses and study time showed no measurable bias. With All Decks, new cards are overestimated by about 16%. The calibration replay is reused after answers given today, with the same result.

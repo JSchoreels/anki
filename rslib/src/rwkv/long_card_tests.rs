@@ -41,7 +41,7 @@ const F16_MAX: f32 = 65_504.0;
 /// Instant-Only model, plus the 2026-11 release candidate's new Small and
 /// Tiny models (the show-time two-head cool-down for Small (SM118), the
 /// longer Small Instant-Only model (SM113), the six-layer Tiny (SM130)).
-const MODELS: [(&str, ModelKind, &str); 10] = [
+const MODELS: [(&str, ModelKind, &str); 12] = [
     (
         "Big: the show-time big model (SM91s2)",
         ModelKind::Legacy,
@@ -92,6 +92,16 @@ const MODELS: [(&str, ModelKind, &str); 10] = [
         ModelKind::Sm130Io,
         "sm130io/weights.f32.bin",
     ),
+    (
+        "Small: the Small Instant-Only model without session inputs (SM242)",
+        ModelKind::Sm242Io,
+        "sm242io/weights.f32.bin",
+    ),
+    (
+        "Tiny: the six-layer Tiny Instant-Only model without session inputs (SM243)",
+        ModelKind::Sm243Io,
+        "sm243io/weights.f32.bin",
+    ),
 ];
 
 /// The release models this build can load alone: the small Instant-Only
@@ -102,7 +112,12 @@ fn models() -> Vec<(&'static str, ModelKind, &'static str)> {
         .filter(|(_, kind, _)| {
             !(matches!(
                 kind,
-                ModelKind::Sm98 | ModelKind::Sm101 | ModelKind::Sm113 | ModelKind::Sm130Io
+                ModelKind::Sm98
+                    | ModelKind::Sm101
+                    | ModelKind::Sm113
+                    | ModelKind::Sm130Io
+                    | ModelKind::Sm242Io
+                    | ModelKind::Sm243Io
             ) && !super::SMALL_MODEL)
         })
         .collect()
@@ -555,6 +570,7 @@ fn rwkv_long_card_live_answers_store_what_a_rebuild_stores() {
                     | ModelKind::Sm115
                     | ModelKind::Sm130Th
                     | ModelKind::Sm130Io
+                    | ModelKind::Sm243Io
             );
             let code = match precision {
                 StatePrecision::CompactLowRank(_) => 0x28,

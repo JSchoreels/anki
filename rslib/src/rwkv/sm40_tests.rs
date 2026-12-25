@@ -257,6 +257,54 @@ fn rwkv_sm113_feature_builder_matches_show_time_intervals() {
     check_show_time_intervals("sm113", &sm113_vectors());
 }
 
+/// Small Instant-Only without session inputs (SM242), Small's Instant-Only
+/// model since 2026-12-25: show-time inputs, synthetic users.
+fn sm242io_vectors() -> Vec<u8> {
+    bundled_vectors(
+        "ANKI_RWKV_SM242IO_VECTORS",
+        include_bytes!("testdata/sm242io-vectors.json.gz"),
+    )
+}
+
+#[test]
+fn rwkv_sm242io_matches_published_vectors() {
+    check_published_vectors("sm242io", &sm242io_vectors());
+}
+
+#[test]
+fn rwkv_sm242io_ignores_missing_id_flags_in_every_inference_path() {
+    check_ignores_missing_id_flags("sm242io", &sm242io_vectors());
+}
+
+#[test]
+fn rwkv_sm242io_feature_builder_matches_show_time_intervals() {
+    check_show_time_intervals("sm242io", &sm242io_vectors());
+}
+
+/// Six-layer Tiny Instant-Only without session inputs (SM243), Tiny's
+/// Instant-Only model since 2026-12-25: show-time inputs, synthetic users.
+fn sm243io_vectors() -> Vec<u8> {
+    bundled_vectors(
+        "ANKI_RWKV_SM243IO_VECTORS",
+        include_bytes!("testdata/sm243io-vectors.json.gz"),
+    )
+}
+
+#[test]
+fn rwkv_sm243io_matches_published_vectors() {
+    check_published_vectors("sm243io", &sm243io_vectors());
+}
+
+#[test]
+fn rwkv_sm243io_ignores_missing_id_flags_in_every_inference_path() {
+    check_ignores_missing_id_flags("sm243io", &sm243io_vectors());
+}
+
+#[test]
+fn rwkv_sm243io_feature_builder_matches_show_time_intervals() {
+    check_show_time_intervals("sm243io", &sm243io_vectors());
+}
+
 /// The longer cool-down for Tiny (SM115), Tiny's Instant-Only model: the
 /// tiny plan (one card layer), show-time inputs, synthetic users.
 fn sm115_vectors() -> Vec<u8> {
@@ -368,7 +416,7 @@ fn rwkv_sm130io_feature_builder_matches_show_time_intervals() {
 fn rwkv_small_engine_reads_card_layers_from_the_weights() {
     for package in [
         "sm40v2", "sm36", "sm55", "sm56", "sm72", "sm72e20", "sm72e25", "sm92", "sm57", "sm98",
-        "sm101", "sm106", "sm113", "sm115", "sm118", "sm130th", "sm130io",
+        "sm101", "sm106", "sm113", "sm115", "sm118", "sm130th", "sm130io", "sm242io", "sm243io",
     ] {
         for format in ["f32", "int8"] {
             let model = SrsModel::load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
@@ -377,7 +425,7 @@ fn rwkv_small_engine_reads_card_layers_from_the_weights() {
             .unwrap();
             let plan = match package {
                 "sm101" | "sm106" | "sm115" => TINY_LAYER_PLAN,
-                "sm130th" | "sm130io" => SIX_LAYER_PLAN,
+                "sm130th" | "sm130io" | "sm243io" => SIX_LAYER_PLAN,
                 _ => ENGINE_LAYER_PLAN,
             };
             assert_eq!(model.layer_plan, plan, "{package} {format}");
@@ -638,6 +686,7 @@ fn rwkv_sm40_spec_matches_compiled_architecture() {
         include_str!("../../../qt/aqt/rwkv_inference/sm98/architecture.json"),
         include_str!("../../../qt/aqt/rwkv_inference/sm113/architecture.json"),
         include_str!("../../../qt/aqt/rwkv_inference/sm118/architecture.json"),
+        include_str!("../../../qt/aqt/rwkv_inference/sm242io/architecture.json"),
     ] {
         check_compiled_architecture(source, ENGINE_LAYER_PLAN);
     }
@@ -651,6 +700,7 @@ fn rwkv_sm40_spec_matches_compiled_architecture() {
     for source in [
         include_str!("../../../qt/aqt/rwkv_inference/sm130th/architecture.json"),
         include_str!("../../../qt/aqt/rwkv_inference/sm130io/architecture.json"),
+        include_str!("../../../qt/aqt/rwkv_inference/sm243io/architecture.json"),
     ] {
         check_compiled_architecture(source, SIX_LAYER_PLAN);
     }
@@ -774,6 +824,46 @@ fn sm130io_answer_time_vectors() -> Vec<AnswerTimeUser> {
         include_bytes!("testdata/sm130io-time-vectors.json.gz"),
         &sm130io_vectors(),
     )
+}
+
+/// The answer-time head of Small Instant-Only without session inputs
+/// (SM242) (SM245): the small layout, format 2.
+fn sm242io_answer_time_vectors() -> Vec<AnswerTimeUser> {
+    answer_time_vectors(
+        "ANKI_RWKV_SM242IO_TIME_VECTORS",
+        include_bytes!("testdata/sm242io-time-vectors.json.gz"),
+        &sm242io_vectors(),
+    )
+}
+
+/// The answer-time head of the six-layer Tiny Instant-Only without session
+/// inputs (SM243) (SM245): 346 inputs, format 2.
+fn sm243io_answer_time_vectors() -> Vec<AnswerTimeUser> {
+    answer_time_vectors(
+        "ANKI_RWKV_SM243IO_TIME_VECTORS",
+        include_bytes!("testdata/sm243io-time-vectors.json.gz"),
+        &sm243io_vectors(),
+    )
+}
+
+#[test]
+fn rwkv_sm242io_answer_time_history_matches_published_features() {
+    check_answer_time_history("sm242io", sm242io_answer_time_vectors());
+}
+
+#[test]
+fn rwkv_sm242io_answer_time_head_matches_published_vectors() {
+    check_answer_time_head("sm242io", sm242io_answer_time_vectors());
+}
+
+#[test]
+fn rwkv_sm243io_answer_time_history_matches_published_features() {
+    check_answer_time_history("sm243io", sm243io_answer_time_vectors());
+}
+
+#[test]
+fn rwkv_sm243io_answer_time_head_matches_published_vectors() {
+    check_answer_time_head("sm243io", sm243io_answer_time_vectors());
 }
 
 fn answer_time_vectors(variable: &str, fixture: &[u8], vectors: &[u8]) -> Vec<AnswerTimeUser> {
@@ -960,6 +1050,8 @@ fn rwkv_answer_time_head_width_follows_the_layer_plan() {
         ("sm118", 474),
         ("sm130th", 346),
         ("sm130io", 346),
+        ("sm242io", 474),
+        ("sm243io", 346),
     ] {
         for format in ["f32", "int8"] {
             let weights = folder.join(format!("{package}/weights.{format}.bin"));

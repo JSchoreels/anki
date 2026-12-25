@@ -332,6 +332,7 @@ fn rwkv_runtime_checks_session_inputs_of_model_keys() {
     for name in [
         "legacy", "sm40", "sm36", "sm55", "sm56", "sm72", "sm72e20", "sm72e25", "sm92", "sm118",
         "sm57", "sm98", "sm101", "sm99", "sm106", "sm113", "sm115", "sm130th", "sm130io",
+        "sm242io", "sm243io",
     ] {
         assert!(!ModelKind::parse(name).unwrap().session_inputs(), "{name}");
     }

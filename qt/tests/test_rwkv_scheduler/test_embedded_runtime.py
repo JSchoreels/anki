@@ -878,7 +878,17 @@ def test_embedded_rust_runtime_prefers_packed_warm_up_reviews() -> None:
 
 @pytest.mark.parametrize(
     "model",
-    ["legacy", "sm99", "sm118", "sm113", "sm130th", "sm130io", "sm195th"],
+    [
+        "legacy",
+        "sm99",
+        "sm118",
+        "sm242io",
+        "sm113",
+        "sm130th",
+        "sm243io",
+        "sm130io",
+        "sm195th",
+    ],
 )
 def test_native_live_queries_use_the_same_show_time_as_replay(model: str) -> None:
     from aqt.rwkv_srs_benchmark import _RustRwkvRuntime

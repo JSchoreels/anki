@@ -136,6 +136,17 @@ pub enum ModelKind {
     /// Instant-Only model since 2026-12-12 (SM217, SM219), in `sm204tio`'s
     /// place.
     Sm217Tio,
+    /// Small Instant-Only without session inputs, trained with the grade
+    /// cross-entropy given a pass at weight 0.2 (SM242, seed 2026): the small
+    /// plan and the 92 inputs of `sm113`, instant-only. Small's Instant-Only
+    /// model since 2026-12-25 (SM245), in `sm113`'s place; 474-input
+    /// answer-time head.
+    Sm242Io,
+    /// Six-layer Tiny Instant-Only without session inputs, trained the same
+    /// way (SM243, seed 2026): the plan and the 92 inputs of `sm130io`,
+    /// instant-only. Tiny's Instant-Only model since 2026-12-25 (SM245), in
+    /// `sm130io`'s place, blended with `sm130th`; 346-input answer-time head.
+    Sm243Io,
 }
 
 impl ModelKind {
@@ -171,6 +182,8 @@ impl ModelKind {
             "sm209tth" => Ok(Self::Sm209Tth),
             "sm217tth" => Ok(Self::Sm217Tth),
             "sm217tio" => Ok(Self::Sm217Tio),
+            "sm242io" => Ok(Self::Sm242Io),
+            "sm243io" => Ok(Self::Sm243Io),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "unknown RWKV model",
@@ -211,6 +224,8 @@ impl ModelKind {
                 | Self::Sm209Tth
                 | Self::Sm217Tth
                 | Self::Sm217Tio
+                | Self::Sm242Io
+                | Self::Sm243Io
         )
     }
 
@@ -241,7 +256,9 @@ impl ModelKind {
             | Self::Sm113
             | Self::Sm115
             | Self::Sm130Th
-            | Self::Sm130Io => false,
+            | Self::Sm130Io
+            | Self::Sm242Io
+            | Self::Sm243Io => false,
             Self::Sm187
             | Self::Sm188
             | Self::Sm195Th
@@ -274,6 +291,8 @@ impl ModelKind {
                 | Self::Sm204Tio
                 | Self::Sm205Sio
                 | Self::Sm217Tio
+                | Self::Sm242Io
+                | Self::Sm243Io
         )
     }
 
@@ -304,7 +323,8 @@ impl ModelKind {
             | Self::Sm204Tio
             | Self::Sm209Tth
             | Self::Sm217Tth
-            | Self::Sm217Tio => Some([1, 2, 1, 1, 1]),
+            | Self::Sm217Tio
+            | Self::Sm243Io => Some([1, 2, 1, 1, 1]),
             _ => Some([2, 4, 1, 3, 3]),
         }
     }
@@ -323,6 +343,15 @@ impl ModelKind {
 /// Instant-Only model alone on the 732 set, -0.062% [-0.066, -0.057] on
 /// 1,385 users in the decisive check (SM169).
 pub(crate) const TINY_INSTANT_ENSEMBLE_WEIGHT: f64 = 0.69;
+
+/// The Tiny instant ensemble since 2026-12-25 (SM245): the weight of the
+/// six-layer Tiny Instant-Only model without session inputs (SM243,
+/// `sm243io`)'s logit beside `sm130th`'s instant head. The middle of the
+/// weights chosen on one half of 723 public users and judged on the other
+/// (0.73 to 0.75, two training seeds): -0.123% [-0.135, -0.112] instant
+/// LogLoss against the pair it replaces (`sm130th` + `sm130io` at 0.69), and
+/// -0.119% [-0.130, -0.109] with the second seed.
+pub(crate) const TINY_SM243_INSTANT_ENSEMBLE_WEIGHT: f64 = 0.74;
 
 /// The next family's Tiny instant ensemble: the weight of the six-layer Tiny
 /// Instant-Only model with session inputs (SM183) + one extra pass
@@ -385,6 +414,7 @@ const ENSEMBLE_CLIP: f64 = 1e-7;
 pub(crate) fn instant_ensemble_weight(release: ModelKind, instant: ModelKind) -> Option<f64> {
     match (release, instant) {
         (ModelKind::Sm130Th, ModelKind::Sm130Io) => Some(TINY_INSTANT_ENSEMBLE_WEIGHT),
+        (ModelKind::Sm130Th, ModelKind::Sm243Io) => Some(TINY_SM243_INSTANT_ENSEMBLE_WEIGHT),
         (ModelKind::Sm197Tth, ModelKind::Sm189Tio) => Some(NEXT_TINY_INSTANT_ENSEMBLE_WEIGHT),
         (ModelKind::Sm197Tth, ModelKind::Sm204Tio) => Some(NEXT_TINY_LO_INSTANT_ENSEMBLE_WEIGHT),
         (ModelKind::Sm209Tth, ModelKind::Sm204Tio) => Some(NEXT_TINY_SM209_INSTANT_ENSEMBLE_WEIGHT),
@@ -1940,6 +1970,8 @@ mod tests {
             ModelKind::Sm115 => "../qt/aqt/rwkv_inference/sm115/weights.f32.bin",
             ModelKind::Sm130Th => "../qt/aqt/rwkv_inference/sm130th/weights.f32.bin",
             ModelKind::Sm130Io => "../qt/aqt/rwkv_inference/sm130io/weights.f32.bin",
+            ModelKind::Sm242Io => "../qt/aqt/rwkv_inference/sm242io/weights.f32.bin",
+            ModelKind::Sm243Io => "../qt/aqt/rwkv_inference/sm243io/weights.f32.bin",
             ModelKind::Sm187 => "../qt/aqt/rwkv_inference/sm187/weights.f32.bin",
             ModelKind::Sm188 => "../qt/aqt/rwkv_inference/sm188/weights.f32.bin",
             ModelKind::Sm195Th => "../qt/aqt/rwkv_inference/sm195th/weights.f32.bin",
@@ -2005,7 +2037,18 @@ mod tests {
             (ModelKind::Sm217Tth, None),
             (ModelKind::Sm217Tio, None),
             (ModelKind::Sm217Tth, Some(ModelKind::Sm217Tio)),
+            (ModelKind::Sm242Io, None),
+            (ModelKind::Sm243Io, None),
+            (ModelKind::Sm118, Some(ModelKind::Sm242Io)),
+            (ModelKind::Sm130Th, Some(ModelKind::Sm243Io)),
         ] {
+            // Small and Tiny Instant-Only models need the small-model feature.
+            let small_instant = |kind: ModelKind| kind.instant_only() && kind.small();
+            if !super::super::SMALL_MODEL
+                && (small_instant(model) || instant.is_some_and(small_instant))
+            {
+                continue;
+            }
             let runtime = || match instant {
                 None => load(model, precision),
                 Some(instant) => RwkvRuntime::load_paired(
@@ -2401,7 +2444,13 @@ mod tests {
         // six-layer Tiny Instant-Only model (SM130) too (SM138, 346 inputs).
         assert!(load(ModelKind::Sm99, StatePrecision::F32).has_answer_time_head());
         if super::super::SMALL_MODEL {
-            for model in [ModelKind::Sm113, ModelKind::Sm115, ModelKind::Sm130Io] {
+            for model in [
+                ModelKind::Sm113,
+                ModelKind::Sm115,
+                ModelKind::Sm130Io,
+                ModelKind::Sm242Io,
+                ModelKind::Sm243Io,
+            ] {
                 assert!(load(model, StatePrecision::F32).has_answer_time_head());
             }
             for model in [ModelKind::Sm57, ModelKind::Sm98, ModelKind::Sm101] {
@@ -2523,13 +2572,15 @@ mod tests {
     ];
 
     /// The instant-only models: never a full model alone.
-    const INSTANT_ONLY_MODELS: [(ModelKind, &str); 6] = [
+    const INSTANT_ONLY_MODELS: [(ModelKind, &str); 8] = [
         (ModelKind::Sm57, "sm57"),
         (ModelKind::Sm98, "sm98"),
         (ModelKind::Sm101, "sm101"),
         (ModelKind::Sm113, "sm113"),
         (ModelKind::Sm115, "sm115"),
         (ModelKind::Sm130Io, "sm130io"),
+        (ModelKind::Sm242Io, "sm242io"),
+        (ModelKind::Sm243Io, "sm243io"),
     ];
 
     /// A model key loads only weights with its layer counts: the tiny
@@ -2553,6 +2604,8 @@ mod tests {
             (ModelKind::Sm106, "sm130th"),
             (ModelKind::Sm130Io, "sm115"),
             (ModelKind::Sm115, "sm130io"),
+            (ModelKind::Sm242Io, "sm243io"),
+            (ModelKind::Sm243Io, "sm242io"),
             (ModelKind::Sm130Th, "sm92"),
             (ModelKind::Sm118, "sm106"),
             (ModelKind::Sm118, "sm130th"),
@@ -2602,6 +2655,8 @@ mod tests {
         assert_eq!(ModelKind::Sm130Th.module_layers(), Some([1, 2, 1, 1, 1]));
         assert_eq!(ModelKind::Sm130Io.module_layers(), Some([1, 2, 1, 1, 1]));
         assert!(ModelKind::Sm130Io.instant_only() && ModelKind::Sm130Io.small());
+        assert_eq!(ModelKind::Sm243Io.module_layers(), Some([1, 2, 1, 1, 1]));
+        assert!(ModelKind::Sm243Io.instant_only() && ModelKind::Sm243Io.small());
         for model in [ModelKind::Sm106, ModelKind::Sm130Th] {
             check_tiny_two_head_model_alone(model);
         }
@@ -2892,7 +2947,9 @@ mod tests {
         let mut sizes = vec![(ModelKind::Legacy, ModelKind::Sm99, 0x26)];
         if super::super::SMALL_MODEL {
             sizes.push((ModelKind::Sm118, ModelKind::Sm113, 0x26));
+            sizes.push((ModelKind::Sm118, ModelKind::Sm242Io, 0x26));
             sizes.push((ModelKind::Sm130Th, ModelKind::Sm130Io, 0x28));
+            sizes.push((ModelKind::Sm130Th, ModelKind::Sm243Io, 0x28));
         }
         let folder = |model: ModelKind| match model {
             ModelKind::Legacy => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2902,6 +2959,8 @@ mod tests {
             ModelKind::Sm113 => model_path("sm113"),
             ModelKind::Sm130Th => model_path("sm130th"),
             ModelKind::Sm130Io => model_path("sm130io"),
+            ModelKind::Sm242Io => model_path("sm242io"),
+            ModelKind::Sm243Io => model_path("sm243io"),
             _ => unreachable!(),
         };
         let check = |mut engine: RwkvRuntime, expected: u8, label: &str| {
@@ -3073,10 +3132,22 @@ mod tests {
                 7_758,
             ),
             (
+                (ModelKind::Sm118, "sm118"),
+                (ModelKind::Sm242Io, "sm242io"),
+                7_098,
+                7_758,
+            ),
+            (
                 (ModelKind::Sm92, "sm92"),
                 (ModelKind::Sm113, "sm113"),
                 7_098,
                 7_758,
+            ),
+            (
+                (ModelKind::Sm130Th, "sm130th"),
+                (ModelKind::Sm243Io, "sm243io"),
+                5_282,
+                5_298,
             ),
             (
                 (ModelKind::Sm130Th, "sm130th"),
@@ -3134,7 +3205,11 @@ mod tests {
                     pair().answer_time_from_instant_model(),
                     matches!(
                         instant.0,
-                        ModelKind::Sm113 | ModelKind::Sm115 | ModelKind::Sm130Io
+                        ModelKind::Sm113
+                            | ModelKind::Sm115
+                            | ModelKind::Sm130Io
+                            | ModelKind::Sm242Io
+                            | ModelKind::Sm243Io
                     ),
                     "{label}"
                 );
@@ -4131,9 +4206,16 @@ mod tests {
             instant_ensemble_weight(ModelKind::Sm130Th, ModelKind::Sm130Io),
             Some(0.69)
         );
+        assert_eq!(
+            instant_ensemble_weight(ModelKind::Sm130Th, ModelKind::Sm243Io),
+            Some(0.74)
+        );
         for (release, instant) in [
             (ModelKind::Legacy, ModelKind::Sm99),
             (ModelKind::Sm118, ModelKind::Sm113),
+            (ModelKind::Sm118, ModelKind::Sm242Io),
+            (ModelKind::Sm118, ModelKind::Sm243Io),
+            (ModelKind::Sm106, ModelKind::Sm243Io),
             (ModelKind::Sm92, ModelKind::Sm113),
             (ModelKind::Sm106, ModelKind::Sm115),
             (ModelKind::Sm106, ModelKind::Sm101),
@@ -4170,6 +4252,11 @@ mod tests {
             (ModelKind::Sm130Io, "sm130io"),
         );
         assert_eq!(tiny.instant_ensemble_weight(), Some(0.69));
+        let current_tiny = family_pair(
+            (ModelKind::Sm130Th, "sm130th"),
+            (ModelKind::Sm243Io, "sm243io"),
+        );
+        assert_eq!(current_tiny.instant_ensemble_weight(), Some(0.74));
         let next_tiny = family_pair(
             (ModelKind::Sm217Tth, "sm217tth"),
             (ModelKind::Sm217Tio, "sm217tio"),

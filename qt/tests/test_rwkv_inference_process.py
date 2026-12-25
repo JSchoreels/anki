@@ -673,6 +673,11 @@ def _load_rsbridge_runtime(
         ("sm130io", "sm130io/weights.f32.bin"),
         ("sm118+sm113", "sm118/weights.f32.bin"),
         ("sm130th+sm130io", "sm130th/weights.f32.bin"),
+        # Instant-Only without session inputs (SM242, SM243).
+        ("sm242io", "sm242io/weights.f32.bin"),
+        ("sm243io", "sm243io/weights.f32.bin"),
+        ("sm118+sm242io", "sm118/weights.f32.bin"),
+        ("sm130th+sm243io", "sm130th/weights.f32.bin"),
         # Big's RWKV-Instant model, the show-time instant-only big model
         # (SM99): alone only as instant-only, and beside the show-time big
         # model (SM91s2) on the big engine.
@@ -696,6 +701,8 @@ def test_rsbridge_loads_selected_model(model_name, filename) -> None:
         ("sm130io", "sm130io/weights.f32.bin"),
         ("sm118+sm113", "sm118/weights.f32.bin"),
         ("sm130th+sm130io", "sm130th/weights.f32.bin"),
+        ("sm118+sm242io", "sm118/weights.f32.bin"),
+        ("sm130th+sm243io", "sm130th/weights.f32.bin"),
         ("legacy+sm99", "RWKV_trained_on_5000_10000.bin"),
     ],
 )
@@ -1273,6 +1280,8 @@ def test_rsbridge_rwkv_answer_time_head_is_optional() -> None:
         ("sm118/weights.f32.bin", "sm118"),
         ("sm130th/weights.f32.bin", "sm130th"),
         ("sm130io/weights.f32.bin", "sm130io"),
+        ("sm242io/weights.f32.bin", "sm242io"),
+        ("sm243io/weights.f32.bin", "sm243io"),
         ("RWKV_trained_on_5000_10000.bin", "legacy"),
         ("sm99/weights.f32.bin", "sm99"),
         # The next family (session inputs): heads from SM200.
@@ -1411,6 +1420,8 @@ def test_rsbridge_rwkv_instant_model_serves_instant_and_release_keeps_curve(
 @pytest.mark.parametrize(
     "two_head,instant_model",
     [
+        ("sm118", "sm242io"),
+        ("sm130th", "sm243io"),
         ("sm118", "sm113"),
         ("sm130th", "sm130io"),
         ("sm92", "sm113"),
@@ -1449,7 +1460,7 @@ def test_rsbridge_rwkv_family_pair_serves_instant_and_two_head_keeps_curve(
     assert paired.is_paired() and not alone.is_paired() and not instant.is_paired()
     assert paired.has_answer_time_head() and alone.has_answer_time_head()
     assert instant.has_answer_time_head() == (
-        instant_model in ("sm113", "sm115", "sm130io")
+        instant_model in ("sm113", "sm115", "sm130io", "sm242io", "sm243io")
     )
 
     def replay_and_query(runtime) -> tuple[object, ...]:
@@ -1492,15 +1503,21 @@ def test_rsbridge_rwkv_family_pair_serves_instant_and_two_head_keeps_curve(
     instant_out = replay_and_query(
         load(instant_model, f"{instant_model}/weights.f32.bin")
     )
-    tiny_ensemble = (two_head, instant_model) == ("sm130th", "sm130io")
+    # Tiny blends both instant heads on the logit.
+    instant_weight = {
+        ("sm130th", "sm243io"): 0.74,
+        ("sm130th", "sm130io"): 0.69,
+    }.get((two_head, instant_model))
 
     def ensemble_recall(instant_recall: float, two_head_recall: float) -> float:
         instant_odds = instant_recall / (1 - instant_recall)
         two_head_odds = two_head_recall / (1 - two_head_recall)
-        combined_odds = instant_odds**0.69 * two_head_odds**0.31
+        combined_odds = instant_odds**instant_weight * two_head_odds ** (
+            1 - instant_weight
+        )
         return combined_odds / (1 + combined_odds)
 
-    if tiny_ensemble:
+    if instant_weight is not None:
         expected_recall = ensemble_recall(instant_out[0], alone_out[0])
         assert pair_out[0] == pytest.approx(expected_recall)
         successful_buttons = instant_out[6][1:]
@@ -1521,7 +1538,7 @@ def test_rsbridge_rwkv_family_pair_serves_instant_and_two_head_keeps_curve(
     paired_r = paired.predict_retrievability_many_from_warm_up([query])
     instant_r = instant.predict_retrievability_many_from_warm_up([query])
     alone_r = alone.predict_retrievability_many_from_warm_up([query])
-    if tiny_ensemble:
+    if instant_weight is not None:
         assert paired_r == pytest.approx([ensemble_recall(instant_r[0], alone_r[0])])
     else:
         assert paired_r == instant_r

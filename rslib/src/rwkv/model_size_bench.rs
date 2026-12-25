@@ -66,7 +66,7 @@ fn weights(folder: &str) -> PathBuf {
 /// the original names still select the November 2026 models. The `*-next`
 /// names select the current session-input models. Earlier variants carry
 /// their experiment IDs.
-const RUNTIMES: [(&str, &str, Option<&str>); 26] = [
+const RUNTIMES: [(&str, &str, Option<&str>); 30] = [
     ("big", "legacy", None),
     ("big-pair", "legacy", Some("sm99")),
     ("big-instant", "sm99", None),
@@ -76,6 +76,10 @@ const RUNTIMES: [(&str, &str, Option<&str>); 26] = [
     ("tiny", "sm130th", None),
     ("tiny-pair", "sm130th", Some("sm130io")),
     ("tiny-instant", "sm130io", None),
+    ("small-sm242-pair", "sm118", Some("sm242io")),
+    ("small-sm242-instant", "sm242io", None),
+    ("tiny-sm243-pair", "sm130th", Some("sm243io")),
+    ("tiny-sm243-instant", "sm243io", None),
     ("tiny-sm106", "sm106", None),
     ("tiny-sm106-pair", "sm106", Some("sm115")),
     ("tiny-sm115-instant", "sm115", None),

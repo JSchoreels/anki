@@ -789,7 +789,7 @@ def test_card_info_without_curve_model_omits_curve_rows(
     )
 
     class InstantOnlyBackend:
-        model_name = "sm113"
+        model_name = "sm242io"
         instant_model_name = None
 
         def predict_review(

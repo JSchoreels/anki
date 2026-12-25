@@ -1,0 +1,433 @@
+{
+ "label": "sm242io",
+ "created": "2026-12-25 16:18:08",
+ "checkpoint": {
+  "path": "<workspace>/wt/sm234-read/artifacts/small-model/sm245/masters/sm242io.pth",
+  "bytes": 1462327,
+  "sha256": "87b858c82040a571ae8a903211a3e2f19d1c3904f8028e84be02c7a41e67ad5b"
+ },
+ "parameters": 331511,
+ "architecture": {
+  "format": "anki-rwkv small-model export",
+  "spec_version": 1,
+  "architecture": "w64",
+  "d_model": 64,
+  "card_features": 92,
+  "features_fc_dim": 128,
+  "head_fc_dim": 128,
+  "curve_head": "power_mixture",
+  "num_curves": 3,
+  "num_points": 128,
+  "ahead_residual": false,
+  "zero_features": [
+   22
+  ],
+  "layer_schedule": "interleaved",
+  "layer_steps": [
+   [
+    0,
+    0
+   ],
+   [
+    1,
+    0
+   ],
+   [
+    2,
+    0
+   ],
+   [
+    3,
+    0
+   ],
+   [
+    4,
+    0
+   ],
+   [
+    0,
+    1
+   ],
+   [
+    1,
+    1
+   ],
+   [
+    3,
+    1
+   ],
+   [
+    4,
+    1
+   ],
+   [
+    1,
+    2
+   ],
+   [
+    3,
+    2
+   ],
+   [
+    4,
+    2
+   ],
+   [
+    1,
+    3
+   ]
+  ],
+  "streams": [
+   {
+    "name": "card_id",
+    "n_layers": 2,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [
+     1
+    ],
+    "value_lora_stripped_layer0": true
+   },
+   {
+    "name": "deck_id",
+    "n_layers": 4,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [
+     1,
+     2
+    ],
+    "value_lora_stripped_layer0": true
+   },
+   {
+    "name": "note_id",
+    "n_layers": 1,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [],
+    "value_lora_stripped_layer0": true
+   },
+   {
+    "name": "preset_id",
+    "n_layers": 3,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [
+     0,
+     1,
+     2
+    ],
+    "value_lora_stripped_layer0": true
+   },
+   {
+    "name": "user_id",
+    "n_layers": 3,
+    "n_heads": 4,
+    "head_size": 16,
+    "channel_mixer_dim": 64,
+    "decay_lora": 4,
+    "a_lora": 4,
+    "v0_mix_amt_lora": 2,
+    "gate_lora": 4,
+    "channel_mixer_stripped_layers": [
+     0,
+     1,
+     2
+    ],
+    "value_lora_stripped_layer0": true
+   }
+  ],
+  "constants": {
+   "layer_norm_eps": 1e-05,
+   "group_norm_eps": 0.00064,
+   "normalize_eps": 1e-12,
+   "softplus_threshold": 20.0,
+   "prob_clamp": 1e-05,
+   "s_point_spread": 18.5,
+   "s_max": 22.0,
+   "s_min": 0.1,
+   "curve_base": 0.9,
+   "point_spread": 18.5,
+   "max_e": 21.0,
+   "point_min": 0.5,
+   "power_clamp": 25.0,
+   "power_s_eps": 1e-07,
+   "min_elapsed_seconds": 1.0
+  },
+  "inputs": {
+   "streams_order": [
+    "card_id",
+    "deck_id",
+    "note_id",
+    "preset_id",
+    "user_id"
+   ],
+   "features": "92 card features of rwkv.prepare_batch / rwkv.data_processing (the same input layout and normalization the fork's 2.76M model uses: rslib/src/rwkv/mod.rs CARD_FEATURES)",
+   "label_elapsed_seconds": "curve query time in seconds (labels[..., 0])"
+  },
+  "outputs": {
+   "p_curve": "recall probability at the queried elapsed time (ahead / curve head)",
+   "p_imm": "1 - P(again) of the 4-rating head (instant head), clamped to [1e-5, 1 - 1e-5]",
+   "p_rating": "softmax over again/hard/good/easy"
+  }
+ },
+ "training": {
+  "checkpoint_folder_result": null
+ },
+ "evaluation": {
+  "scoring": "instant LogLoss, show-time inputs, leak-free, review-weighted, 100 x (new / ref - 1) in %, [value, 95% CI low, high], paired user bootstrap, 10,000 resamples; public histories reused for model selection",
+  "verdict": "GO, confirmed on a second seed",
+  "against": "the longer Small Instant-Only model (sm113)",
+  "state": "w8+lr2.16.4q6x8 (F6) on 723 users; w8+s8hx8 (REF) on the 761-user set",
+  "question_time_723": [
+   -0.1516,
+   -0.1665,
+   -0.1375
+  ],
+  "previous_answer_723": [
+   -0.1042,
+   -0.1156,
+   -0.0933
+  ],
+  "question_time_761": [
+   -0.1406,
+   -0.1532,
+   -0.129
+  ],
+  "second_seed_question_time_723": [
+   -0.1448,
+   -0.1595,
+   -0.1308
+  ],
+  "second_seed_previous_answer_723": [
+   -0.1015,
+   -0.1119,
+   -0.0916
+  ],
+  "vs_full_grade_weight_control": {
+   "question_time_723": [
+    -0.1058,
+    -0.1152,
+    -0.0968
+   ],
+   "four_grade": [
+    0.1206,
+    0.1071,
+    0.1342
+   ],
+   "grade_given_pass": [
+    0.367,
+    0.3419,
+    0.3955
+   ]
+  }
+ },
+ "parity": {
+  "checkpoint": "<workspace>/wt/sm234-read/artifacts/small-model/sm245/masters/sm242io.pth",
+  "users": [
+   4676,
+   1745,
+   516
+  ],
+  "dtype": "float32",
+  "variants": {
+   "fp32": {
+    "max_abs_dp_labelled": {
+     "p_curve": 2.980232238769531e-07,
+     "p_imm": 8.940696716308594e-07,
+     "p_rating": 1.430511474609375e-06
+    },
+    "per_user": [
+     {
+      "user": 4676,
+      "reviews": 3716,
+      "labelled": 5676,
+      "torch_seconds": 3.4,
+      "numpy_seconds": 2.29,
+      "p_curve": 2.980232238769531e-07,
+      "p_curve_all_positions": 2.980232238769531e-07,
+      "p_imm": 8.344650268554688e-07,
+      "p_imm_all_positions": 8.344650268554688e-07,
+      "p_rating": 1.341104507446289e-06,
+      "p_rating_all_positions": 1.341104507446289e-06
+     },
+     {
+      "user": 1745,
+      "reviews": 4144,
+      "labelled": 7410,
+      "torch_seconds": 4.11,
+      "numpy_seconds": 2.43,
+      "p_curve": 2.384185791015625e-07,
+      "p_curve_all_positions": 2.384185791015625e-07,
+      "p_imm": 8.344650268554688e-07,
+      "p_imm_all_positions": 8.344650268554688e-07,
+      "p_rating": 9.5367431640625e-07,
+      "p_rating_all_positions": 1.0132789611816406e-06
+     },
+     {
+      "user": 516,
+      "reviews": 4601,
+      "labelled": 6498,
+      "torch_seconds": 3.4,
+      "numpy_seconds": 2.49,
+      "p_curve": 2.384185791015625e-07,
+      "p_curve_all_positions": 2.384185791015625e-07,
+      "p_imm": 8.940696716308594e-07,
+      "p_imm_all_positions": 1.0132789611816406e-06,
+      "p_rating": 1.430511474609375e-06,
+      "p_rating_all_positions": 1.430511474609375e-06
+     }
+    ],
+    "pass_1e-5": true
+   },
+   "w8": {
+    "max_abs_dp_labelled": {
+     "p_curve": 2.384185791015625e-07,
+     "p_imm": 1.1324882507324219e-06,
+     "p_rating": 1.430511474609375e-06
+    },
+    "per_user": [
+     {
+      "user": 4676,
+      "reviews": 3716,
+      "labelled": 5676,
+      "torch_seconds": 3.22,
+      "numpy_seconds": 2.17,
+      "p_curve": 2.384185791015625e-07,
+      "p_curve_all_positions": 2.384185791015625e-07,
+      "p_imm": 1.1324882507324219e-06,
+      "p_imm_all_positions": 1.1324882507324219e-06,
+      "p_rating": 1.1324882507324219e-06,
+      "p_rating_all_positions": 1.1324882507324219e-06
+     },
+     {
+      "user": 1745,
+      "reviews": 4144,
+      "labelled": 7410,
+      "torch_seconds": 4.11,
+      "numpy_seconds": 2.4,
+      "p_curve": 2.384185791015625e-07,
+      "p_curve_all_positions": 2.384185791015625e-07,
+      "p_imm": 7.748603820800781e-07,
+      "p_imm_all_positions": 7.748603820800781e-07,
+      "p_rating": 7.748603820800781e-07,
+      "p_rating_all_positions": 1.0132789611816406e-06
+     },
+     {
+      "user": 516,
+      "reviews": 4601,
+      "labelled": 6498,
+      "torch_seconds": 3.44,
+      "numpy_seconds": 2.24,
+      "p_curve": 2.384185791015625e-07,
+      "p_curve_all_positions": 2.384185791015625e-07,
+      "p_imm": 7.748603820800781e-07,
+      "p_imm_all_positions": 8.344650268554688e-07,
+      "p_rating": 1.430511474609375e-06,
+      "p_rating_all_positions": 1.430511474609375e-06
+     }
+    ],
+    "pass_1e-5": true
+   }
+  }
+ },
+ "files": {
+  "architecture.json": {
+   "bytes": 16034,
+   "sha256": "9bd41f1189dc0113277d371223ce805612aaec07101804160fe86312eed15de3"
+  },
+  "master.pth": {
+   "bytes": 1462327,
+   "sha256": "87b858c82040a571ae8a903211a3e2f19d1c3904f8028e84be02c7a41e67ad5b"
+  },
+  "parity.json": {
+   "bytes": 3126,
+   "sha256": "a2abd716bcbbf3f035139f27126e51774eac66a35661e009e325de1553fd93be"
+  },
+  "weights.f32.bin": {
+   "bytes": 1351553,
+   "sha256": "e9e00b7ce65b9f80fd6fc206b4c8fe1f408d4f9a047fbb5d63dc0c12d20e1e35"
+  },
+  "weights.int8.bin": {
+   "bytes": 436391,
+   "sha256": "74fffdf9cac84daa4701616a05b88611929a2fdf5a6670bae02a7beaa482382f"
+  },
+  "testvectors/user_900001.npz": {
+   "bytes": 698422,
+   "sha256": "55d0fa02bf06712f714239cb36c703fc97a6fc1fb1b05fae7fa1dbff83ff6a25"
+  },
+  "testvectors/user_900002.npz": {
+   "bytes": 612160,
+   "sha256": "da7ac662775cca31f520876efea7a6ba7e17f4a306922f7c64b2d97c6369daf5"
+  },
+  "WEIGHTS-NOTICE.md": {
+   "bytes": 1778,
+   "sha256": "d5602f6ee846c04a77bab3ff5c1af6ad0b7fcd5592ba54ce567391169c730a06"
+  }
+ },
+ "provenance": {
+  "captured_utc": "2026-12-25T15:18:09.042738+00:00",
+  "git_commit": "32dd779ebcef5ba2d122df4b12b14614eb3738d1",
+  "git_dirty": false,
+  "git_status_porcelain_z": "",
+  "source_tree_sha256": "ca117810206c49a6fd38c3f5db3ad0add42ae1d8dfad2b4928a243295102ae24",
+  "source_archive": "artifacts/sources/experiment-sources/ca117810206c49a6fd38c3f5db3ad0add42ae1d8dfad2b4928a243295102ae24/source.zip",
+  "source_paths": [
+   "rwkv",
+   "rwkv-small",
+   "scripts",
+   "configs",
+   "pyproject.toml",
+   "uv.lock",
+   "justfile",
+   "upstream.json"
+  ]
+ },
+ "model": "the Small Instant-Only model without session inputs, 20% grade weight (SM242)",
+ "size": "Small",
+ "use": {
+  "heads": [
+   "instant",
+   "rating"
+  ],
+  "rule": "instant-only model: instant loss = binary recall LogLoss + 0.2 x grade cross-entropy given a pass (K 0.2), two-pass 32k Muon cool-down on 8,000 filtered public histories (training exclusion DQ08), hard labels, no teacher, seed 2026, show-time inputs, the six session inputs masked to 0 in training and removed from the exported input layer (92 inputs). Its instant / rating head (p_imm, p_rating) is the product; its curve head was never trained and must not schedule. In the Anki fork it is the Small RWKV-Instant model, in the place of sm113.",
+  "architecture": "w64: the small model, 92 inputs; same architecture, size and state as the longer Small Instant-Only model (SM113)"
+ },
+ "inputs": {
+  "show_time_intervals": true,
+  "rule": "trained with show-time intervals: the instant query row of review j uses floor(max(elapsed_seconds_j - duration_j / 1000, 0)) seconds (previous answer to the moment review j is shown); update rows keep the answer-to-answer interval.",
+  "leak_free": "RWKV_DELETED_CARDS=neighbour: missing-ID flags (features 13-15) always 0",
+  "session_inputs": false
+ },
+ "checkpoint_source": {
+  "training_checkpoint_sha256": "b510d5442f98b67df23734f5240b56bf94114696f2a063ab6e8c5c7948496ed3",
+  "conversion": "session columns 24-29 (all zero) removed from features2card.0.weight, every other tensor unchanged (branch sm234-read, sm245/convert.py)"
+ },
+ "testvectors": {
+  "users": [
+   900001,
+   900002
+  ],
+  "source": "synthetic users (no dataset data), read through RWKV_TESTVECTOR_DATA; testvectors/check_testvectors.py PASS"
+ }
+}

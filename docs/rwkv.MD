@@ -97,7 +97,7 @@ keep their original values.
 | Size | Profile value | Two-head model | Instant-Only model |
 | --- | --- | --- | --- |
 | Big | `legacy` | `legacy` | `sm99` |
-| Small (default) | `sm72e25` | `sm118` | `sm113` |
+| Small (default) | `sm72e25` | `sm118` | `sm242io` |
 | Tiny | `tiny` | `sm130th` | `sm130io` |
 
 `runtime_models()` in `qt/aqt/rwkv_model.py` selects models from the same size
@@ -335,7 +335,7 @@ Calculator** (both set `rwkv_review_enabled`):
 | RWKV-Curve only, or neither | ignored | (none) | the show-time retrain (SM92) (the small model (SM63) until SM114) | one |
 
 **RWKV-Instant without RWKV-Curve (the smart switch).** The size's Instant-Only
-model (`sm99` for Big, `sm113` for Small or `sm130io` for Tiny) gives
+model (`sm99` for Big, `sm242io` for Small or `sm130io` for Tiny) gives
 RWKV-Instant's recall and button probabilities
 (queue order, minimum daily reviews, repeat spacing, Card Info's RWKV recall and
 after-review rows, the stats and Browser RWKV recall), and the answer time from

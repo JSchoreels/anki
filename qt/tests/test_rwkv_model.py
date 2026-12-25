@@ -55,7 +55,7 @@ RUNTIME_MODEL_KEYS = tuple(
 # The profile keys stay the same when the underlying models change.
 FAMILY = {
     "legacy": ("legacy", "sm99"),
-    "sm72e25": ("sm118", "sm113"),
+    "sm72e25": ("sm118", "sm242io"),
     "tiny": ("sm130th", "sm130io"),
 }
 PREVIOUS_FAMILY = {
@@ -484,11 +484,11 @@ def test_cache_replay_identity_tracks_active_model_until_profile_reopen(
     "instant_used,curve_used,single,expected",
     [
         # Instant alone ignores the one-model setting.
-        (True, False, False, RwkvRuntimeModels("sm113")),
-        (True, False, True, RwkvRuntimeModels("sm113")),
-        # Both: SM113 runs beside SM118, which keeps the curve, intervals and
+        (True, False, False, RwkvRuntimeModels("sm242io")),
+        (True, False, True, RwkvRuntimeModels("sm242io")),
+        # Both: SM242 runs beside SM118, which keeps the curve, intervals and
         # S90. The opt-out uses SM118 alone.
-        (True, True, False, RwkvRuntimeModels("sm118", "sm113")),
+        (True, True, False, RwkvRuntimeModels("sm118", "sm242io")),
         (True, True, True, RwkvRuntimeModels("sm118")),
         # Only RWKV-Curve, or neither: SM118 alone.
         (False, True, False, RwkvRuntimeModels("sm118")),
@@ -509,7 +509,7 @@ def test_runtime_models_pick_the_instant_model_per_scheduler(
     assert models == expected
     if instant_used:
         assert models.instant_scheduler_model == (
-            "sm118" if curve_used and single else "sm113"
+            "sm118" if curve_used and single else "sm242io"
         )
     # A curve exists exactly when a preset uses RWKV-Curve or nothing uses
     # RWKV-Instant, and it always comes from SM118. Neither the default small
@@ -816,9 +816,9 @@ def test_model_sizes_pick_their_runtime_models(size, case):
     "stored,choice,runtime_both",
     [
         ("legacy", "legacy", ("legacy", "sm99")),
-        (None, "sm72e25", ("sm118", "sm113")),
-        ("sm72e25", "sm72e25", ("sm118", "sm113")),
-        ("unknown", "sm72e25", ("sm118", "sm113")),
+        (None, "sm72e25", ("sm118", "sm242io")),
+        ("sm72e25", "sm72e25", ("sm118", "sm242io")),
+        ("unknown", "sm72e25", ("sm118", "sm242io")),
         ("tiny", "tiny", ("sm130th", "sm130io")),
         # Older small models (and the default small model (SM63) by its own
         # value) keep running alone until a Deck Options save stores Small
@@ -852,7 +852,7 @@ def test_custom_model_path_replaces_the_choice_full_model(monkeypatch, size):
 
 
 def test_older_small_instant_models_stay_bundled_and_instant_only():
-    for model in ("sm113", "sm98"):
+    for model in ("sm113", "sm98", "sm130io"):
         assert model in RWKV_INSTANT_ONLY_MODELS
         assert RWKV_MODEL_FILES[model] == Path(f"{model}/weights.f32.bin")
         assert model not in RWKV_MODELS
@@ -953,9 +953,9 @@ def test_curve_as_instant_fallback_counts_as_curve_used(configs, curve_enabled):
     assert state.curve_enabled is curve_enabled
     assert state.instant_enabled
     assert rwkv_scheduler._rwkv_runtime_models_for_profile(reviewer.mw) == (
-        RwkvRuntimeModels("sm118", "sm113")
+        RwkvRuntimeModels("sm118", "sm242io")
         if curve_enabled
-        else RwkvRuntimeModels("sm113")
+        else RwkvRuntimeModels("sm242io")
     )
 
 
@@ -996,15 +996,15 @@ def test_instant_with_curve_fallback_counts_as_curve_used_but_fsrs_fallback_does
     "curve,instant,fallback_curve,single,expected",
     [
         # RWKV-Instant without RWKV-Curve: the Small Instant-Only model
-        # (SM113) alone, opt-out ignored.
-        (False, True, False, False, ("sm113", None)),
-        (False, True, False, True, ("sm113", None)),
+        # (SM242) alone, opt-out ignored.
+        (False, True, False, False, ("sm242io", None)),
+        (False, True, False, True, ("sm242io", None)),
         # RWKV-Curve as a preset's scheduler, or as RWKV-Instant's fallback.
-        (True, True, False, False, ("sm118", "sm113")),
+        (True, True, False, False, ("sm118", "sm242io")),
         (True, True, False, True, ("sm118", None)),
-        (False, False, True, False, ("sm118", "sm113")),
+        (False, False, True, False, ("sm118", "sm242io")),
         (False, False, True, True, ("sm118", None)),
-        (False, True, True, False, ("sm118", "sm113")),
+        (False, True, True, False, ("sm118", "sm242io")),
         # RWKV-Curve only, or neither.
         (True, False, False, False, ("sm118", None)),
         (True, False, False, True, ("sm118", None)),
@@ -1013,7 +1013,7 @@ def test_instant_with_curve_fallback_counts_as_curve_used_but_fsrs_fallback_does
 )
 @pytest.mark.parametrize(
     "size,instant_model",
-    [("sm72e25", "sm113"), ("tiny", "sm130io"), ("legacy", "sm99")],
+    [("sm72e25", "sm242io"), ("tiny", "sm130io"), ("legacy", "sm99")],
 )
 def test_profile_presets_and_opt_out_reach_the_native_backend(
     monkeypatch, curve, instant, fallback_curve, single, expected, size, instant_model
@@ -1078,7 +1078,7 @@ def test_profile_presets_and_opt_out_reach_the_native_backend(
     # Workload simulation needs a curve model: not with an Instant-Only model
     # alone.
     assert rwkv_scheduler.rwkv_workload_simulation_available() == (
-        expected[0] not in ("sm113", "sm130io", "sm99")
+        expected[0] not in ("sm242io", "sm243io", "sm130io", "sm99")
     )
 
 
@@ -1127,6 +1127,11 @@ def test_paired_runtime_gets_its_own_replay_identity(monkeypatch):
         ("sm118", "sm113"),
         ("sm118", None),
         ("sm130th", "sm130io"),
+        # Instant-Only without session inputs (SM242, SM243).
+        ("sm118", "sm242io"),
+        ("sm242io", None),
+        ("sm130th", "sm243io"),
+        ("sm243io", None),
         ("sm130th", None),
         ("sm130io", None),
         # Big alone, Big's pair (the show-time instant-only big model (SM99)
@@ -1269,19 +1274,19 @@ def test_build_125_state_is_invalidated_for_every_scheduler_layout(monkeypatch):
             {"rwkvModel": "sm72e25"},
             _deck_configs(curve=False, instant=True),
             RwkvRuntimeModels("sm101"),
-            RwkvRuntimeModels("sm113"),
+            RwkvRuntimeModels("sm242io"),
         ),
         (
             {"rwkvModel": "sm72e25", "rwkvSingleModel": True},
             _deck_configs(curve=False, instant=True),
             RwkvRuntimeModels("sm101"),
-            RwkvRuntimeModels("sm113"),
+            RwkvRuntimeModels("sm242io"),
         ),
         (
             {"rwkvModel": "sm72e25"},
             _deck_configs(curve=True, instant=True),
             RwkvRuntimeModels("sm72e25", "sm98"),
-            RwkvRuntimeModels("sm118", "sm113"),
+            RwkvRuntimeModels("sm118", "sm242io"),
         ),
         (
             {"rwkvModel": "sm72e25"},
@@ -1329,13 +1334,26 @@ def test_build_125_state_is_invalidated_for_every_scheduler_layout(monkeypatch):
             {"rwkvModel": "sm72e25"},
             _deck_configs(curve=True, instant=True),
             RwkvRuntimeModels("sm195th", "sm205sio"),
-            RwkvRuntimeModels("sm118", "sm113"),
+            RwkvRuntimeModels("sm118", "sm242io"),
         ),
         (
             {"rwkvModel": "tiny"},
             _deck_configs(curve=True, instant=True),
             RwkvRuntimeModels("sm217tth", "sm217tio"),
             RwkvRuntimeModels("sm130th", "sm130io"),
+        ),
+        # Small's Instant-Only model until 2026-12-25 (SM113).
+        (
+            {"rwkvModel": "sm72e25"},
+            _deck_configs(curve=True, instant=True),
+            RwkvRuntimeModels("sm118", "sm113"),
+            RwkvRuntimeModels("sm118", "sm242io"),
+        ),
+        (
+            {"rwkvModel": "sm72e25"},
+            _deck_configs(curve=False, instant=True),
+            RwkvRuntimeModels("sm113"),
+            RwkvRuntimeModels("sm242io"),
         ),
     ],
 )
@@ -1360,8 +1378,13 @@ def test_states_built_on_the_previous_model_rebuild_once(
     old_replay_key, old_model_key = _resident_identity(monkeypatch, before)
     new_replay_key, new_model_key = _resident_identity(monkeypatch, after)
     assert old_replay_key != new_replay_key
-    assert old_model_key["sha256"] != new_model_key["sha256"]
-    assert not rwkv_scheduler._rwkv_state_cache_model_usable(old_model_key)
+    # The model key covers the main model only. The replay key names both, so it
+    # alone refuses a state when only the Instant-Only model changes.
+    main_model_changed = before.model != after.model
+    assert (old_model_key["sha256"] != new_model_key["sha256"]) is main_model_changed
+    assert (
+        not rwkv_scheduler._rwkv_state_cache_model_usable(old_model_key)
+    ) is main_model_changed
     db = SimpleNamespace(scalar=lambda _sql: 123)
     reviewer = SimpleNamespace(mw=SimpleNamespace(col=SimpleNamespace(db=db)))
     history = {"collectionMod": 7, "lastReviewId": 123}
@@ -1402,21 +1425,21 @@ def _embedded_backend(model, instant_model=None):
 @pytest.mark.parametrize(
     "resident,configs,single,dropped",
     [
-        # SM113 alone, and a preset now uses RWKV-Curve (scheduler or fallback).
-        (("sm113", None), _deck_configs(curve=True, instant=True), False, True),
-        (("sm113", None), _deck_configs(curve=True, instant=True), True, True),
+        # SM242 alone, and a preset now uses RWKV-Curve (scheduler or fallback).
+        (("sm242io", None), _deck_configs(curve=True, instant=True), False, True),
+        (("sm242io", None), _deck_configs(curve=True, instant=True), True, True),
         (
-            ("sm113", None),
+            ("sm242io", None),
             _deck_configs(curve=False, instant=True, fallback_curve=True),
             False,
             True,
         ),
-        # Still no RWKV-Curve: keep SM113 alone.
-        (("sm113", None), _deck_configs(curve=False, instant=True), False, False),
-        (("sm113", None), _deck_configs(curve=False, instant=False), False, False),
+        # Still no RWKV-Curve: keep SM242 alone.
+        (("sm242io", None), _deck_configs(curve=False, instant=True), False, False),
+        (("sm242io", None), _deck_configs(curve=False, instant=False), False, False),
         # Runtimes with a curve wait for the next profile open as before.
         (
-            ("sm118", "sm113"),
+            ("sm118", "sm242io"),
             _deck_configs(curve=False, instant=True),
             False,
             False,
