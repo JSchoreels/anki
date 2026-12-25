@@ -111,7 +111,9 @@ class RwkvInferenceProcess:
         prepared = self._add_same(_state_update_row(row))
         prepared["is_query"] = 0.0
         prepared["skip"] = False
-        prepared["scaled_duration"] = scale_duration(_float_value(prepared, "duration"))
+        # As in the native feature builder, 0 ms (Grade Now) is an unknown time.
+        duration = _float_value(prepared, "duration")
+        prepared["scaled_duration"] = scale_duration(duration) if duration > 0 else 0
         prepared["scaled_state"] = scale_state(_float_value(prepared, "state"))
         rating = _int_value(prepared, "rating")
         for i in range(1, 5):

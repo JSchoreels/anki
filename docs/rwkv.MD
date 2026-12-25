@@ -933,7 +933,12 @@ longer read or written. Replay semantics version 7 invalidates caches built befo
 these reset boundaries were applied; the next preparation rebuilds them once. Undoing
 Forget removes its boundary through Anki's normal undo operation, restoring the
 eligible history on the next replay. The state-store schema
-remains version 12. Append-only **Grade Now** batches apply
+remains version 12. **Grade Now** logs an answer time of 0 ms because no answer
+was timed. Live updates and replay treat logged times of 0 ms or less as unknown
+and use the neutral duration input. Before replay semantics version 8, 0 ms was
+scaled like a measured time, about 6 standard deviations below the mean, and
+could shift predictions for other cards. The next preparation rebuilds older
+caches once. Append-only **Grade Now** batches apply
 their newly written review rows to the same resident state, retain grouped
 undo/redo snapshots, and invalidate transient queue work. Batches containing
 only excluded cram rows also retain an identity-only rollback entry. If a batch
