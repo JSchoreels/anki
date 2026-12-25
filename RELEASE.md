@@ -42,34 +42,53 @@ repeated here unless they materially affect a fork feature.
 - **More accurate RWKV-Instant for Small.** The default size predicts recall slightly better. After updating, Anki rebuilds its RWKV data from your review history once. RWKV-Curve predictions stay the same.
 - **Desktop downloads.** The Downloads table at the top of each GitHub release links to the installer and portable edition for your operating system and processor.
 - **Immutable Linux desktops.** Look for experimental AppImage and Flatpak downloads on GitHub Releases. Each format keeps its own profiles and requires manual updates.
-- **Beta updates.** Turn on **Include beta releases** in **Preferences → Appearance → Updates** to try betas. Choose **Later** to be reminded again, or **Skip this beta** to stop reminders for that beta and get a new prompt when it becomes stable.
 - **RWKV dashboard.** In **RWKV → Workload**, choose a deck to project reviews, new cards, lapses and study time with its daily limits, or select **All Decks**. Set **Maximum reviews/day** to try another limit without changing your deck options, and choose **Average R of reviews** or **Total memorized** in the graph menu to see the effect on recall. The dashboard and Search Stats Extended can include Instant and Curve decks in the same forecast. **Daily recall** now estimates recall on skipped days, and the dashboard explains how to enable RWKV when no preset uses it.
 
 #### Fixes
 
+- **Grade Now with RWKV.** Grading cards from the browser no longer causes outsized changes to other cards’ predicted recall and due counts. It now affects them about as much as a normal answer. Anki rebuilds RWKV state once from your review history after updating.
 - **RWKV → Daily recall.** **Per day** and **Last N reviews** now compare actual and predicted recall on the same reviews and show how many matched. Thanks to [@fuyumatsuri](https://github.com/fuyumatsuri) for reporting that new cards and same-day repeats could skew the gap.
 - **RWKV dashboard.** The recall, calibration and UM+ graphs now respect history resets from importing cards without scheduling. Hovering over an FSRS calibration point now shows the correct group's results.
-- **RWKV workload.** Fixed a 403 error that prevented **RWKV → Workload** from loading the deck list and selecting the current deck. The dashboard and Search Stats Extended can now forecast RWKV-Instant decks that use RWKV-Curve for fallback due dates.
+- **RWKV workload.** Search Stats Extended can now forecast RWKV-Instant decks that use RWKV-Curve for fallback due dates.
 - **RWKV workload: Reviews due.** For RWKV-Instant, this graph no longer counts cards that were only briefly due during a simulated day. It now shows the reviews done plus those still due at the end of the day, and **Still due after N days** replaces a total that counted waiting cards once per day.
 - **Faster RWKV workload projections.** RWKV-Instant projections in **RWKV → Workload** and Search Stats Extended take about a third of the time, and no longer replay your whole review history after each launch or study session. The result now appears as soon as it is ready.
-- **Calibration.** Fixed a stall when running **Prepare Calibration Data** from Deck Options or the RWKV dashboard. Both now show validation progress for each FSRS preset, then the number of reviews processed and estimated time remaining during RWKV replay.
 - **RWKV-Instant repeat spacing.** Presets left at the default now apply the minimum of 5 other reviews before a repeat, as Deck Options shows. That minimum now resets each study day, so cards in small decks no longer stay blocked when there is nothing else to review ([#38](https://github.com/JSchoreels/anki/issues/38), [#42](https://github.com/JSchoreels/anki/issues/42)).
+- **Beta updates.** The beta prompt now has a **Later** button, and pressing Escape no longer turns off reminders for that beta.
 
 <details>
 <summary><strong>Technical details</strong></summary>
 
 - Small's Instant-Only model is now `sm242io` (SM242) in place of `sm113`. It has the same 92 inputs, architecture and size, and uses no session inputs. Training gives the choice between passing grades 20% of its usual weight in the loss. Against `sm113`, Instant LogLoss is 0.152% lower [0.138, 0.167] when a card is shown and 0.104% lower [0.093, 0.116] at the previous answer, which sets the due queue (723 public users). On 761 other users it is 0.141% lower [0.129, 0.153] when a card is shown. A second training seed gave 0.145% and 0.102%. Four-grade loss is 0.09% higher than with `sm113`. Its answer-time head was refitted (SM245). `sm113` stays bundled. The new `sm243io` for Tiny is bundled for testing and is not a default yet.
+- RWKV now treats logged answer times of 0 ms or less as unknown, in live updates and history replay. Grade Now logs 0 ms, which the models previously read as about 6 standard deviations below the mean. Other untimed answers in the review history are treated the same way. The replay semantics version is now 8, which invalidates existing RWKV state caches once. Review logs are unchanged.
 - The dashboard uses the same workload simulator as Search Stats Extended. Selecting a deck makes it the study deck for Instant minimums and queue settings. Both Instant and Curve apply deck overrides, today's remaining limits and applicable parent maximums across subdecks. Mixed forecasts share one queue and answer history. Instant predicts recall, and Curve recalculates intervals for cards scheduled by due date.
 - Instant workload forecasts counted a review as due as soon as its predicted recall crossed the target at any refresh, even if later answers to other cards lifted it back. `due` is now `done` plus the reviews still due after the day's last answer, in the daily, per-path and per-deck results that add-ons read. Curve forecasts are unchanged.
 - Between full refreshes every 16 simulated answers, Instant workload forecasts now rescore only the first 32 queued reviews and the 32 closest above their target. On a 9,151-card deck, a 7-day simulation went from 9.0 to 3.0 seconds and a 30-day one from 38.1 to 13.1 seconds. Over 20 seeds, lapses and study time showed no measurable bias. With All Decks, new cards are overestimated by about 16%. The calibration replay is reused after answers given today, with the same result.
 - The HTML sanitizer (`ammonia`) is updated from 4.1.9 to 4.1.11, which fixes a cross-site scripting vulnerability in its handling of the `set` tag ([RUSTSEC-2026-0716](https://rustsec.org/advisories/RUSTSEC-2026-0716)).
 - The projection's review limit replaces preset, deck and today-only limits in a private copy of the deck settings. It lifts the limits above a selected study deck, and is shared by all deck trees for **All Decks**. The forecast API adds `review_limit`, `include_memorized` and the daily `recall` and `memorized` values. Memorized cards need every studied card scored once per simulated day, so add-ons must request them.
 - The Linux bundles reuse the corresponding x86_64 or ARM64 installer archive. Packaging verifies the embedded commit and build number, opens a temporary collection, checks that Qt WebEngine renders the deck list and confirms that mpv starts. AppImage uses the host’s audio tools. Flatpak includes mpv and LAME and limits file access to its sandbox and desktop portals.
-- Installed and portable editions check for stable releases by default. Automatic and manual checks use GitHub’s prerelease flag to label updates, even when a stable fork build has an upstream beta suffix. Manual checks can offer skipped betas again. Promoting an installed build to stable does not trigger a reinstall.
-- FSRS and RWKV now use a window function to find the latest eligible prediction for each review. With stale SQLite statistics, the old join could rescan the cache for every fold. On a synthetic 2,000-review cache with stale statistics, the fold lookup fell from about 1.2 seconds to 2 milliseconds for each model.
 - In **Per day**, RWKV estimates recall for skipped days using the next study day's eligible cards and the model state before that session. These background estimates leave observed recall and the gap blank. **Last N reviews** keeps both lines solid and carries the window forward until the next review.
 - The RWKV first-review elapsed-time diagnostic scores both policies on shared predictions and reports the comparison as unavailable when there are no matches.
 - The legacy preset dictionary reported RWKV-Instant’s default repeat minimums as 0. It now omits them at their defaults, so Python code and add-ons use 5 reviews and 30 seconds. The review minimum applies only to cards last answered in the current study day, in review and learning queues, deck counts, `is:due` searches, filtered decks and forecasts. The minimum time still applies across day rollover.
+
+</details>
+
+## 26.11b1+fsrs7.build.127 — 2026-12-17
+
+### User facing changes
+
+#### New Features
+
+- **Beta updates.** Turn on **Include beta releases** in **Preferences → Appearance → Updates** to try betas. Choose **Skip this beta** to stop reminders for that beta and get a new prompt when it becomes stable.
+
+#### Fixes
+
+- **Calibration.** Fixed a stall when running **Prepare Calibration Data** from Deck Options or the RWKV dashboard. Both now show validation progress for each FSRS preset, then the number of reviews processed and estimated time remaining during RWKV replay.
+
+<details>
+<summary><strong>Technical details</strong></summary>
+
+- Installed and portable editions check for stable releases by default. Automatic and manual checks use GitHub’s prerelease flag to label updates, even when a stable fork build has an upstream beta suffix. Manual checks can offer skipped betas again. Promoting an installed build to stable does not trigger a reinstall.
+- FSRS and RWKV now use a window function to find the latest eligible prediction for each review. With stale SQLite statistics, the old join could rescan the cache for every fold. On a synthetic 2,000-review cache with stale statistics, the fold lookup fell from about 1.2 seconds to 2 milliseconds for each model.
 
 </details>
 

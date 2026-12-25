@@ -1107,6 +1107,49 @@ def test_rwkv_inference_process_keeps_creation_elapsed_out_of_state(
     assert process_module._state_update_row(later_learning) == later_learning
 
 
+@pytest.mark.parametrize("duration", [0, -2605])
+def test_rwkv_inference_process_treats_untimed_answers_as_unknown_duration(
+    monkeypatch: pytest.MonkeyPatch, duration: int
+) -> None:
+    pytest.importorskip("torch")
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "aqt"))
+    process_module = importlib.import_module("rwkv_inference.process")
+    features: list[dict[str, float]] = []
+
+    def run(prepared: dict[str, float], *, skip: bool) -> tuple[None, None]:
+        features.append(prepared)
+        return None, None
+
+    process = object.__new__(process_module.RwkvInferenceProcess)
+    process._add_same = lambda row: {**row, "_raw_day_offset": row["day_offset"]}
+    process._run = run
+    process.card2elapsed_days_cumulative = {}
+    process.card2elapsed_seconds_cumulative = {}
+    process.card2first_day_offset = {}
+    process.card_set = set()
+    process.last_i = {}
+    process.last_new_cards = {}
+    process.first_day_offset = None
+    process.today = -1
+    process.i = 0
+    answer = {
+        "card_id": 1,
+        "state": 1,
+        "rating": 3,
+        "day_offset": 0,
+        "elapsed_days": 1,
+        "elapsed_seconds": 86_400,
+    }
+
+    process.process_row({**answer, "duration": duration})
+    process.process_row({**answer, "duration": 1})
+
+    untimed, timed = features
+    assert untimed["scaled_duration"] == 0
+    assert timed["scaled_duration"] == process_module.scale_duration(1)
+
+
 def test_rwkv_inference_process_encodes_day_offsets_before_bfloat16_cast(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -276,6 +276,11 @@ rwkv-forecast-backtest backup_copy deck *args:
     {{ ninja }} pylib qt
     {{ if os() == "windows" { "$env:PYTHONPATH='pylib;out/pylib;qt;out/qt'; " } else { "PYTHONPATH=pylib:out/pylib:qt:out/qt " } }}{{ python }} qt/tools/rwkv_forecast_backtest.py --backup-copy {{quote(backup_copy)}} --deck {{quote(deck)}} {{args}}
 
+# Check that RWKV-Instant due counts stay stable while waiting and after answers, on a copied backup.
+rwkv-due-stability backup_copy *args:
+    {{ ninja }} pylib qt
+    {{ if os() == "windows" { "$env:PYTHONPATH='pylib;out/pylib;qt;out/qt'; " } else { "PYTHONPATH=pylib:out/pylib:qt:out/qt " } }}{{ python }} qt/tools/rwkv_due_stability.py --backup-copy {{quote(backup_copy)}} {{args}}
+
 # Compare review-ordering strategies under a backlog with the RWKV workload simulator.
 rwkv-review-order-bench input output:
     {{ if os() == "windows" { "$env:ANKI_RWKV_REVIEW_ORDER_INPUT='" + input + "'; $env:ANKI_RWKV_REVIEW_ORDER_OUTPUT='" + output + "'; cargo test -p anki --release --lib rwkv_review_order_metrics -- --ignored --nocapture" } else { "ANKI_RWKV_REVIEW_ORDER_INPUT='" + input + "' ANKI_RWKV_REVIEW_ORDER_OUTPUT='" + output + "' cargo test -p anki --release --lib rwkv_review_order_metrics -- --ignored --nocapture" } }}
