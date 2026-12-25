@@ -116,6 +116,8 @@ _RWKV_CALIBRATION_RECOMPUTE_SOURCE = "rwkv_calibration_recompute"
 
 # State-cache lineage a complete set of calibration predictions was made on.
 _RWKV_CALIBRATION_EPOCH_FILE = "calibration-epoch-v1.json"
+# Recall predictions that calibrate workload forecasts.
+_RWKV_FORECAST_REPLAY_FILE = "forecast-replay-v1.bin"
 _RWKV_CALIBRATION_EPOCH_KEYS = (
     "collection",
     "model",

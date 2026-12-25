@@ -25,7 +25,9 @@ from anki.consts import (
 from anki.decks import DeckId
 from aqt.rwkv import (
     backend_access,
+    cache_metadata,
     common,
+    forecast_replay_store,
     input_batches,
     models,
     queue_context,
@@ -111,6 +113,7 @@ def _rwkv_forecast_review_history(
             today - 365,
             today,
             history.reviews,
+            cache_metadata._rwkv_state_cache_dir(reviewer),
         )
 
     return forecast_history_from_reviews(
@@ -171,33 +174,6 @@ def _rwkv_forecast_runtime_identity(backend: object) -> tuple[object, ...] | Non
     )
 
 
-def _rwkv_forecast_rows_digest(rows: Sequence[Any]) -> bytes:
-    digest = hashlib.blake2b(digest_size=16)
-    for row in rows:
-        encoded = row.SerializeToString(deterministic=True)
-        digest.update(len(encoded).to_bytes(4, "little"))
-        digest.update(encoded)
-    return digest.digest()
-
-
-def _rwkv_forecast_replay_covers(
-    cached: _RwkvForecastReplayPredictions, source: _RwkvForecastReplaySource
-) -> bool:
-    """Whether `source` only adds answers given today to the cached history.
-
-    Later answers do not change earlier predictions, and calibration does not
-    read today's answers, so the cached predictions are the ones it needs.
-    """
-    added = source.rows[cached.row_count :]
-    return (
-        cached.window_start <= source.window_start
-        and bool(added)
-        and all(int(row.day_offset) >= source.today for row in added)
-        and _rwkv_forecast_rows_digest(source.rows[: cached.row_count])
-        == cached.rows_digest
-    )
-
-
 def _rwkv_forecast_replay_cache_key(
     backend: object, source: _RwkvForecastReplaySource
 ) -> tuple[object, ...] | None:
@@ -215,6 +191,56 @@ def _rwkv_forecast_replay_cache_key(
         source.history_key,
         runtime,
     )
+
+
+def _stored_runtime(key: tuple[object, ...]) -> tuple[object, ...]:
+    """The runtime identity in a cache key, without its process-local id."""
+    return cast(tuple[object, ...], key[4])[1:]
+
+
+def _rwkv_forecast_remember_replay(
+    key: tuple[object, ...],
+    source: _RwkvForecastReplaySource,
+    replay: _RwkvForecastReplayPredictions,
+) -> bool:
+    """Cache a replay unless the state changed since the history was read."""
+    with runtime_state.lifecycle.lock:
+        if (
+            runtime_state.lifecycle.generation(source.state_key)
+            != source.state_generation
+        ):
+            return False
+        cache = runtime_state._rwkv_forecast_replay_cache
+        with runtime_state._rwkv_forecast_replay_cache_lock:
+            cache[key] = replay
+            cache.move_to_end(key)
+            while len(cache) > runtime_state._RWKV_FORECAST_REPLAY_CACHE_SIZE:
+                cache.popitem(last=False)
+    return True
+
+
+def _rwkv_forecast_stored_replay(
+    key: tuple[object, ...], source: _RwkvForecastReplaySource
+) -> _RwkvForecastReplayPredictions | None:
+    """A replay saved by an earlier launch that covers this history."""
+    if source.cache_dir is None:
+        return None
+    started = time.monotonic()
+    replay = forecast_replay_store.load(source.cache_dir, _stored_runtime(key))
+    if replay is None or not forecast_replay_store.replay_covers(replay, source):
+        return None
+    if replay.row_count < len(source.rows):
+        # Keep it under the history it was made for: only an exact match skips
+        # the check that few enough days are missing.
+        key = (*key[:3], (replay.row_count, replay.rows_digest), key[4])
+    _rwkv_forecast_remember_replay(key, source, replay)
+    logger.debug(
+        "RWKV Instant forecast replay loaded: added=%s saved_ms=%.1f load_ms=%.1f",
+        len(source.rows) - replay.row_count,
+        replay.elapsed_ms,
+        (time.monotonic() - started) * 1000,
+    )
+    return replay
 
 
 def _rwkv_forecast_replay_predictions(
@@ -251,7 +277,7 @@ def _rwkv_forecast_replay_predictions(
                 if other[:3] == key[:3] and other[4:] == key[4:]
             ]
         for other, value in reversed(earlier):
-            if _rwkv_forecast_replay_covers(value, source):
+            if forecast_replay_store.replay_covers(value, source):
                 with runtime_state._rwkv_forecast_replay_cache_lock:
                     if other in runtime_state._rwkv_forecast_replay_cache:
                         runtime_state._rwkv_forecast_replay_cache.move_to_end(other)
@@ -261,6 +287,9 @@ def _rwkv_forecast_replay_predictions(
                     value.elapsed_ms,
                 )
                 return value
+        stored = _rwkv_forecast_stored_replay(key, source)
+        if stored is not None:
+            return stored
     # Canonical rows pack to the same bytes without an object per review.
     reviews = NativeReviewInputs(source.rows)
     predictions = replay(
@@ -278,36 +307,24 @@ def _rwkv_forecast_replay_predictions(
             kept.append(float(prediction))
     result = _RwkvForecastReplayPredictions(
         len(source.rows),
-        _rwkv_forecast_rows_digest(source.rows) if key is not None else b"",
+        forecast_replay_store.rows_digest(source.rows) if key is not None else b"",
         source.window_start,
+        source.today,
         review_ids,
         kept,
         (time.monotonic() - started) * 1000,
     )
-    stored = False
+    remembered = False
     if key is not None:
-        with runtime_state.lifecycle.lock:
-            # Skip the store if the state changed while the replay ran.
-            current = (
-                runtime_state.lifecycle.generation(source.state_key)
-                == source.state_generation
-            )
-            if current:
-                with runtime_state._rwkv_forecast_replay_cache_lock:
-                    runtime_state._rwkv_forecast_replay_cache[key] = result
-                    runtime_state._rwkv_forecast_replay_cache.move_to_end(key)
-                    while (
-                        len(runtime_state._rwkv_forecast_replay_cache)
-                        > runtime_state._RWKV_FORECAST_REPLAY_CACHE_SIZE
-                    ):
-                        runtime_state._rwkv_forecast_replay_cache.popitem(last=False)
-                stored = True
+        remembered = _rwkv_forecast_remember_replay(key, source, result)
+        if remembered and source.cache_dir is not None:
+            forecast_replay_store.save(source.cache_dir, _stored_runtime(key), result)
     logger.debug(
         "RWKV Instant forecast replay cache miss: reviews=%s kept=%s stored=%s "
         "spent_ms=%.1f",
         len(source.rows),
         len(kept),
-        stored,
+        remembered,
         result.elapsed_ms,
     )
     return result
@@ -869,11 +886,15 @@ def rwkv_workload_forecast_available(mw: object | None = None) -> bool:
 
 
 def start_rwkv_workload_forecast(
-    mw: object | None = None, **kwargs: Any
+    mw: object | None = None,
+    *,
+    on_done: Callable[[], None] | None = None,
+    **kwargs: Any,
 ) -> dict[str, object]:
     """Start `forecast_rwkv_workload(**kwargs)` on a background thread and
     return its first progress dict; poll `rwkv_workload_forecast_progress`.
-    Starting a new forecast cancels the running one."""
+    Starting a new forecast cancels the running one. `on_done` is called on
+    the background thread once the final progress can be read."""
 
     if mw is None:
         import aqt
@@ -934,6 +955,8 @@ def start_rwkv_workload_forecast(
             with runtime_state._rwkv_workload_forecast_jobs_lock:
                 job.partial = None
                 job.done = True
+            if on_done is not None:
+                on_done()
 
     threading.Thread(target=run, name="rwkv-workload-forecast", daemon=True).start()
     return rwkv_workload_forecast_progress(job.job_id)

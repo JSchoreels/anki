@@ -246,12 +246,18 @@ class RwkvDashboardDialog(QDialog):
                 review_limit=int(limit) if limit else None,
                 include_memorized=True,
                 search=search,
+                on_done=lambda: self.mw.taskman.run_on_main(self._workload_done),
             )
         except Exception as exc:
             logger.warning("RWKV workload: %s", exc)
             self.send("workload", {"phase": "failed"})
             return
         self._send_workload(progress)
+
+    def _workload_done(self) -> None:
+        # Show the result now, not at the next tick. The window may be closed.
+        if self.ready:
+            self._poll_workload()
 
     def _poll_workload(self) -> None:
         if self.mw.col is not self.col:

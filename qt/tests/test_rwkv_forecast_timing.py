@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -18,7 +19,9 @@ from anki.decks import DeckId
 from aqt import rwkv_history, rwkv_scheduler
 from aqt.rwkv import (
     backend_access,
+    cache_metadata,
     common,
+    forecast_replay_store,
     input_batches,
     models,
     queue_context,
@@ -1180,9 +1183,108 @@ def test_forecast_calibration_replay_is_reused_after_answers_given_today(
     _calibrate(_replay_history(monkeypatch, edited), backend)
     assert backend.calls == 1
 
-    # The next day, calibration reads the answers given today.
-    _calibrate(_replay_history(monkeypatch, answered_today(3), today=101), backend)
+
+def _answers_on(day: int, count: int = 4) -> list[Any]:
+    rows = _replay_rows(days=1, per_day=count)
+    for row in rows:
+        row.review_id += (day - 95) * 86_400_000
+        row.day_offset = day
+        row.card_id = day * 1_000
+    return rows
+
+
+def test_forecast_calibration_may_miss_the_answers_of_three_days(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = _ReplayBackend()
+    earlier = _calibrate(_replay_history(monkeypatch, _replay_rows()), backend)
+    rows = _replay_rows() + _answers_on(100) + _answers_on(101) + _answers_on(102)
+    # Days without predictions are skipped, so the result is the earlier one.
+    late = _replay_history(monkeypatch, rows, today=103)
+    assert _calibrate(late, backend) == earlier
+    assert backend.calls == 1
+    later = _replay_history(monkeypatch, rows + _answers_on(103), today=104)
+    assert _calibrate(later, backend).days == earlier.days + 4
     assert backend.calls == 2
+
+
+def _launch(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Forget what only lives in memory, as a restart does."""
+    rwkv_scheduler._clear_rwkv_forecast_replay_cache()
+    monkeypatch.setattr(
+        cache_metadata, "_rwkv_state_cache_dir", lambda reviewer: folder
+    )
+
+
+def test_forecast_calibration_replay_survives_a_restart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _launch(monkeypatch, tmp_path)
+    expected = _calibrate(
+        _replay_history(monkeypatch, _replay_rows()), _ReplayBackend()
+    )
+
+    _launch(monkeypatch, tmp_path)
+    backend = _ReplayBackend()
+    assert _calibrate(_replay_history(monkeypatch, _replay_rows()), backend) == expected
+    # Later answers extend the loaded replay without reading the file again.
+    monkeypatch.setattr(forecast_replay_store, "load", Mock(side_effect=AssertionError))
+    rows = _replay_rows() + _answers_on(100)
+    assert _calibrate(_replay_history(monkeypatch, rows), backend) == expected
+    assert backend.calls == 0
+
+
+def test_forecast_calibration_ignores_a_stored_replay_it_cannot_trust(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def replays(rows: list[Any] | None = None, **backend_changes: str) -> int:
+        _launch(monkeypatch, tmp_path)
+        backend = _ReplayBackend()
+        for name, value in backend_changes.items():
+            setattr(backend, name, value)
+        _calibrate(_replay_history(monkeypatch, rows or _replay_rows()), backend)
+        return backend.calls
+
+    assert (replays(), replays()) == (1, 0)
+    # Another model or build, or an edited answer.
+    assert replays(model_name="sm40") == 1
+    assert replays() == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(forecast_replay_store, "buildhash", "another")
+        assert replays() == 1
+    edited = _replay_rows()
+    edited[3].ease = 1 if edited[3].ease != 1 else 2
+    assert replays() == 1
+    assert replays(edited) == 1
+    # The contents of a custom model are unknown, so it is never stored.
+    with monkeypatch.context() as patch:
+        patch.setenv("ANKI_RWKV_MODEL_PATH", "/models/custom.bin")
+        assert (replays(edited), replays(edited)) == (1, 1)
+    # A damaged or truncated file is replaced.
+    [stored] = tmp_path.iterdir()
+    intact = stored.read_bytes()
+    for damaged in (b"", intact[:-8], intact[:-1] + bytes([intact[-1] ^ 1])):
+        stored.write_bytes(damaged)
+        assert (replays(edited), replays(edited)) == (1, 0)
+
+
+def test_forecast_calibration_does_not_store_a_replay_of_an_outdated_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _launch(monkeypatch, tmp_path)
+    history = _replay_history(monkeypatch, _replay_rows())
+
+    class ChangedDuringReplay(_ReplayBackend):
+        def forecast_history_predictions(
+            self, reviews: Any, progress: Any = None
+        ) -> list[tuple[int, float]]:
+            monkeypatch.setattr(
+                runtime_state.lifecycle, "generation", lambda key: object()
+            )
+            return super().forecast_history_predictions(reviews, progress)
+
+    _calibrate(history, ChangedDuringReplay())
+    assert not list(tmp_path.iterdir())
 
 
 def test_forecast_calibration_replay_cache_misses_when_anything_changes(

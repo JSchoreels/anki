@@ -8,7 +8,7 @@ from pathlib import Path
 from threading import current_thread, main_thread
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -305,6 +305,7 @@ def test_workload_streams_results_and_cancels_only_its_active_job(
         review_limit=0,
         include_memorized=True,
         search="tag:French",
+        on_done=ANY,
     )
     window.workload_timer.timeout.emit()
     poll.assert_called_once_with(1)
@@ -322,6 +323,34 @@ def test_workload_streams_results_and_cancels_only_its_active_job(
     command("rwkv:workload:7:3:::")
     window.close()
     cancel.assert_called_with(3)
+
+
+def test_workload_shows_the_result_as_soon_as_it_is_ready(
+    open_dashboard: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = open_dashboard
+    window.ready = True
+    window.monitor.current = ("ready", "Context loaded")
+    start = Mock(return_value={"phase": "running", "job_id": 1})
+    poll = Mock(return_value={"phase": "complete", "result": {"days": 7}})
+    monkeypatch.setattr(scheduler, "rwkv_workload_forecast_available", lambda mw: True)
+    monkeypatch.setattr(scheduler, "start_rwkv_workload_forecast", start)
+    monkeypatch.setattr(scheduler, "rwkv_workload_forecast_progress", poll)
+    monkeypatch.setattr(scheduler, "cancel_rwkv_workload_forecast", Mock())
+    window.mw.taskman = SimpleNamespace(run_on_main=lambda call: call())
+    command = window.web.set_bridge_command.call_args.args[0]
+    command("rwkv:workload:7:3:::")
+    on_done = start.call_args.kwargs["on_done"]
+    on_done()
+    assert '"days": 7' in window.web.eval.call_args.args[0]
+    assert not window.workload_timer.isActive()
+
+    # A forecast that ends after its window closed is ignored.
+    command("rwkv:workload:7:3:::")
+    window.close()
+    poll.reset_mock()
+    on_done()
+    poll.assert_not_called()
 
 
 def test_daily_windows_include_partial_days_and_history_before_plot() -> None:

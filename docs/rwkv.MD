@@ -2179,6 +2179,19 @@ replay the whole history again. Calibration does not read today's answers and
 later answers do not change earlier predictions, so the cached replay also serves
 a history that only gained answers today, with the same result.
 
+The replay is also saved as `forecast-replay-v1.bin` in the `rwkv-state-cache`
+folder, so the first forecast after a launch can skip it. The file holds review
+IDs and predictions for the last year, and is used only by the build, models and
+state precision that wrote it, when the current history starts with the saved
+one. A custom model (`ANKI_RWKV_MODEL_PATH`) is never saved. Deleting the file
+only costs one replay.
+
+A cached or saved replay may miss the answers of up to three finished days,
+which calibration then skips. A new replay follows on the fourth day. On a
+229,798-review history (2026-12-25), missing three of 337 days changed the
+outcome spread from 0.8224 to 0.8218 and left the fitted answer times within
+0.1 seconds.
+
 New, learning and relearning cards use Anki scheduling states and the preset's
 FSRS or SM-2 settings. Intraday learning does not consume a review limit;
 interday learning does. Future Dynamic DR targets are held at their initial
@@ -2259,6 +2272,7 @@ paths (linear interpolation between sorted values).
   `rwkv_workload_forecast_progress(job_id) -> dict`,
   `cancel_rwkv_workload_forecast(job_id)`: the same as a background job (one at
   a time; starting a new one cancels the old one), for web pages that poll.
+  `on_done`, if given, is called on the job's thread when it ends.
   The progress dict is `{"job_id", "phase": "running" | "complete" | "failed" |
   "missing", "current", "total", "done", "error", "result"}`; `result` is the
   forecast dict once `phase` is `"complete"`. Instant jobs additionally publish

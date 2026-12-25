@@ -9,6 +9,7 @@ import math
 from array import array
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 from anki import deck_config_pb2, scheduler_pb2
@@ -73,6 +74,8 @@ class _RwkvForecastReplaySource(NamedTuple):
     window_start: int
     today: int
     rows: Sequence[Any]
+    # Where to keep the predictions between launches.
+    cache_dir: Path | None = None
 
 
 class _RwkvInstantForecastHistory(NamedTuple):
@@ -344,6 +347,8 @@ class _RwkvForecastReplayPredictions(NamedTuple):
     row_count: int
     rows_digest: bytes
     window_start: int
+    # The scheduler day of the replay: answers before it are complete.
+    today: int
     review_ids: array
     predictions: array
     elapsed_ms: float
