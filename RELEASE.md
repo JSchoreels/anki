@@ -46,6 +46,7 @@ repeated here unless they materially affect a fork feature.
 
 #### Fixes
 
+- **Grade Now with RWKV.** Grading cards from the browser no longer causes outsized changes to other cards’ predicted recall and due counts. It now affects them about as much as a normal answer. Anki rebuilds RWKV state once from your review history after updating.
 - **RWKV → Daily recall.** **Per day** and **Last N reviews** now compare actual and predicted recall on the same reviews and show how many matched. Thanks to [@fuyumatsuri](https://github.com/fuyumatsuri) for reporting that new cards and same-day repeats could skew the gap.
 - **RWKV dashboard.** The recall, calibration and UM+ graphs now respect history resets from importing cards without scheduling. Hovering over an FSRS calibration point now shows the correct group's results.
 - **RWKV workload.** Fixed a 403 error that prevented **RWKV → Workload** from loading the deck list and selecting the current deck. The dashboard and Search Stats Extended can now forecast RWKV-Instant decks that use RWKV-Curve for fallback due dates.
@@ -57,6 +58,7 @@ repeated here unless they materially affect a fork feature.
 <details>
 <summary><strong>Technical details</strong></summary>
 
+- RWKV now treats logged answer times of 0 ms or less as unknown, in live updates and history replay. Grade Now logs 0 ms, which the models previously read as about 6 standard deviations below the mean. Other untimed answers in the review history are treated the same way. The replay semantics version is now 8, which invalidates existing RWKV state caches once. Review logs are unchanged.
 - The dashboard uses the same workload simulator as Search Stats Extended. Selecting a deck makes it the study deck for Instant minimums and queue settings. Both Instant and Curve apply deck overrides, today's remaining limits and applicable parent maximums across subdecks. Mixed forecasts share one queue and answer history. Instant predicts recall, and Curve recalculates intervals for cards scheduled by due date.
 - Instant workload forecasts counted a review as due as soon as its predicted recall crossed the target at any refresh, even if later answers to other cards lifted it back. `due` is now `done` plus the reviews still due after the day's last answer, in the daily, per-path and per-deck results that add-ons read. Curve forecasts are unchanged.
 - Between full refreshes every 16 simulated answers, Instant workload forecasts now rescore only the first 32 queued reviews and the 32 closest above their target. On a 9,151-card deck, a 7-day simulation went from 9.0 to 3.0 seconds and a 30-day one from 38.1 to 13.1 seconds. Over 20 seeds, lapses and study time showed no measurable bias. With All Decks, new cards are overestimated by about 16%. The calibration replay is reused after answers given today, with the same result.

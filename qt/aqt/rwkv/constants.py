@@ -135,7 +135,8 @@ _RWKV_MODEL_KEY_HASH_CHUNK_SIZE = 1024 * 1024
 #     and Small (precision byte 0x26), int8 factors for Tiny.
 _RWKV_STATE_CACHE_VERSION = 16
 _RWKV_STATE_CACHE_LEGACY_JSON_VERSION = 2
-_RWKV_PRESET_REPLAY_SEMANTICS_VERSION = 7
+# 8: answers logged with 0 ms or less, such as Grade Now, have an unknown duration.
+_RWKV_PRESET_REPLAY_SEMANTICS_VERSION = 8
 _RWKV_STATE_CACHE_DIR = "rwkv-state-cache"
 _RWKV_STATE_CACHE_DATA_FILE = "state-v1.json.gz"
 _RWKV_STATE_CACHE_LEGACY_DATA_FILES = (

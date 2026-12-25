@@ -3930,13 +3930,16 @@ fn creation_elapsed_is_query_only(input: &ReviewInput) -> bool {
     !input.is_query && input.ease.is_some() && input.card_type == Some(0)
 }
 
-/// A negative revlog time (a past clock jump) counts as 0 ms, as Anki's
-/// database check does; `ln(10 + x)` is NaN below -10 ms and would poison
-/// the state.
+/// Grade Now logs 0 ms because no answer was timed, and a past clock jump can
+/// log a negative time. Neither is a measured duration, so both use the
+/// neutral value of a missing one. Scaling 0 ms would instead give an outlier
+/// about 6 standard deviations below the mean, which shifts the shared deck,
+/// preset and global state, and `ln(10 + x)` is NaN below -10 ms.
 fn scaled_duration(input: &ReviewInput) -> f32 {
-    input
-        .duration_millis
-        .map_or(0.0, |millis| scale_duration(millis.max(0) as f32))
+    match input.duration_millis {
+        Some(millis) if millis > 0 => scale_duration(millis as f32),
+        _ => 0.0,
+    }
 }
 
 fn scale_elapsed_days(x: i64) -> f32 {
@@ -14262,6 +14265,35 @@ order by e.id, e.cid
     }
 
     #[test]
+    fn untimed_answers_use_the_missing_duration_feature() {
+        let answer = |duration_millis| ReviewInput {
+            card_id: 123,
+            note_id: Some(456),
+            deck_id: Some(789),
+            preset_id: Some(10),
+            is_query: false,
+            ease: Some(3),
+            duration_millis,
+            card_type: Some(0),
+            day_offset: Some(42),
+            current_elapsed_days: Some(-1),
+            current_elapsed_seconds: Some(-1),
+            target_retentions: [None; 4],
+            enforce_grade_order: true,
+            show_millis: None,
+        };
+        let features =
+            |duration_millis| FeatureState::default().features_for(&answer(duration_millis));
+
+        // Grade Now logs 0 ms.
+        assert_eq!(features(Some(0)), features(None));
+        assert_eq!(features(Some(-2605)), features(None));
+        assert_eq!(features(None)[8], 0.0);
+        // Any measured time is still scaled.
+        assert_eq!(features(Some(1))[8], scale_duration(1.0));
+    }
+
+    #[test]
     fn feature_scaling_clamps_negative_inputs_to_finite_values() {
         let input = ReviewInput {
             card_id: 123,
@@ -14286,8 +14318,7 @@ order by e.id, e.cid
         let negative_values = FeatureState::default().features_for(&input);
         let zero_values = FeatureState::default().features_for(&zero);
         assert!(negative_values.iter().all(|value| value.is_finite()));
-        assert_eq!(negative_values[8], zero_values[8]);
-        assert_eq!(negative_values[8], scale_duration(0.0));
+        assert_eq!(negative_values, zero_values);
         assert_eq!(
             scaled_duration(&ReviewInput {
                 duration_millis: Some(1234),
