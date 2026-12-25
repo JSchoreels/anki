@@ -4,9 +4,9 @@
 """Compare simulated RWKV-Instant answers with recorded ones on a copied backup.
 
 Each window starts from the model state that the recorded history had produced
-by that date. It then replays the window's answer slots (same times, durations
-and number of answers), first with the recorded grades, then with grades drawn
-by each answer policy. See docs/rwkv-forecast-backtest.MD.
+by that date. It then replays the window's answer slots (same times and number
+of answers), first with the recorded grades, then with grades drawn by each
+answer policy. See docs/rwkv-forecast-backtest.MD.
 """
 
 from __future__ import annotations
@@ -257,6 +257,8 @@ class Settings:
     # Recent share of reviews passed, and Hard/Good/Easy shares of passes.
     pass_rate: float = 0.9
     shares: tuple[float, float, float] = (0.0, 1.0, 0.0)
+    # Recent answer durations by (first answer of the day, grade).
+    durations: dict[tuple[bool, int], list[int]] = field(default_factory=dict)
     dynamics: UserDynamics | None = None
     start: int = 0
 
@@ -324,8 +326,8 @@ class Learner:
         return self.settings.targets[self.last[card].deck_id]
 
 
-def answer_row(slot: Any, previous: Any, ease: int) -> Any:
-    """Answer `previous`'s card in this slot, at the slot's time and duration."""
+def answer_row(slot: Any, previous: Any, ease: int, duration_millis: int) -> Any:
+    """Answer `previous`'s card in this slot, at the slot's time."""
     elapsed = slot.day_offset - previous.day_offset
     if elapsed:
         state = State.REVIEW
@@ -344,7 +346,7 @@ def answer_row(slot: Any, previous: Any, ease: int) -> Any:
         deck_id=previous.deck_id,
         preset_id=previous.preset_id,
         ease=ease,
-        duration_millis=slot.duration_millis,
+        duration_millis=duration_millis,
         card_type=int(state),
         day_offset=slot.day_offset,
         elapsed_days=elapsed,
@@ -418,7 +420,8 @@ class Rollout:
                 expected = self._expected(card, recall, first_today)
                 ease = self._draw(card, balance.probability(expected))
                 balance.observe(expected, ease > 1)
-                row = answer_row(slot, previous, ease)
+                duration = self._duration(slot, card, ease, first_today)
+                row = answer_row(slot, previous, ease, duration)
             self._commit(row)
             if card in self.scores:
                 self.scores.update(self.learner.recalls([card], slot.review_id, day))
@@ -510,6 +513,18 @@ class Rollout:
             return 1
         return rng.choices((2, 3, 4), self.settings.shares)[0]
 
+    def _duration(self, slot: Any, card: int, ease: int, first_today: bool) -> int:
+        """A recent duration for this grade.
+
+        The model reads durations too: a simulated failure as quick as the pass
+        it replaces would lower recall across the deck.
+        """
+        durations = self.settings.durations.get((first_today, ease))
+        if not durations:
+            return slot.duration_millis
+        nth = self.answered.get(card, 0)
+        return random.Random(f"{self.seed}:duration:{card}:{nth}").choice(durations)
+
     def _priority(self, card: int) -> tuple[float, int]:
         recall = self.scores[card]
         if self.settings.order == "descending":
@@ -597,6 +612,24 @@ def recent_answers(
         raise ValueError("no earlier reviews to estimate the pass rate from")
     hard, good, easy = (count / passes for count in grades[1:])
     return passes / sum(grades), (hard, good, easy)
+
+
+def recent_durations(
+    rows: Sequence[Any], decks: Iterable[int], start: int, days: int
+) -> dict[tuple[bool, int], list[int]]:
+    """Durations in the `days` before `start`, by (first of the day, grade)."""
+    decks = set(decks)
+    durations: dict[tuple[bool, int], list[int]] = {}
+    for row in rows:
+        if (
+            row.deck_id in decks
+            and start - days <= row.day_offset < start
+            and row.card_type in (State.REVIEW, State.RELEARNING, State.FILTERED)
+            and row.duration_millis > 0
+        ):
+            key = (row.elapsed_days > 0, row.ease)
+            durations.setdefault(key, []).append(row.duration_millis)
+    return durations
 
 
 def describe(settings: Settings, by_day: Sequence[Sequence[Any]]) -> dict | None:
@@ -750,6 +783,9 @@ def backtest(col: Collection, args: argparse.Namespace) -> dict[str, Any]:
         settings.pass_rate, settings.shares = recent_answers(
             rows[:split], settings.targets, start, args.rate_days
         )
+        settings.durations = recent_durations(
+            rows[:split], settings.targets, start, args.duration_days
+        )
         settings.start = start
         settings.dynamics = UserDynamics.fit(
             daily_results(
@@ -770,6 +806,7 @@ def backtest(col: Collection, args: argparse.Namespace) -> dict[str, Any]:
         "refresh": args.refresh,
         "rate_days": args.rate_days,
         "dynamics_days": args.dynamics_days,
+        "duration_days": args.duration_days,
         "order": settings.order,
         "targets": sorted(set(settings.targets.values())),
         "min_intervening": settings.min_intervening,
@@ -840,6 +877,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--dynamics-days", type=int, default=90, help="earlier days fitted for dynamics"
     )
+    parser.add_argument(
+        "--duration-days", type=int, default=90, help="earlier days for durations"
+    )
     parser.add_argument("--policies", nargs="+", choices=POLICIES, default=POLICIES)
     parser.add_argument(
         "--selections", nargs="+", choices=SELECTIONS, default=SELECTIONS
@@ -849,7 +889,14 @@ def parse_args() -> argparse.Namespace:
         "--model", choices=MODELS, default=RWKV_SMALL_INSTANT_MODEL_SM113
     )
     args = parser.parse_args()
-    counts = (args.days, args.windows, args.refresh, args.rate_days, args.dynamics_days)
+    counts = (
+        args.days,
+        args.windows,
+        args.refresh,
+        args.rate_days,
+        args.dynamics_days,
+        args.duration_days,
+    )
     if min(counts) < 1 or args.skip_last_days < 0:
         parser.error("counts must be positive and --skip-last-days nonnegative")
     if args.backup_copy.suffix != ".colpkg":

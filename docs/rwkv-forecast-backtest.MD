@@ -18,7 +18,9 @@ For a first check, add `--windows 1 --seeds 1`. The defaults replay three consec
 
 ## What it compares
 
-Each window starts from the RWKV state that the recorded history had produced by that date. The backtest replays the window's recorded answers in the selected deck and its subdecks, then repeats it with simulated grades. Every run keeps the recorded answer times, durations and number of answers per day, so differences come from the grades and the cards chosen.
+Each window starts from the RWKV state that the recorded history had produced by that date. The backtest replays the window's recorded answers in the selected deck and its subdecks, then repeats it with simulated grades. Every run keeps the recorded answer times and number of answers per day, so differences come from the grades and the cards chosen.
+
+Simulated answers take their duration from an answer with the same grade in the previous 90 days (`--duration-days`), with first answers of a day and same-day repeats kept apart. RWKV reads the duration as well as the grade. Keeping the recorded one would pair a simulated failure with the time of the pass it replaced, which lowers recall across the deck. The forecast also adapts the duration to the grade, and to the predicted recall, which the backtest ignores.
 
 **Card choice**
 

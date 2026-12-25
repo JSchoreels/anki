@@ -16,6 +16,7 @@ from tools.rwkv_forecast_backtest import (
     answer_row,
     offset_for_rate,
     recent_answers,
+    recent_durations,
     shifted,
 )
 
@@ -147,7 +148,7 @@ def test_balance_favours_passes_after_unexpected_failures() -> None:
 def test_simulated_answers_use_the_state_rwkv_was_trained_on(
     previous: Any, day: int, state: int
 ) -> None:
-    row = answer_row(answer(9, day=day, at=600), previous, ease=3)
+    row = answer_row(answer(9, day=day, at=600), previous, 3, 5000)
     assert (row.card_id, row.card_type) == (1, state)
     assert row.elapsed_days == day - previous.day_offset
 
@@ -196,3 +197,35 @@ def test_user_dynamics_continue_a_lasting_decline_but_flatten_it() -> None:
     assert first > week > month
     # Extending the line for 30 days would reach about 0.59.
     assert month > 0.61
+
+
+def test_simulated_answers_take_a_duration_recorded_for_their_grade() -> None:
+    durations = {(True, 1): [20_000], (True, 3): [4000], (False, 1): [9000]}
+    slot = answer(1, day=5, duration_millis=1500)
+    for recall, expected in ((0.0, 20_000), (1.0, 4000)):
+        state = learner({1: recall}, durations=durations, shares=(0.0, 1.0, 0.0))
+        Rollout(state, "current", "same-cards", seed=0).run_day([slot])
+        assert state.last[1].duration_millis == expected
+
+
+def test_recorded_answers_and_grades_without_history_keep_their_duration() -> None:
+    slot = answer(1, day=5, ease=1, duration_millis=1500)
+    state = learner({1: 0.0}, durations={(True, 1): [20_000]})
+    Rollout(state, RECORDED, "same-cards", seed=0).run_day([slot])
+    assert state.last[1].duration_millis == 1500
+    state = learner({1: 0.0})
+    Rollout(state, "current", "same-cards", seed=0).run_day([slot])
+    assert state.last[1].duration_millis == 1500
+
+
+def test_recent_durations_separate_first_answers_from_same_day_repeats() -> None:
+    rows = [
+        answer(1, day=100, ease=1, elapsed_days=3, duration_millis=8000),
+        answer(1, day=100, ease=3, card_type=3, duration_millis=2000),
+        answer(2, day=100, ease=3, card_type=0, duration_millis=7000),
+        answer(3, day=110, ease=1, elapsed_days=5, duration_millis=6000),
+    ]
+    assert recent_durations(rows, [DECK], start=110, days=30) == {
+        (True, 1): [8000],
+        (False, 3): [2000],
+    }
