@@ -53,4 +53,4 @@ Mean predictions over the six moments, by seconds since the last answer:
 
 ## Grade Now has no limit yet
 
-Ten **Grade Now** answers move due counts far more than ten timed ones ([#45](https://github.com/JSchoreels/anki/issues/45)). At the worst moment, they change 45–56% of cards with the shipped models, against 10–18% for timed answers. The check reports both as `grade_now_batch` and `timed_batch`. Once 0 ms counts as an unknown answer time, both should be close, and a limit on their difference can be added.
+Before replay semantics version 8, ten **Grade Now** answers moved due counts far more than ten timed ones ([#45](https://github.com/JSchoreels/anki/issues/45)). At the worst moment, they changed 45–56% of cards with the shipped models, against 10–18% for timed answers. RWKV now treats 0 ms as an unknown answer time, so both should be close. The check reports them as `grade_now_batch` and `timed_batch`. A limit on their difference can be added once it has been measured on all shipped models.
