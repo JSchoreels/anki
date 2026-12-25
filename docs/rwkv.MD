@@ -84,6 +84,8 @@ Build 126 restores the November models used in build 124 while we investigate
 unexpected RWKV-Instant due counts in build 125. The [session-input models](rwkv-next-family-2026-12-03.MD)
 remain loadable by key. No size selects them, and the former
 `ANKI_RWKV_NEXT_FAMILY` environment variable is still ignored.
+Run the [due-count stability check](rwkv-due-stability.MD) on candidate models
+before selecting them for a size.
 The profile keeps its saved size and one-model choice. The replay key includes
 the active model keys, so switching from build 125's models rebuilds RWKV
 state once from retained reviews. The state format is unchanged.
