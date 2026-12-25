@@ -91,7 +91,9 @@ def history(days: int = 20) -> list[Any]:
 def check(model: FakeModel) -> dict[str, float]:
     rows = history()
     targets = {row.card_id: 0.85 for row in rows}
-    points = check_model(model, rows, targets, moments(rows, targets, 10, 2), (0, 5, 60))
+    points = check_model(
+        model, rows, targets, moments(rows, targets, 10, 2), (0, 5, 60)
+    )
     return summarize(points)
 
 
