@@ -100,7 +100,7 @@ keep their original values.
 | --- | --- | --- | --- |
 | Big | `legacy` | `legacy` | `sm99` |
 | Small (default) | `sm72e25` | `sm118` | `sm242io` |
-| Tiny | `tiny` | `sm130th` | `sm130io` |
+| Tiny | `tiny` | `sm130th` | `sm243io` |
 
 `runtime_models()` in `qt/aqt/rwkv_model.py` selects models from the same size
 according to the profile's presets. Using RWKV-Curve as Instant's due-date
@@ -109,7 +109,7 @@ fallback counts as using Curve.
 - With both schedulers, the two-head model supplies the curve, intervals,
   S90 and Curve workload simulation. Big and Small use their Instant-Only
   model for instant recall and button probabilities. Tiny combines the
-  logits from the Instant-Only model (0.69) and the two-head model (0.31).
+  logits from the Instant-Only model (0.74) and the two-head model (0.26).
   Tiny's Instant workload forecast uses the Instant-Only model for recall.
   Mixed forecasts also use the two-head model for Curve intervals.
 - With **Use one model for RWKV** enabled, both schedulers share the
@@ -337,7 +337,7 @@ Calculator** (both set `rwkv_review_enabled`):
 | RWKV-Curve only, or neither | ignored | (none) | the show-time retrain (SM92) (the small model (SM63) until SM114) | one |
 
 **RWKV-Instant without RWKV-Curve (the smart switch).** The size's Instant-Only
-model (`sm99` for Big, `sm242io` for Small or `sm130io` for Tiny) gives
+model (`sm99` for Big, `sm242io` for Small or `sm243io` for Tiny) gives
 RWKV-Instant's recall and button probabilities
 (queue order, minimum daily reviews, repeat spacing, Card Info's RWKV recall and
 after-review rows, the stats and Browser RWKV recall), and the answer time from

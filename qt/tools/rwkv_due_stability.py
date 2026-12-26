@@ -33,7 +33,7 @@ from aqt.rwkv_model import (
     RWKV_BIG_INSTANT_MODEL_SM99,
     RWKV_MODEL_FILES,
     RWKV_SMALL_INSTANT_MODEL_SM242,
-    RWKV_TINY_INSTANT_MODEL_SM130,
+    RWKV_TINY_INSTANT_MODEL_SM243,
 )
 from aqt.rwkv_native_codec import _packed_warm_up_reviews
 from aqt.rwkv_precision import RWKV_STATE_PRECISION_DEFAULT
@@ -45,7 +45,7 @@ State = scheduler.RwkvReviewState
 SHIPPED_MODELS = (
     RWKV_BIG_INSTANT_MODEL_SM99,
     RWKV_SMALL_INSTANT_MODEL_SM242,
-    RWKV_TINY_INSTANT_MODEL_SM130,
+    RWKV_TINY_INSTANT_MODEL_SM243,
 )
 WAITS = (0, 2, 5, 10, 30, 60, 300, 600)
 # Synthetic answers come this long after the last recorded one.

@@ -144,7 +144,7 @@ pub enum ModelKind {
     Sm242Io,
     /// Six-layer Tiny Instant-Only without session inputs, trained the same
     /// way (SM243, seed 2026): the plan and the 92 inputs of `sm130io`,
-    /// instant-only. Tiny's Instant-Only model since 2026-12-25 (SM245), in
+    /// instant-only. Tiny's Instant-Only model since 2026-12-26 (SM245), in
     /// `sm130io`'s place, blended with `sm130th`; 346-input answer-time head.
     Sm243Io,
 }

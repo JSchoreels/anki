@@ -127,7 +127,7 @@ def test_saved_model_change_prompts_and_builds_without_reopening(
             rwkv_scheduler._finish_rwkv_state_cache_operation(
                 owner, ready=False, prewarm_reason="previous operation"
             )
-        assert builds == [(RwkvRuntimeModels("sm130th", "sm130io"), True, calibration)]
+        assert builds == [(RwkvRuntimeModels("sm130th", "sm243io"), True, calibration)]
     finally:
         timer.stop()
         timeout.stop()
@@ -179,7 +179,7 @@ def test_one_model_setting_keeps_the_same_state_with_one_scheduler(
 @pytest.mark.parametrize(
     "curve,instant,old_models,new_models",
     [
-        (False, True, ("sm242io", None), RwkvRuntimeModels("sm130io")),
+        (False, True, ("sm242io", None), RwkvRuntimeModels("sm243io")),
         (True, False, ("sm118", None), RwkvRuntimeModels("sm130th")),
     ],
 )

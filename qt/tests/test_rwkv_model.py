@@ -56,7 +56,7 @@ RUNTIME_MODEL_KEYS = tuple(
 FAMILY = {
     "legacy": ("legacy", "sm99"),
     "sm72e25": ("sm118", "sm242io"),
-    "tiny": ("sm130th", "sm130io"),
+    "tiny": ("sm130th", "sm243io"),
 }
 PREVIOUS_FAMILY = {
     "legacy": ("sm187", "sm188"),
@@ -819,7 +819,7 @@ def test_model_sizes_pick_their_runtime_models(size, case):
         (None, "sm72e25", ("sm118", "sm242io")),
         ("sm72e25", "sm72e25", ("sm118", "sm242io")),
         ("unknown", "sm72e25", ("sm118", "sm242io")),
-        ("tiny", "tiny", ("sm130th", "sm130io")),
+        ("tiny", "tiny", ("sm130th", "sm243io")),
         # Older small models (and the default small model (SM63) by its own
         # value) keep running alone until a Deck Options save stores Small
         # (ts/routes/deck-options/lib.ts); SM92 is preserved.
@@ -1013,7 +1013,7 @@ def test_instant_with_curve_fallback_counts_as_curve_used_but_fsrs_fallback_does
 )
 @pytest.mark.parametrize(
     "size,instant_model",
-    [("sm72e25", "sm242io"), ("tiny", "sm130io"), ("legacy", "sm99")],
+    [("sm72e25", "sm242io"), ("tiny", "sm243io"), ("legacy", "sm99")],
 )
 def test_profile_presets_and_opt_out_reach_the_native_backend(
     monkeypatch, curve, instant, fallback_curve, single, expected, size, instant_model
@@ -1304,13 +1304,13 @@ def test_build_125_state_is_invalidated_for_every_scheduler_layout(monkeypatch):
             {"rwkvModel": "tiny"},
             _deck_configs(curve=True, instant=True),
             RwkvRuntimeModels("sm72e25", "sm101"),
-            RwkvRuntimeModels("sm130th", "sm130io"),
+            RwkvRuntimeModels("sm130th", "sm243io"),
         ),
         (
             {"rwkvModel": "tiny"},
             _deck_configs(curve=True, instant=True),
             RwkvRuntimeModels("sm106", "sm115"),
-            RwkvRuntimeModels("sm130th", "sm130io"),
+            RwkvRuntimeModels("sm130th", "sm243io"),
         ),
         (
             {"rwkvModel": "tiny"},
@@ -1340,7 +1340,7 @@ def test_build_125_state_is_invalidated_for_every_scheduler_layout(monkeypatch):
             {"rwkvModel": "tiny"},
             _deck_configs(curve=True, instant=True),
             RwkvRuntimeModels("sm217tth", "sm217tio"),
-            RwkvRuntimeModels("sm130th", "sm130io"),
+            RwkvRuntimeModels("sm130th", "sm243io"),
         ),
         # Small's Instant-Only model until 2026-12-25 (SM113).
         (
@@ -1354,6 +1354,19 @@ def test_build_125_state_is_invalidated_for_every_scheduler_layout(monkeypatch):
             _deck_configs(curve=False, instant=True),
             RwkvRuntimeModels("sm113"),
             RwkvRuntimeModels("sm242io"),
+        ),
+        # Tiny's Instant-Only model until 2026-12-26 (SM130).
+        (
+            {"rwkvModel": "tiny"},
+            _deck_configs(curve=True, instant=True),
+            RwkvRuntimeModels("sm130th", "sm130io"),
+            RwkvRuntimeModels("sm130th", "sm243io"),
+        ),
+        (
+            {"rwkvModel": "tiny"},
+            _deck_configs(curve=False, instant=True),
+            RwkvRuntimeModels("sm130io"),
+            RwkvRuntimeModels("sm243io"),
         ),
     ],
 )
@@ -1445,13 +1458,13 @@ def _embedded_backend(model, instant_model=None):
             False,
         ),
         (("sm118", None), _deck_configs(curve=True, instant=True), False, False),
-        # Tiny: the six-layer Tiny Instant-Only model (SM130) alone, the same
+        # Tiny: the six-layer Tiny Instant-Only model (SM243) alone, the same
         # rule.
-        (("sm130io", None), _deck_configs(curve=True, instant=True), False, True),
-        (("sm130io", None), _deck_configs(curve=True, instant=True), True, True),
-        (("sm130io", None), _deck_configs(curve=False, instant=True), False, False),
+        (("sm243io", None), _deck_configs(curve=True, instant=True), False, True),
+        (("sm243io", None), _deck_configs(curve=True, instant=True), True, True),
+        (("sm243io", None), _deck_configs(curve=False, instant=True), False, False),
         (
-            ("sm130th", "sm130io"),
+            ("sm130th", "sm243io"),
             _deck_configs(curve=False, instant=True),
             False,
             False,
