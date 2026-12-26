@@ -37,16 +37,18 @@ repeated here unless they materially affect a fork feature.
 
 ### User facing changes
 
+**Before updating:** if you use RWKV, Anki rebuilds its RWKV data once from your review history after the update.
+
 #### New Features
 
-- **More accurate RWKV-Instant for Small and Tiny.** Both sizes predict recall slightly better. After updating, Anki rebuilds its RWKV data from your review history once. RWKV-Curve predictions stay the same.
+- **More accurate RWKV-Instant for Small and Tiny.** Both sizes predict recall slightly better. RWKV-Curve predictions stay the same.
 - **Desktop downloads.** The Downloads table at the top of each GitHub release links to the installer and portable edition for your operating system and processor.
 - **Immutable Linux desktops.** Look for experimental AppImage and Flatpak downloads on GitHub Releases. Each format keeps its own profiles and requires manual updates.
 - **RWKV dashboard.** In **RWKV → Workload**, choose a deck to project reviews, new cards, lapses and study time with its daily limits, or select **All Decks**. Set **Maximum reviews/day** to try another limit without changing your deck options, and choose **Average R of reviews** or **Total memorized** in the graph menu to see the effect on recall. The dashboard and Search Stats Extended can include Instant and Curve decks in the same forecast. **Daily recall** now estimates recall on skipped days, and the dashboard explains how to enable RWKV when no preset uses it.
 
 #### Fixes
 
-- **Grade Now with RWKV.** Grading cards from the browser no longer causes outsized changes to other cards’ predicted recall and due counts. It now affects them about as much as a normal answer. Anki rebuilds RWKV state once from your review history after updating.
+- **Grade Now with RWKV.** Grading cards from the browser no longer causes outsized changes to other cards’ predicted recall and due counts. It now affects them about as much as a normal answer.
 - **RWKV → Daily recall.** **Per day** and **Last N reviews** now compare actual and predicted recall on the same reviews and show how many matched. Thanks to [@fuyumatsuri](https://github.com/fuyumatsuri) for reporting that new cards and same-day repeats could skew the gap.
 - **RWKV dashboard.** The recall, calibration and UM+ graphs now respect history resets from importing cards without scheduling. Hovering over an FSRS calibration point now shows the correct group's results.
 - **RWKV workload.** Search Stats Extended can now forecast RWKV-Instant decks that use RWKV-Curve for fallback due dates.
