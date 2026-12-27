@@ -14,6 +14,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         type SetupData,
         type SetupDrafts,
     } from "./Setup.svelte";
+    import type { ListState } from "./SetupList.svelte";
     import type { WorkloadUpdate } from "./workload";
     import Workload from "./Workload.svelte";
 
@@ -54,9 +55,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     let setup: SetupData | undefined;
     let setupFailed = false;
     let scope = "";
+    let showUnused = false;
     let showLimits = false;
     let showOptional = false;
     const drafts: SetupDrafts = new Map();
+    const lists = new Map<string, ListState>();
+    const restoreShared = new Map<string, boolean>();
     function selectTab(next: Tab): void {
         tab = next;
         if (next === "setup") {
@@ -216,9 +220,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                         <Setup
                             data={setup}
                             bind:scope
+                            bind:showUnused
                             bind:showLimits
                             bind:showOptional
                             {drafts}
+                            {lists}
+                            {restoreShared}
                         />
                     {/key}
                 {:else}

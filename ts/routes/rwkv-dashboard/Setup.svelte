@@ -53,10 +53,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             return;
         }
         for (const [id, draft] of drafts) {
-            const rows =
-                id === "all"
-                    ? Object.values(change.affected ?? {}).flat()
-                    : (change.affected?.[id] ?? []);
+            const rows = data.settings.presets
+                .filter((p) => inScope(id, p))
+                .flatMap((p) => change.affected?.[p.id] ?? []);
             for (const row of rows) {
                 for (const field of numericGroups[row] ?? []) {
                     delete draft[field];
@@ -66,6 +65,10 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 drafts.delete(id);
             }
         }
+    }
+
+    function inScope(scope: string, p: Preset) {
+        return scope === "all" || (scope === "used" && p.decks > 0) || scope === p.id;
     }
 
     export interface SetupData {
@@ -96,15 +99,35 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     import { reviewOrderChoices } from "../deck-options/choices";
     import RevertButton, { type Reverts } from "./RevertButton.svelte";
     import SetupRows from "./SetupRows.svelte";
+    import SetupList, { type ListState, rememberScroll } from "./SetupList.svelte";
     import { bridgeCommand } from "@tslib/bridgecommand";
 
     export let data: SetupData;
     export let scope: string;
+    export let showUnused: boolean;
     export let showLimits: boolean;
     export let showOptional: boolean;
     export let drafts: SetupDrafts;
+    export let lists: Map<string, ListState>;
+    export let restoreShared: Map<string, boolean>;
+    function list(key: string): ListState {
+        let state = lists.get(key);
+        if (!state) {
+            state = { open: false, top: 0, left: 0 };
+            lists.set(key, state);
+        }
+        return state;
+    }
     const settings = data.settings;
     const presets = settings.presets;
+    const used = presets.filter((p) => p.decks > 0);
+    const unused = presets.filter((p) => !p.decks);
+    const canFilter = used.length > 0 && unused.length > 0;
+    const changedIds = new Set(Object.values(data.reverts).flat());
+    const changedUnused = unused.filter((p) => changedIds.has(p.id)).length;
+    const groupFor = (show: boolean) => (canFilter && !show ? "used" : "all");
+    $: group = groupFor(showUnused);
+    $: visible = canFilter && !showUnused ? used : presets;
     const on = tr.statisticsRwkvSetupOn();
     const off = tr.statisticsRwkvSetupOff();
     const none = tr.statisticsRwkvSetupNone();
@@ -190,15 +213,26 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             target: off,
         },
     ];
-    if (
-        presets.length === 1 ||
-        (scope !== "all" && !presets.some((p) => p.id === scope))
-    ) {
+    if (presets.length === 1) {
         scope = presets[0].id;
+    } else if (
+        !presets.some((p) => p.id === scope && (p.decks || showUnused || !canFilter))
+    ) {
+        scope = groupFor(showUnused);
     }
-    $: selected = presets.filter((p) => scope === "all" || p.id === scope);
+    function toggleUnused() {
+        showUnused = !showUnused;
+        if (
+            scope === "used" ||
+            scope === "all" ||
+            (!showUnused && unused.some((p) => p.id === scope))
+        ) {
+            scope = groupFor(showUnused);
+        }
+    }
+    $: selected = presets.filter((p) => inScope(scope, p));
     $: preset = selected.length === 1 ? selected[0] : undefined;
-    $: suggestion = data.suggestions[scope];
+    $: suggestion = preset && data.suggestions[preset.id];
     $: matchesLimits = preset && matches(preset);
     function common<T>(selection: Preset[], read: (p: Preset) => T): T | undefined {
         const first = read(selection[0]);
@@ -283,7 +317,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     const matches = (p: Preset) =>
         p.maximum === data.suggestions[p.id] &&
         p.minimum === Math.round(data.suggestions[p.id] / 2);
-    const canSuggest = presets.some((p) => data.suggestions[p.id] && !matches(p));
+    $: canSuggest = selected.some((p) => data.suggestions[p.id] && !matches(p));
     let saving = false;
     function apply(key: string, args: (number | boolean | string | undefined)[] = []) {
         if (!saving && !args.includes(undefined)) {
@@ -345,6 +379,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         return tr.statisticsRwkvSetupUndo();
     }
     function scopeName(id: string) {
+        if (id === "used") {
+            return tr.statisticsRwkvSetupUsed();
+        }
         return id === "all"
             ? tr.statisticsRwkvSetupAll()
             : (presets.find((p) => p.id === id)?.name ?? "");
@@ -406,23 +443,26 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 value === undefined
                     ? tr.statisticsRwkvSetupRevertEach()
                     : tr.statisticsRwkvSetupRevertTo({ value });
+            let hint = text;
+            if (affected.length !== selection.length) {
+                hint += ` · ${tr.statisticsRwkvSetupAffected()} (${affected.length})`;
+                if (affected.length <= 3) {
+                    hint += "\n" + affected.map((p) => p.name).join("\n");
+                }
+            }
             reverts.set(row, {
-                text:
-                    affected.length === selection.length
-                        ? text
-                        : text + " · " + affected.map((p) => p.name).join(", "),
+                hint,
                 run: () => apply("revert", [row, revision]),
             });
         }
         return reverts;
     }
     $: reverts = rowReverts(selected);
-    const allNames = presets.map((p) => p.name).join(", ");
+    const allNames = presets.map((p) => p.name);
     const switches = (other: Preset[]) =>
         other
             .filter((p) => !p.instant && p.scheduler === "SM-2")
-            .map((p) => p.name + " (SM-2 → " + p.fsrsScheduler + ")")
-            .join(", ");
+            .map((p) => p.name + " (SM-2 → " + p.fsrsScheduler + ")");
     $: otherSchedulers = switches(presets.filter((p) => !selected.includes(p)));
     $: previouslySm2 =
         changedMachineLearning &&
@@ -434,11 +474,11 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         if (ids.includes("all")) {
             return [labelByRow[key]];
         }
-        return affected.length
-            ? [labelByRow[key] + " (" + affected.map((p) => p.name).join(", ") + ")"]
-            : [];
+        return affected.map((p) => labelByRow[key] + " (" + p.name + ")");
     });
-    $: includeShared = scope === "all" || presets.length === 1;
+    $: includeShared =
+        restoreShared.get(scope) ??
+        (scope === "all" || scope === "used" || presets.length === 1);
     $: keepMachineLearning =
         changedMachineLearning &&
         presets.some((p) =>
@@ -458,18 +498,26 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         );
     }
     $: dirty = dirtyGroups(edits);
-    function draftNames(currentScope: string, local: string[]) {
+    function draftNames(currentScope: string, local: string[], hidingUnused: boolean) {
         const names = local.map((key) => labelByRow[key]);
         const elsewhere = Array.from(drafts.keys())
             .filter((key) => key !== currentScope)
-            .map(scopeName)
+            .map((key) => {
+                const name = scopeName(key);
+                const hidden = hidingUnused
+                    ? unused.some((p) => inScope(key, p))
+                    : key === "used";
+                return hidden
+                    ? name + " (" + tr.statisticsRwkvSetupHidden() + ")"
+                    : name;
+            })
             .filter(Boolean);
         if (names.length) {
             names.push(scopeName(currentScope));
         }
         return [...names, ...elsewhere].join(" · ");
     }
-    $: unsaved = draftNames(scope, dirty);
+    $: unsaved = draftNames(scope, dirty, canFilter && !showUnused);
     function discard(row: string) {
         if (row === "limits") {
             maximum = current.maximum;
@@ -495,24 +543,41 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         <label>
             {tr.statisticsRwkvSetupScope()}
             <select bind:value={scope}>
-                {#each presets as p}<option value={p.id}>{p.name}</option>{/each}
-                {#if presets.length > 1}<option value="all">
-                        {tr.statisticsRwkvSetupAll()}
-                    </option>{/if}
+                {#if presets.length > 1}
+                    <option value={group}>
+                        {scopeName(group)} ({visible.length})
+                    </option>
+                {/if}
+                {#each used as p}<option value={p.id}>{p.name}</option>{/each}
+                {#if unused.length && (showUnused || !canFilter)}
+                    <optgroup label={tr.statisticsRwkvSetupUnused()}>
+                        {#each unused as p}<option value={p.id}>{p.name}</option>{/each}
+                    </optgroup>
+                {/if}
             </select>
         </label>
-        {#if scope === "all"}
+        {#if canFilter}
+            <label class="unused">
+                <input type="checkbox" checked={showUnused} on:change={toggleUnused} />
+                {tr.statisticsRwkvSetupShowUnused()} ({unused.length})
+                {#if changedUnused}
+                    <span class="info">
+                        · {tr.statisticsRwkvSetupEditedCount({ count: changedUnused })}
+                    </span>
+                {/if}
+            </label>
+        {/if}
+        {#if selected.length > 1}
             <small class="warning">⚠ {tr.statisticsRwkvSetupMultiple()}</small>
-        {:else if presets.length > 1}
-            <button on:click={() => (scope = "all")}>
-                {tr.statisticsRwkvSetupAll()} ({presets.length})
+        {:else if visible.length > 1 && scope !== group}
+            <button on:click={() => (scope = group)}>
+                {scopeName(group)} ({visible.length})
             </button>
         {/if}
     </div>
     {#if preset}
         <small>{tr.statisticsRwkvSetupDecks()}</small>
     {:else}
-        <small class="preset-names">{presets.map((p) => p.name).join(", ")}</small>
         <small>{tr.statisticsRwkvSetupPersonal()}</small>
     {/if}
     <div class="recommend">
@@ -539,10 +604,14 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     .join(", ")}
             </small>
         {/if}
-        {#if !settings.machineLearning && otherSchedulers}
-            <small class="warning">
-                ⚠ {tr.statisticsRwkvSetupSwitches()} · {otherSchedulers}
-            </small>
+        {#if !settings.machineLearning}
+            <SetupList
+                state={list("otherSchedulers")}
+                warning
+                inlineSingle
+                label={tr.statisticsRwkvSetupSwitches()}
+                items={otherSchedulers}
+            />
         {/if}
         {#if changes.some((row) => ["learning", "relearning"].includes(row.key))}
             <small class="warning">⚠ {tr.statisticsRwkvSetupSteps()}</small>
@@ -559,7 +628,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     on:click={() =>
                         apply("restore", [includeShared, data.revision ?? undefined])}
                 >
-                    {tr.statisticsRwkvSetupRestoreAction()} · {scopeName(scope)}
+                    {tr.statisticsRwkvSetupRestoreAction()}
                 </button>
             </div>
             {#if localChanges.length}
@@ -567,15 +636,22 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             {/if}
             {#if sharedToRestore.length}
                 <label class="include">
-                    <input type="checkbox" bind:checked={includeShared} />
+                    <input
+                        type="checkbox"
+                        bind:checked={includeShared}
+                        on:change={(event) =>
+                            restoreShared.set(scope, event.currentTarget.checked)}
+                    />
                     {tr.statisticsRwkvSetupInclude()} · {sharedToRestore
                         .map((k) => labelByRow[k])
                         .join(", ")}
                 </label>
                 {#if presets.length > 1}
-                    <small class="preset-names">
-                        {tr.statisticsRwkvSetupAffected()} · {allNames}
-                    </small>
+                    <SetupList
+                        state={list("affected")}
+                        label={tr.statisticsRwkvSetupAffected()}
+                        items={allNames}
+                    />
                 {/if}
             {/if}
             {#if keepMachineLearning}<small>
@@ -583,11 +659,13 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 </small>{/if}
         </div>
     {/if}
-    {#if excluded.length}
-        <small class="warning">
-            {tr.statisticsRwkvSetupExternal()} · {excluded.join(", ")}
-        </small>
-    {/if}
+    <SetupList
+        state={list("excluded")}
+        warning
+        inlineSingle
+        label={tr.statisticsRwkvSetupExternal()}
+        items={excluded}
+    />
     {#if previouslySm2}
         <small class="info">{tr.statisticsRwkvSetupOriginalSm2()}</small>
     {:else if !settings.machineLearning && selected.some((p) => !p.instant)}
@@ -690,7 +768,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         </button>
     </div>
     {#if showLimits}
-        <div class="table-wrap">
+        <div
+            class="table-wrap"
+            use:rememberScroll={list("limits")}
+            role="region"
+            aria-label={tr.statisticsRwkvSetupShowLimits()}
+        >
             <table aria-label={tr.deckConfigDailyLimits()}>
                 <thead>
                     <tr>
@@ -702,21 +785,27 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     </tr>
                 </thead>
                 <tbody>
-                    {#each presets as p}
+                    {#each visible as p}
                         {@const max = data.suggestions[p.id]}
                         <tr class:selected={scope === p.id}>
                             <th scope="row">
-                                <button on:click={() => (scope = p.id)}>
+                                <button title={p.name} on:click={() => (scope = p.id)}>
                                     {p.name}
                                 </button>
                             </th>
                             <td>
                                 {p.decks}
                                 {#if data.overrides?.[p.id]?.length}
-                                    <small class="warning">
-                                        {tr.statisticsRwkvSetupOverrides()} · {data
-                                            .overrides[p.id].length}
-                                    </small>
+                                    <span
+                                        class="warning"
+                                        role="img"
+                                        title={tr.statisticsRwkvSetupOverrides()}
+                                        aria-label={tr.statisticsRwkvSetupOverrides() +
+                                            " · " +
+                                            data.overrides[p.id].length}
+                                    >
+                                        ⚠ {data.overrides[p.id].length}
+                                    </span>
                                 {/if}
                             </td>
                             <td>{p.maximum}</td>
@@ -730,28 +819,30 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     {/if}
     <p>{tr.statisticsRwkvSetupLimits()}</p>
     {#if sharedPresets.length}
-        <small>
-            {tr.statisticsRwkvSetupSharedPresets()} · {sharedPresets
-                .map((p) => p.name)
-                .join(", ")}. {tr.statisticsRwkvSetupPerDeck()}
-        </small>
+        <SetupList
+            state={list("shared")}
+            label={tr.statisticsRwkvSetupSharedPresets()}
+            items={sharedPresets.map(
+                (p) =>
+                    p.name +
+                    " · " +
+                    tr.statisticsRwkvSetupSharedDecks({ count: p.decks }),
+            )}
+        />
+        <small>{tr.statisticsRwkvSetupPerDeck()}</small>
     {/if}
-    {#if overrides.length}
-        <div class="warning overrides">
-            ⚠ {tr.statisticsRwkvSetupOverrides()} ({overrides.length})
-            <div>
-                {overrides
-                    .map(
-                        (d) =>
-                            d.name +
-                            " · " +
-                            d.maximum +
-                            (d.today ? " (" + tr.deckConfigTodayOnly() + ")" : ""),
-                    )
-                    .join(", ")}
-            </div>
-        </div>
-    {/if}
+    <SetupList
+        state={list("overrides")}
+        warning
+        label={tr.statisticsRwkvSetupOverrides()}
+        items={overrides.map(
+            (d) =>
+                d.name +
+                " · " +
+                d.maximum +
+                (d.today ? " (" + tr.deckConfigTodayOnly() + ")" : ""),
+        )}
+    />
     <div class="fields">
         <label>
             {tr.schedulingMaximumReviewsday()}
@@ -817,7 +908,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 )}
             </button>
         </div>
-    {:else if !preset && Object.keys(data.suggestions).length}
+    {:else if !preset && selected.some((p) => data.suggestions[p.id])}
         <div class="bar hint">
             <span>
                 {tr.statisticsRwkvSetupHistory()}
@@ -867,17 +958,22 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     <p>{tr.statisticsRwkvSetupRetention()}</p>
     <h3>{tr.statisticsRwkvSetupShared()}</h3>
     <p>{tr.statisticsRwkvSetupGlobal()}</p>
-    {#if needsMachineLearning && changedMachineLearning}<small>
-            {tr.statisticsRwkvSetupDependency()}
-            {presets
-                .filter(active)
-                .map((p) => p.name)
-                .join(", ")}
-        </small>{/if}
-    {#if !settings.machineLearning && switches(presets)}
-        <small class="warning">
-            ⚠ {tr.statisticsRwkvSetupSwitches()} · {switches(presets)}
-        </small>
+    {#if needsMachineLearning && changedMachineLearning}
+        <SetupList
+            state={list("dependencies")}
+            inlineSingle
+            label={tr.statisticsRwkvSetupDependency()}
+            items={presets.filter(active).map((p) => p.name)}
+        />
+    {/if}
+    {#if !settings.machineLearning}
+        <SetupList
+            state={list("schedulers")}
+            warning
+            inlineSingle
+            label={tr.statisticsRwkvSetupSwitches()}
+            items={switches(presets)}
+        />
     {/if}
     <SetupRows {reverts} rows={shared} {apply} />
     <h3>{tr.statisticsRwkvSetupPreferences()}</h3>
@@ -1082,11 +1178,10 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         margin-top: 0.5rem;
         font-size: 0.9rem;
     }
-    .overrides {
-        margin-top: 0.65rem;
+    .unused {
+        gap: 0.35rem;
         font-size: 0.9rem;
-        max-height: 5rem;
-        overflow: auto;
+        flex-wrap: nowrap;
     }
     input[type="number"] {
         width: 5.5rem;
@@ -1141,12 +1236,30 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     }
     .table-wrap {
         scroll-margin-block: 7rem;
-        overflow-x: auto;
+        overflow: auto;
+        max-height: min(17rem, 35vh);
+        margin-top: 0.5rem;
+        border: 1px solid var(--border-subtle);
+        border-radius: 0.4rem;
     }
     table {
         border-collapse: collapse;
         width: 100%;
         font-size: 0.9rem;
+        table-layout: fixed;
+        min-width: 35rem;
+    }
+    thead th {
+        position: sticky;
+        top: 0;
+        background: var(--canvas);
+    }
+    .table-wrap button {
+        max-width: 100%;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        overflow: hidden;
+        scroll-margin-block: 4rem 0.5rem;
     }
     td,
     th {
@@ -1155,7 +1268,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         border-bottom: 1px solid var(--border-subtle);
     }
     th:first-child {
-        min-width: 6rem;
+        width: 29%;
         text-align: start;
         overflow-wrap: anywhere;
     }
@@ -1170,11 +1283,6 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     button[aria-pressed="true"] {
         opacity: 1;
     }
-    .preset-names {
-        max-height: 4.5em;
-        overflow: auto;
-        overflow-wrap: anywhere;
-    }
     .fields {
         justify-content: flex-end;
     }
@@ -1187,9 +1295,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         text-align: end;
     }
     .scope select {
-        max-width: min(45vw, 22rem);
+        width: min(45vw, 18rem);
+        text-overflow: ellipsis;
     }
     .undo span {
         flex: 1 1 12rem;
+        max-height: 5rem;
+        overflow: auto;
     }
 </style>

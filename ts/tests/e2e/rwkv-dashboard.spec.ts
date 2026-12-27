@@ -362,6 +362,7 @@ test("setup preserves edited groups across saves, navigation and stale settings"
     const setup = setupFixture();
     await send(page, { showSetup: true });
     await send(page, { setup });
+    await page.getByRole("combobox").selectOption("1");
     const maximum = page.getByLabel("Maximum reviews/day");
     const minimum = page.getByLabel("Minimum reviews per day");
     const retention = page.getByLabel(/Desired retention/);
@@ -402,6 +403,7 @@ test(
         const setup = setupFixture();
         await send(page, { showSetup: true });
         await send(page, { setup });
+        await expect(page.getByRole("combobox")).toHaveValue("all");
         await page.getByRole("button", { name: "Show limits by preset" }).click();
         const table = page.getByRole("table");
         await expect(table.getByRole("row")).toHaveCount(3);
@@ -411,14 +413,16 @@ test(
         await expect(page.getByText(/No answers in the last/)).toBeVisible();
         await page.getByRole("button", { name: /All presets/ }).click();
         await expect(page.getByText(/changes multiple presets/)).toBeVisible();
-        await expect(page.getByText("Default, French")).toBeVisible();
+        await expect(page.getByRole("combobox")).toHaveValue("all");
         await expect(page.getByText(/Presets without history/)).toBeVisible();
         await page.getByRole("button", { name: /Apply each preset/ }).click();
         await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"all\",\"suggestions\",[]]");
         Object.assign(setup.settings.presets[0], { maximum: 171, minimum: 86 });
         const saved = { id: "token", scope: "all", action: "suggestions", affected: { "1": ["limits"] } };
         await send(page, { setup: { ...setup, undo: saved, applied: saved } });
-        await expect(table.getByText(/Decks with their own maximum/)).toContainText("1");
+        await expect(table.getByRole("img", { name: /Decks with their own maximum/ })).toContainText("1");
+        await expect(page.getByText(/Spanish · 25/)).toBeHidden();
+        await page.locator("summary").filter({ hasText: /Decks with their own maximum/ }).click();
         await expect(page.getByText(/Spanish · 25/)).toBeVisible();
         await table.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
         await page.screenshot({ animations: "disabled", path: testInfo.outputPath("setup-table.png") });
@@ -463,6 +467,7 @@ test("setup restores the remaining preset after All presets disappears", async (
     const setup = setupFixture();
     await send(page, { showSetup: true });
     await send(page, { setup });
+    await page.getByRole("combobox").selectOption("1");
     const maximum = page.getByLabel("Maximum reviews/day");
     await maximum.fill("125");
     await page.getByRole("combobox").selectOption("all");
@@ -479,6 +484,7 @@ test("setup validates limits and warns inline before applying recommendations", 
     await send(page, { showSetup: true, status: { ...status, state: "disabled" } });
     await expect.poll(() => calls(page)).toContain("rwkv:setup");
     await send(page, { setup });
+    await page.getByRole("combobox").selectOption("1");
     await expect(page.getByRole("button", { name: "Setup", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("img", { name: "Matches recommendation" })).toHaveCount(2);
     await expect(page.getByRole("img", { name: "Differs from recommendation" })).toHaveCount(7);
@@ -499,7 +505,7 @@ test("setup validates limits and warns inline before applying recommendations", 
     await send(page, { setup });
     await page.getByRole("combobox").selectOption("all");
     await expect(page.getByText(/changes multiple presets/)).toBeVisible();
-    await expect(page.getByText("Default, French")).toBeVisible();
+    await expect(page.getByRole("combobox")).toHaveValue("all");
     await expect(page.getByText(/recommendations also change collection settings/)).toBeVisible();
     await expect(page.getByText(/Clearing the steps/)).toBeVisible();
     await page.evaluate(() => window.scrollTo(0, 0));
@@ -516,7 +522,7 @@ test(
         setup.settings.presets[1].approximate = true;
         await send(page, { showSetup: true });
         await send(page, { setup });
-        await page.getByRole("button", { name: /All presets/ }).click();
+        await expect(page.getByRole("combobox")).toHaveValue("all");
         await page.getByText("Optional settings", { exact: true }).click();
         await expect(page.locator("details").getByRole("img", { name: "Optional recommendation" })).toHaveCount(3);
         await expect(page.getByText(/checking fewer cards/)).toBeVisible();
@@ -551,14 +557,16 @@ test("Revert applies to a single saved row in the selected presets", async ({ pa
     };
     await send(page, { showSetup: true });
     await send(page, { setup: { ...setup, ...history } });
+    await page.getByRole("combobox").selectOption("1");
     const revertLimits = page.getByRole("button", { name: "Revert Daily Limits" });
     const revertLearning = page.getByRole("button", { name: "Revert Learning steps" });
     const revertIntervals = page.getByRole("button", { name: /Revert Show next review time/ });
     const maximum = page.getByRole("spinbutton", { name: "Maximum reviews/day" });
     const retention = page.getByRole("spinbutton", { name: /Desired retention/ });
     await expect(revertLearning).toBeVisible();
-    await expect(revertLimits).toContainText("200 / 0");
-    await expect(revertLearning).toContainText("1m 10m");
+    await expect(revertLimits).toHaveText("Revert");
+    await expect(revertLimits).toHaveAttribute("title", /200 \/ 0/);
+    await expect(revertLearning).toHaveAttribute("title", /1m 10m/);
     await expect(revertIntervals).toBeVisible();
     await expect(page.getByRole("button", { name: /Revert Desired retention/ })).toBeVisible();
     await page.getByRole("combobox").selectOption("2");
@@ -621,6 +629,7 @@ test("Open Setup leads directly to the guide and explains how to return to SM-2"
             applied: reverted,
         },
     });
+    await page.getByRole("combobox").selectOption("1");
     await expect(page.getByText(/Machine learning is still on/)).toBeVisible();
     await expect(page.getByText(/Use Restore for other changes/)).toContainText("Learning steps");
     await page.screenshot({ animations: "disabled", path: testInfo.outputPath("setup-sm2.png") });
@@ -656,6 +665,7 @@ test("Restore names its shared changes, respects scope and can be undone", async
     };
     await send(page, { showSetup: true });
     await send(page, { setup: { ...setup, ...history } });
+    await page.getByRole("combobox").selectOption("1");
     await expect(page.getByText(/Recommended deck settings applied/)).toBeVisible();
     await expect(page.getByText(/Optional preferences to review/)).toContainText("2");
     const shared = page.getByRole("checkbox", { name: /Include changes/ });
@@ -687,11 +697,12 @@ test(
         await send(page, {
             setup: { ...setup, revision: "old", reverts: { limits: ["1"] }, excluded: { learning: ["1"] } },
         });
+        await page.getByRole("combobox").selectOption("1");
         await expect(page.getByText(/also switches these presets/).first()).toContainText("French (SM-2 → FSRS-7)");
         await expect(page.getByText(/Excluded from Restore/)).toContainText("Learning steps (Default)");
         await page.screenshot({ animations: "disabled", path: testInfo.outputPath("setup-impact.png") });
         await page.getByRole("combobox").selectOption("all");
-        await expect(page.getByRole("button", { name: /Revert Daily Limits/ })).toContainText("Default");
+        await expect(page.getByRole("button", { name: /Revert Daily Limits/ })).toHaveAttribute("title", /Default/);
         await page.getByRole("spinbutton", { name: /Minimum seconds/ }).fill("45");
         await expect(page.getByText(/Enter both values/)).toBeVisible();
         await page.getByText(/Enter both values/).evaluate(el =>
@@ -704,6 +715,169 @@ test(
         await page.screenshot({ animations: "disabled", path: testInfo.outputPath("setup-subset.png") });
     },
 );
+
+test("Showing unused presets expands group actions without moving the selector", async ({ page }) => {
+    const setup = setupFixture();
+    setup.settings.presets.push({
+        ...setup.settings.presets[0],
+        id: "3",
+        name: "Archived · " + "Long name ".repeat(20),
+        decks: 0,
+    });
+    await page.setViewportSize({ width: 1080, height: 796 });
+    await send(page, { showSetup: true });
+    await send(page, { setup });
+    const scope = page.getByRole("combobox");
+    const unused = page.getByRole("checkbox", { name: /Show presets without decks/ });
+    await expect(scope).toHaveValue("used");
+    const bounds = await scope.boundingBox();
+    const toggleBounds = await unused.boundingBox();
+    await unused.check();
+    await expect(scope.locator("option:checked")).toHaveText("All presets (3)");
+    expect(await scope.boundingBox()).toEqual(bounds);
+    expect(await unused.boundingBox()).toEqual(toggleBounds);
+    await page.getByRole("button", { name: /Apply recommended/ }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"all\",\"recommended\",[]]");
+    await send(page, { setup });
+    await expect(scope).toHaveValue("all");
+    await unused.uncheck();
+    await expect(scope.locator("option:checked")).toHaveText("All presets in use (2)");
+    expect(await scope.boundingBox()).toEqual(bounds);
+});
+
+test("Restore includes shared changes by default when unused presets are hidden", async ({ page }) => {
+    const setup = setupFixture();
+    setup.settings.presets.push({ ...setup.settings.presets[0], id: "3", name: "Unused", decks: 0 });
+    setup.original.presets = setup.settings.presets.map(p => ({ ...p, instant: false }));
+    await send(page, { showSetup: true });
+    await send(page, { setup });
+    await page.getByRole("button", { name: /Apply recommended/ }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"used\",\"recommended\",[]]");
+    setup.settings.machineLearning = true;
+    for (const p of setup.settings.presets) {
+        p.scheduler = "FSRS-7";
+        p.instant = p.decks > 0;
+    }
+    await send(page, {
+        setup: { ...setup, revision: "saved", reverts: { instant: ["1", "2"], machineLearning: ["all"] } },
+    });
+    const shared = page.getByRole("checkbox", { name: /Include changes/ });
+    await expect(shared).toBeChecked();
+    await shared.uncheck();
+    await page.getByRole("button", { name: "Set Learning steps", exact: true }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"used\",\"learning\",[]]");
+    await send(page, {
+        setup: {
+            ...setup,
+            revision: "edited",
+            reverts: { instant: ["1", "2"], machineLearning: ["all"], learning: ["1", "2"] },
+        },
+    });
+    await expect(shared).not.toBeChecked();
+    await shared.check();
+    await page.getByRole("button", { name: "Restore original settings" }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"used\",\"restore\",[true,\"edited\"]]");
+});
+
+test("Setup keeps long lists compact and targets only presets in use by default", async ({ page }, testInfo) => {
+    const setup = setupFixture();
+    setup.settings.machineLearning = true;
+    for (let i = 3; i <= 42; ++i) {
+        setup.settings.presets.push({
+            ...setup.settings.presets[0],
+            id: String(i),
+            name: "Course " + i + " :: Reading :: " + "Vocabulary".repeat(12),
+            decks: i > 24 ? 0 : 3,
+        });
+    }
+    setup.settings.presets[0].decks = 20;
+    setup.original.presets = setup.settings.presets.map(p => ({ ...p, precompute: false }));
+    setup.overrides["1"] = Array.from({ length: 18 }, (_, i) => ({
+        name: "Course :: Vocabulary :: Unit " + (i + 1),
+        maximum: i * 10,
+        today: i === 0,
+    }));
+    const affected = setup.settings.presets.slice(2, 20).map(p => p.id);
+    for (const p of setup.settings.presets) {
+        p.scheduler = "FSRS-7";
+        p.precompute = true;
+    }
+    const data = { ...setup, revision: "large", reverts: { precompute: [...affected, "41", "42"] } };
+    await send(page, { showSetup: true });
+    await send(page, { setup: data });
+    const scope = page.getByRole("combobox");
+    const unused = page.getByRole("checkbox", { name: /Show presets without decks/ });
+    await expect(scope).toHaveValue("used");
+    await expect(unused).toHaveAccessibleName(/2\D+changed/);
+    await expect(scope.locator("option")).toHaveCount(25);
+    await expect(scope.locator("option[value='all']")).toHaveCount(0);
+    const revert = page.getByRole("button", { name: /Revert Precompute/ });
+    await expect(revert).toHaveText("Revert");
+    await expect(revert).toHaveAttribute("title", /Affected presets \(18\)/);
+    expect(await revert.evaluate(el => el.clientHeight)).toBeLessThan(42);
+    await revert.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath("setup-compact.png") });
+    const sharedPresets = page.locator("summary").filter({ hasText: /Presets used by several decks/ });
+    await sharedPresets.click();
+    await expect(sharedPresets.locator("../ul").getByRole("listitem").first()).toHaveText(/Default · \D*20\D+decks/);
+    await sharedPresets.click();
+    const overrides = page.locator("summary").filter({ hasText: /Decks with their own maximum/ });
+    await expect(overrides).toContainText("(18)");
+    await expect(page.getByText(/Unit 1 · 0/)).toBeHidden();
+    await overrides.click();
+    const list = overrides.locator("../ul");
+    await expect(list.getByRole("listitem")).toHaveCount(18);
+    await expect(list.getByRole("listitem").first()).toContainText("0 (Today only)");
+    expect(await list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+    await list.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath("setup-overrides.png") });
+    await overrides.click();
+    await page.getByRole("button", { name: "Show limits by preset" }).click();
+    const table = page.getByRole("table");
+    const region = table.locator("..");
+    await expect(table.getByRole("row")).toHaveCount(25);
+    expect(await region.evaluate(el => el.scrollHeight > el.clientHeight && el.clientHeight <= 250)).toBe(true);
+    await region.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath("setup-scroll.png") });
+    await overrides.click();
+    await region.evaluate(el => el.scrollTo(0, 360));
+    await list.evaluate(el => el.scrollTo(0, 90));
+    await page.getByRole("button", { name: /Apply each preset/ }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"used\",\"suggestions\",[]]");
+    await send(page, { setup: { ...data, revision: "refreshed" } });
+    await expect(list).toBeVisible();
+    await expect.poll(() => region.evaluate(el => el.scrollTop)).toBe(360);
+    await expect.poll(() => list.evaluate(el => el.scrollTop)).toBe(90);
+    const selectorWidth = await scope.evaluate(el => el.clientWidth);
+    await unused.check();
+    await expect(scope).toHaveValue("all");
+    await expect(scope.locator("option:checked")).toHaveText("All presets (42)");
+    expect(await scope.evaluate(el => el.clientWidth)).toBe(selectorWidth);
+    await expect(table.getByRole("row")).toHaveCount(43);
+    await expect(scope.locator("optgroup option")).toHaveCount(18);
+    await unused.uncheck();
+    await expect(scope).toHaveValue("used");
+    await scope.selectOption("2");
+    await unused.check();
+    await expect(scope).toHaveValue("2");
+    await page.getByRole("button", { name: "All presets (42)" }).click();
+    await expect(scope).toHaveValue("all");
+    await scope.selectOption("42");
+    await expect(page.getByLabel("Maximum reviews/day")).toHaveValue("200");
+    await page.getByLabel("Maximum reviews/day").fill("101");
+    await unused.uncheck();
+    await expect(page.locator(".undo")).toContainText("(hidden)");
+    await expect(scope).toHaveValue("used");
+    await expect(page.getByLabel("Maximum reviews/day")).toHaveValue("200");
+    await expect(table.getByRole("row")).toHaveCount(25);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await revert.click();
+    await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"used\",\"revert\",[\"precompute\",\"refreshed\"]]");
+    await send(page, { setup: data });
+    await unused.check();
+    await scope.selectOption("42");
+    await expect(page.getByLabel("Maximum reviews/day")).toHaveValue("101");
+});
 
 test("Setup explains invalid numeric edits before Set", async ({ page }) => {
     await send(page, { showSetup: true });

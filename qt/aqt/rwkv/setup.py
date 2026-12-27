@@ -365,7 +365,7 @@ def _change_preset(config: DeckConfig.Config, action: str, values: list[Any]) ->
 def _change_settings(
     options: DeckConfigsForUpdate,
     prefs: Preferences,
-    scope: str,
+    selected_ids: set[str],
     action: str,
     values: list[Any],
     suggestions: dict[str, int],
@@ -396,7 +396,7 @@ def _change_settings(
         options.fsrs_short_term_with_steps_enabled = True
     for entry in options.all_config:
         key = str(entry.config.id)
-        if scope not in ("all", key):
+        if key not in selected_ids:
             continue
         if action == "suggestions":
             if maximum := suggestions.get(key):
@@ -418,11 +418,23 @@ def apply_setup(col: Collection, expected: dict[str, Any], payload: str) -> OpCh
     presets = {str(entry.config.id): entry.config for entry in options.all_config}
     if (
         not isinstance(scope, str)
-        or (scope != "all" and scope not in presets)
+        or (scope not in ("all", "used") and scope not in presets)
         or not isinstance(action, str)
         or not isinstance(values, list)
     ):
         raise ValueError("Invalid RWKV setup request")
+
+    # Resolve the scope from the same use counts as the UI, after checking
+    # for changed deck assignments. Shared settings remain collection-wide.
+    selected_ids = {
+        str(entry.config.id)
+        for entry in options.all_config
+        if scope == "all"
+        or (scope == "used" and entry.use_count)
+        or scope == str(entry.config.id)
+    }
+    if not selected_ids:
+        raise ValueError(tr.statistics_rwkv_setup_changed())
 
     targets = _targets(options, prefs)
     before = _values(targets)
@@ -456,7 +468,7 @@ def apply_setup(col: Collection, expected: dict[str, Any], payload: str) -> OpCh
             selected = {
                 key: fields
                 for key, fields in rows[row].items()
-                if row not in _PRESET_ROWS or scope in ("all", key)
+                if row not in _PRESET_ROWS or key in selected_ids
             }
             _restore(targets, selected)
         if (
@@ -473,7 +485,9 @@ def apply_setup(col: Collection, expected: dict[str, Any], payload: str) -> OpCh
             # A different preset still needs machine learning.
             options.fsrs = True
     else:
-        _change_settings(options, prefs, scope, action, values, expected["suggestions"])
+        _change_settings(
+            options, prefs, selected_ids, action, values, expected["suggestions"]
+        )
     after = _values(targets)
     changed = {key for key in before if before[key] != after[key]}
     if not changed:

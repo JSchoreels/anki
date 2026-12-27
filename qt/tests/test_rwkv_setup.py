@@ -153,6 +153,45 @@ def test_other_preset_save_does_not_reactivate_default_deck_limits(
         assert after == before
 
 
+def test_used_scope_excludes_unused_presets_from_edits_and_restore(
+    col: Collection,
+) -> None:
+    unused = str(col.decks.add_config_returning_id("Unused"))
+    change(col, unused, "limits", 321, 71)
+    change(col, "used", "limits", 125, 62)
+    change(col, "used", "recommended")
+    default, other = read_setup(col)["settings"]["presets"]
+    assert default["instant"] and default["maximum"] == 125
+    assert not other["instant"] and other["maximum"] == 321
+    revert(col, "used", "limits")
+    assert read_setup(col)["reverts"]["limits"] == [unused]
+    restore(col, "used", True)
+    assert read_setup(col)["reverts"] == {"limits": [unused]}
+    change(col, "all", "limits", 155, 78)
+    assert all(p["maximum"] == 155 for p in read_setup(col)["settings"]["presets"])
+    revert(col, "used", "limits")
+    saved = read_setup(col)
+    assert saved["settings"]["presets"][1]["maximum"] == 155
+    change(col, "used", "undo", saved["undo"]["id"])
+    assert all(p["maximum"] == 155 for p in read_setup(col)["settings"]["presets"])
+
+
+def test_used_scope_tracks_deck_assignments_and_rejects_stale_saves(
+    col: Collection,
+) -> None:
+    other = col.decks.add_config_returning_id("French")
+    previous = read_setup(col)
+    deck = col.decks.get(DeckId(1))
+    assert deck
+    deck["conf"] = other
+    col.decks.update_dict(deck)
+    with pytest.raises(ValueError, match="Settings changed"):
+        apply_setup(col, previous, '["used","limits",[120,60]]')
+    change(col, "used", "limits", 171, 86)
+    default, french = read_setup(col)["settings"]["presets"]
+    assert default["maximum"] == 200 and french["maximum"] == 171
+
+
 def test_apply_all_and_restore_different_presets(col: Collection) -> None:
     other = str(col.decks.add_config_returning_id("French"))
     change(col, other, "limits", 321, 71)

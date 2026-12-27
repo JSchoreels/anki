@@ -3,7 +3,7 @@ Copyright: Anki Software, LLC and contributors
 License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 -->
 <script context="module" lang="ts">
-    export type Reverts = Map<string, { text: string; run: () => void }>;
+    export type Reverts = Map<string, { hint: string; run: () => void }>;
 </script>
 
 <script lang="ts">
@@ -17,17 +17,16 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
 {#if revert}
     <button
-        aria-label={tr.statisticsRwkvSetupRevert() + " " + label + " · " + revert.text}
+        aria-label={tr.statisticsRwkvSetupRevert() + " " + label}
+        title={revert.hint}
         on:click={revert.run}
     >
-        {revert.text}
+        {tr.statisticsRwkvSetupRevert()}
     </button>
 {/if}
 
 <style>
     button {
-        max-width: 13rem;
-        white-space: normal;
-        overflow-wrap: anywhere;
+        white-space: nowrap;
     }
 </style>
