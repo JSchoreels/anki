@@ -50,7 +50,7 @@ repeated here unless they materially affect a fork feature.
 
 - **Grade Now with RWKV.** Grading cards from the browser no longer causes outsized changes to other cards’ predicted recall and due counts. It now affects them about as much as a normal answer.
 - **RWKV → Daily recall.** **Per day** and **Last N reviews** now compare actual and predicted recall on the same reviews and show how many matched. Thanks to [@fuyumatsuri](https://github.com/fuyumatsuri) for reporting that new cards and same-day repeats could skew the gap.
-- **RWKV dashboard.** The recall, calibration and UM+ graphs now respect history resets from importing cards without scheduling. Hovering over an FSRS calibration point now shows the correct group's results.
+- **RWKV dashboard.** The dashboard no longer reopens as a tiny window. The recall, calibration and UM+ graphs now respect history resets from importing cards without scheduling, and hovering over an FSRS calibration point shows the correct group's results.
 - **RWKV workload.** Search Stats Extended can now forecast RWKV-Instant decks that use RWKV-Curve for fallback due dates.
 - **RWKV workload: Reviews due.** For RWKV-Instant, this graph no longer counts cards that were only briefly due during a simulated day. It now shows the reviews done plus those still due at the end of the day, and **Still due after N days** replaces a total that counted waiting cards once per day.
 - **Faster RWKV workload projections.** RWKV-Instant projections in **RWKV → Workload** and Search Stats Extended take about a third of the time, and no longer replay your whole review history after each launch or study session. The result now appears as soon as it is ready.

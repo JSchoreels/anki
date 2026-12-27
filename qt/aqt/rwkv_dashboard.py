@@ -104,7 +104,10 @@ class RwkvDashboardDialog(QDialog):
         self.report = ""
         self.setWindowTitle("RWKV")
         disable_help_button(self)
-        restoreGeom(self, self.DIALOG_KEY, default_size=(740, 670))
+        self.setMinimumSize(480, 400)
+        # Keep the default if Qt rejects the saved geometry after a screen change.
+        self.resize(740, 670)
+        restoreGeom(self, self.DIALOG_KEY)
         self.web = AnkiWebView(self, kind=AnkiWebViewKind.RWKV_DASHBOARD)
         self.web.set_bridge_command(self._command, self)
         self.web.hide_while_preserving_layout()

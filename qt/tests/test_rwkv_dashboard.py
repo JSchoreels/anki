@@ -277,6 +277,43 @@ def test_dashboard_opens_one_nonmodal_window_with_native_controls(
     window.web.cleanup.assert_called_once()
 
 
+@pytest.mark.parametrize("saved_size", [(100, 30), (600, 500)])
+def test_dashboard_reopens_at_a_usable_size(
+    open_dashboard: Any, saved_size: tuple[int, int]
+) -> None:
+    controller = open_dashboard.owner
+    open_dashboard.mw.progress = Mock()
+    open_dashboard.close()
+    previous = QWidget()
+    previous.resize(*saved_size)
+    dashboard.saveGeom(previous, dashboard.RwkvDashboardDialog.DIALOG_KEY)
+
+    controller.open()
+
+    window = controller.dialog
+    if saved_size == (100, 30):
+        assert window.width() >= 400
+        assert window.height() >= 300
+    else:
+        assert window.size() == previous.size()
+
+
+def test_dashboard_uses_default_size_when_qt_rejects_geometry(
+    open_dashboard: Any,
+) -> None:
+    controller = open_dashboard.owner
+    default_size = open_dashboard.size()
+    profile = open_dashboard.mw.pm.profile
+    open_dashboard.mw.progress = Mock()
+    open_dashboard.close()
+    (geometry_key,) = profile
+    profile[geometry_key] = b"invalid"
+
+    controller.open()
+
+    assert controller.dialog.size() == default_size
+
+
 def test_workload_streams_results_and_cancels_only_its_active_job(
     open_dashboard: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
