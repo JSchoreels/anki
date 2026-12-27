@@ -35,6 +35,7 @@ from anki.httpclient import HttpClient
 from anki.lang import without_unicode_isolation
 from anki.utils import int_version_to_str
 from aqt import gui_hooks
+from aqt.addon_browser import AddonBrowser
 from aqt.log import ADDON_LOGGER_PREFIX, find_addon_logger, get_addon_logs_folder
 from aqt.qt import *
 from aqt.utils import (
@@ -206,6 +207,10 @@ class AddonManager:
     def __init__(self, mw: aqt.main.AnkiQt) -> None:
         self.mw = mw
         self.dirty = False
+        # AnkiWeb selects a compatible branch for the requesting Anki version.
+        self.web_dates: dict[str, int] = {}
+        if mw.pm.meta.get("addon_dates_version") == _current_version:
+            self.web_dates = mw.pm.meta.get("addon_dates", {})
         self._update_check_in_progress = False
         self._update_check_waiters: list[Callable[[list[DownloadLogEntry]], None]] = []
         f = self.mw.form
@@ -605,6 +610,12 @@ class AddonManager:
     # Updating
     ######################################################################
 
+    def remember_web_dates(self, items: list[AddonInfo]) -> None:
+        if items:
+            self.web_dates.update({str(item.id): item.modified for item in items})
+            self.mw.pm.meta["addon_dates_version"] = _current_version
+            self.mw.pm.meta["addon_dates"] = self.web_dates
+
     def update_supported_versions(self, items: list[AddonInfo]) -> None:
         """Adjust the supported version range after an update check.
 
@@ -820,6 +831,9 @@ class AddonsDialog(QDialog):
 
         f = self.form = aqt.forms.addons.Ui_Dialog()
         f.setupUi(self)
+        f.horizontalLayout.setStretch(0, 1)
+        self.browser = AddonBrowser(self.mgr, f.verticalLayout_2, f.addonList, "addons")
+        qconnect(f.recommended.clicked, self.on_recommended)
         qconnect(f.getAddons.clicked, self.onGetAddons)
         qconnect(f.installFromFile.clicked, self.onInstallFiles)
         qconnect(f.checkForUpdates.clicked, self.check_for_updates)
@@ -829,7 +843,7 @@ class AddonsDialog(QDialog):
         qconnect(f.delete_2.clicked, self.onDelete)
         qconnect(f.config.clicked, self.onConfig)
         qconnect(self.form.addonList.itemDoubleClicked, self.onConfig)
-        qconnect(self.form.addonList.currentRowChanged, self._onAddonItemSelected)
+        qconnect(self.form.addonList.currentCellChanged, self._onAddonItemSelected)
         qconnect(
             self.form.addonList.itemSelectionChanged, self._onAddonSelectionChanged
         )
@@ -837,9 +851,8 @@ class AddonsDialog(QDialog):
         disable_help_button(self)
         self.setAcceptDrops(True)
         self.redrawAddons()
-        restoreGeom(self, "addons")
+        restoreGeom(self, "addons", default_size=(920, 700))
         gui_hooks.addons_dialog_will_show(self)
-        self._onAddonSelectionChanged()
         self.show()
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
@@ -863,6 +876,7 @@ class AddonsDialog(QDialog):
     def reject(self) -> None:
         if self._require_restart:
             tooltip(tr.addons_changes_will_take_effect_when_anki(), parent=self.mw)
+        self.browser.save()
         saveGeom(self, "addons")
         aqt.dialogs.markClosed("AddonsDialog")
 
@@ -890,42 +904,26 @@ class AddonsDialog(QDialog):
             ver = int_version_to_str(max)
             return f"Anki <= {ver}"
 
-    def should_grey(self, addon: AddonMeta) -> bool:
-        return not addon.enabled or not addon.compatible()
-
-    def redrawAddons(
-        self,
-    ) -> None:
-        addonList = self.form.addonList
-        mgr = self.mgr
-
-        self.addons = list(mgr.all_addon_meta())
-        self.addons.sort(key=lambda a: a.human_name().lower())
-        self.addons.sort(key=self.should_grey)
-
-        selected = set(self.selectedAddons())
-        addonList.clear()
-        for addon in self.addons:
-            name = self.name_for_addon_list(addon)
-            item = QListWidgetItem(name, addonList)
-            if self.should_grey(addon):
-                item.setForeground(Qt.GlobalColor.gray)
-            if addon.dir_name in selected:
-                item.setSelected(True)
-
-        addonList.reset()
+    def redrawAddons(self) -> None:
+        self.addons = list(self.mgr.all_addon_meta())
+        self.browser.populate(
+            {addon.dir_name: addon for addon in self.addons},
+            {addon.dir_name: self.name_for_addon_list(addon) for addon in self.addons},
+        )
+        self._onAddonSelectionChanged()
 
     def _onAddonSelectionChanged(self) -> None:
         self.form.viewFiles.setEnabled(False)
         self.form.viewPage.setEnabled(False)
         self.form.config.setEnabled(False)
 
-        selected_count = len(self.selectedAddons())
+        selected = self.selectedAddons()
+        selected_count = len(selected)
         if selected_count == 0:
             # View Files button shows top-level add-ons directory when nothing is selected
             self.form.viewFiles.setEnabled(True)
         elif selected_count == 1:
-            addon = self.addons[self.form.addonList.currentRow()]
+            addon = self.browser.installed[selected[0]]
 
             self.form.viewFiles.setEnabled(True)
             self.form.viewPage.setEnabled(addon.page() is not None)
@@ -937,16 +935,12 @@ class AddonsDialog(QDialog):
             )
 
     def _onAddonItemSelected(self, row_int: int) -> None:
-        try:
-            addon = self.addons[row_int]
-        except IndexError:
-            return
-        gui_hooks.addons_dialog_did_change_selected_addon(self, addon)
-        return
+        if row_int >= 0:
+            addon = self.browser.installed[self.browser.module(row_int)]
+            gui_hooks.addons_dialog_did_change_selected_addon(self, addon)
 
     def selectedAddons(self) -> list[str]:
-        idxs = [x.row() for x in self.form.addonList.selectedIndexes()]
-        return [self.addons[idx].dir_name for idx in idxs]
+        return self.browser.selected()
 
     def onlyOneSelected(self) -> str | None:
         dirs = self.selectedAddons()
@@ -956,11 +950,8 @@ class AddonsDialog(QDialog):
         return dirs[0]
 
     def selected_addon_meta(self) -> AddonMeta | None:
-        idxs = [x.row() for x in self.form.addonList.selectedIndexes()]
-        if len(idxs) != 1:
-            show_info(tr.addons_please_select_a_single_addon_first())
-            return None
-        return self.addons[idxs[0]]
+        module = self.onlyOneSelected()
+        return self.browser.installed[module] if module else None
 
     def onToggleEnabled(self) -> None:
         for module in self.selectedAddons():
@@ -1009,6 +1000,16 @@ class AddonsDialog(QDialog):
             )
         self.form.addonList.clearSelection()
         self.redrawAddons()
+
+    def on_recommended(self) -> None:
+        dialog = RecommendedAddons(self)
+        if dialog.exec() and (ids := dialog.selected_ids()):
+            download_addons(
+                self, self.mgr, ids, self.after_downloading, force_enable=True
+            )
+        else:
+            self.redrawAddons()
+        dialog.deleteLater()
 
     def onGetAddons(self) -> None:
         obj = GetAddons(self)
@@ -1067,6 +1068,60 @@ class AddonsDialog(QDialog):
 
 # Fetching Add-ons
 ######################################################################
+
+
+class RecommendedAddons(QDialog):
+    def __init__(self, parent: AddonsDialog) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(tr.addons_recommended_title())
+        self.mgr = parent.mgr
+        layout = QVBoxLayout(self)
+        self.browser = AddonBrowser(
+            self.mgr, layout, QTableWidget(), "recommendedAddons"
+        )
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.install = buttons.addButton(
+            tr.addons_install_addons(), QDialogButtonBox.ButtonRole.AcceptRole
+        )
+        page = buttons.addButton(
+            tr.addons_view_addon_page(), QDialogButtonBox.ButtonRole.ActionRole
+        )
+        layout.addWidget(buttons)
+        qconnect(buttons.accepted, self.accept)
+        qconnect(buttons.rejected, self.reject)
+        qconnect(
+            page.clicked,
+            lambda: openLink(f"{aqt.appShared}info/{self.browser.selected()[0]}"),
+        )
+
+        def selection_changed() -> None:
+            self.install.setEnabled(bool(self.selected_ids()))
+            page.setEnabled(len(self.browser.selected()) == 1)
+
+        qconnect(self.browser.table.itemSelectionChanged, selection_changed)
+        qconnect(self.finished, self.browser.save)
+        restoreGeom(self, "recommendedAddons", default_size=(780, 530))
+        qconnect(self.finished, lambda: saveGeom(self, "recommendedAddons"))
+        self.names = {key: name for key, (name, _) in self.browser.catalog.items()}
+        self.browser.populate(parent.browser.installed, self.names)
+        self.browser.table.selectRow(0)
+        ids = [int(key) for key in self.browser.catalog]
+        self.mgr.mw.taskman.run_in_background(
+            lambda: fetch_update_info(ids), self._dates_received
+        )
+
+    def _dates_received(self, future: Future[list[AddonInfo]]) -> None:
+        if sip.isdeleted(self) or not self.isVisible() or future.exception():
+            return
+        self.mgr.remember_web_dates(future.result())
+        self.browser.populate(self.browser.installed, self.names)
+
+    def selected_ids(self) -> list[int]:
+        return [
+            int(key)
+            for key in self.browser.selected()
+            if key not in self.browser.installed
+        ]
 
 
 class GetAddons(QDialog):
@@ -1625,6 +1680,7 @@ def handle_update_info(
     on_done: Callable[[list[DownloadLogEntry]], None],
     requested_by_user: bool = True,
 ) -> None:
+    mgr.remember_web_dates(items)
     mgr.update_supported_versions(items)
     updated_addons = mgr.get_updated_addons(items)
 

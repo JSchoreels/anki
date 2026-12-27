@@ -4,6 +4,7 @@
 import io
 import os.path
 from collections.abc import Callable
+from concurrent.futures import Future
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any, cast
@@ -232,6 +233,7 @@ def test_update_prompt_waits_for_rwkv_modals_and_closes_before_completion(
 
     mw = cast(Any, QWidget())
     mw.app = app
+    mw.pm = SimpleNamespace(meta={})
     mw.col = object()
     mw.weakref = lambda: mw
     mw.inMainThread = lambda: True
@@ -543,3 +545,60 @@ def test_update_list_keeps_app_style_elsewhere(qapp, monkeypatch):
     addons_list = make_update_list(parent)
 
     assert addons_list.style() is QApplication.style()
+
+
+def test_addon_browser_preserves_selection_and_local_help(
+    app, addon_manager, monkeypatch, tmp_path
+):
+    anki.lang.set_lang("en")
+    addon_manager.mw.pm.profile = {}
+    addon_manager.mw.pm.meta = {}
+    monkeypatch.setattr(aqt, "mw", addon_manager.mw)
+    for module, name in (("1542952656", "Zulu"), ("local", "Alpha")):
+        folder = tmp_path / module
+        folder.mkdir()
+        (folder / "__init__.py").touch()
+        (folder / "meta.json").write_text('{"name":"' + name + '"}')
+    folder = tmp_path / "1542952656"
+    (folder / "README.md").write_text("# Instructions\n\n**Local** help")
+    (folder / "config.md").write_text("Config help")
+    addon_manager.web_dates["1542952656"] = 1700000000
+    monkeypatch.setattr(aqt.dialogs, "markClosed", lambda _: None)
+    window = QWidget()
+    addon_manager.mw = window
+    window.pm = aqt.mw.pm
+    window.taskman = MagicMock()
+    dialog = aqt.addons.AddonsDialog(addon_manager)
+    try:
+        table = dialog.form.addonList
+        table.sortItems(0, Qt.SortOrder.DescendingOrder)
+        table.selectRow(0)
+        assert dialog.selectedAddons() == ["1542952656"]
+        assert table.item(0, 2).text() == "Update available"
+        assert "Local help" in dialog.browser.preview.toPlainText()
+        (folder / "README.md").unlink()
+        dialog.redrawAddons()
+        assert dialog.selectedAddons() == ["1542952656"]
+        assert dialog.browser.preview.toPlainText() == "Config help"
+        dialog.browser.toggle.click()
+        assert dialog.browser.preview.isHidden()
+        recommended = aqt.addons.RecommendedAddons(dialog)
+        recommended.show()
+        recommended.browser.table.selectAll()
+        ids = recommended.selected_ids()
+        assert 1542952656 not in ids
+        assert 1635024181 in ids
+        _, receive = window.taskman.run_in_background.call_args.args
+        dates = Future()
+        dates.set_result([AddonInfo(id=1635024181, modified=1700000000)])
+        receive(dates)
+        assert sorted(recommended.selected_ids()) == sorted(ids)
+        assert addon_manager.web_dates["1635024181"] == 1700000000
+        assert AddonManager(aqt.mw).web_dates["1635024181"] == 1700000000
+        recommended.reject()
+        late = Future()
+        late.set_result([AddonInfo(id=1635024181, modified=1800000000)])
+        receive(late)
+        assert addon_manager.web_dates["1635024181"] == 1700000000
+    finally:
+        dialog.reject()

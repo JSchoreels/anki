@@ -78,3 +78,27 @@ addons-delete-the-numd-selected-addon =
     }
 addons-choose-update-window-title = Update Add-ons
 addons-choose-update-update-all = Update All
+
+## Add-on browser
+
+addons-get-recommended = Get Recommended…
+addons-recommended-title = Recommended Add-ons
+addons-show-description = Show description
+addons-no-description = No description is included with this add-on.
+addons-select-description = Select one add-on to see its description.
+addons-name-column = Name
+addons-version-column = Installed version
+addons-updated-column = Updated
+addons-updated-hint = Latest compatible release on AnkiWeb as of the last update check. A dash means no date is available.
+addons-status-column = Status
+addons-id-column = AnkiWeb ID
+addons-installed-status = Installed
+addons-available-status = Not installed
+addons-update-status = Update available
+addons-current-status = Up to date
+addons-manager-summary = Change the FSRS version for multiple presets before optimizing them. Formerly called Change FSRS Version for Presets.
+addons-search-summary = View statistics for cards matching a Browser search, with support for this fork’s FSRS 7 data.
+addons-helper-summary = Use FSRS scheduling tools adapted for this fork’s FSRS 7 behavior.
+addons-retention-summary = Set desired retention per card using ordered search rules, such as Frequency<1000.
+addons-presets-summary = Choose FSRS parameters for individual cards using search rules without changing their deck preset.
+addons-connect-summary = Connect external tools to this fork of Anki. This version recognizes the +fsrs7 version suffix.
