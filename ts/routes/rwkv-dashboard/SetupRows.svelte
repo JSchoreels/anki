@@ -6,7 +6,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     import * as tr from "@generated/ftl";
 
     export let rows: { key: string; label: string; current: string; target: string }[];
-    export let propose: (key: string, lines: string[]) => void;
+    export let apply: (key: string) => void;
 </script>
 
 {#each rows as row}
@@ -28,7 +28,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         {#if !match}
             <button
                 aria-label={tr.statisticsRwkvSetupSet() + " " + row.label}
-                on:click={() => propose(row.key, [row.label + " → " + row.target])}
+                on:click={() => apply(row.key)}
             >
                 {tr.statisticsRwkvSetupSet()}
             </button>

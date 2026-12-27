@@ -22,15 +22,15 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         refresh: number;
         approximate: boolean;
     }
-    type Field =
-        "maximum" | "minimum" | "reviews" | "seconds" | "retention" | "refresh";
-    const numericFields: Record<string, Field[]> = {
-        limits: ["maximum", "minimum"],
-        spacing: ["reviews", "seconds"],
-        retention: ["retention"],
-        refresh: ["refresh"],
-    };
-    type Values = Pick<Preset, Field>;
+    const numericFields = [
+        "maximum",
+        "minimum",
+        "reviews",
+        "seconds",
+        "retention",
+        "refresh",
+    ] as const;
+    type Values = Record<(typeof numericFields)[number], number | undefined>;
     type Draft = Partial<Values>;
     export type SetupDrafts = Map<string, Draft>;
 
@@ -46,6 +46,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             remaining: boolean;
         };
         suggestions: Record<string, number>;
+        undo: { id: string; scope: string; action: string } | null;
     }
 </script>
 
@@ -57,6 +58,8 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
     export let data: SetupData;
     export let scope: string;
+    export let showLimits: boolean;
+    export let showOptional: boolean;
     export let drafts: SetupDrafts;
     const settings = data.settings;
     const presets = settings.presets;
@@ -144,39 +147,21 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     $: selected = presets.filter((p) => scope === "all" || p.id === scope);
     $: preset = selected.length === 1 ? selected[0] : undefined;
     $: suggestion = data.suggestions[scope];
-    $: matchesLimits =
-        preset &&
-        preset.maximum === suggestion &&
-        preset.minimum === Math.round(suggestion / 2);
-    // Keep only unsaved fields. Fresh values from other edits and sync
-    // must still replace every untouched field when the tab reloads.
-    function remember(
-        p: Preset,
-        values: Values,
-        confirmation: typeof pending,
-    ): boolean {
-        const edits: Draft = {};
-        for (const [group, fields] of Object.entries(numericFields)) {
-            for (const [index, field] of fields.entries()) {
-                // Leaving the confirmation keeps its latest input. An explicit
-                // Cancel restores the values from the original form.
-                const value =
-                    confirmation?.key === group
-                        ? confirmation.values[index]
-                        : values[field];
-                if (value !== p[field]) {
-                    edits[field] = value;
-                }
-            }
-        }
-        if (Object.keys(edits).length) {
-            drafts.set(p.id, edits);
-            return true;
-        }
-        drafts.delete(p.id);
-        return false;
+    $: matchesLimits = preset && matches(preset);
+    function common<T>(selection: Preset[], read: (p: Preset) => T): T | undefined {
+        const first = read(selection[0]);
+        return selection.every((p) => read(p) === first) ? first : undefined;
     }
-    $: inputs = { ...(preset ?? presets[0]), ...drafts.get(scope) };
+    function numericValues(selection: Preset[]): Values {
+        const values = {} as Values;
+        for (const field of numericFields) {
+            values[field] = common(selection, (p) => p[field]);
+        }
+        return values;
+    }
+    // A blank mixed field is never copied from the first preset.
+    $: current = numericValues(selected);
+    $: inputs = { ...current, ...drafts.get(scope) };
     $: maximum = inputs.maximum;
     $: minimum = inputs.minimum;
     $: retention = inputs.retention;
@@ -184,164 +169,107 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     $: seconds = inputs.seconds;
     $: refresh = inputs.refresh;
     $: values = { maximum, minimum, retention, reviews, seconds, refresh };
-    $: rows = choices.map(({ key, label, target, read }) => {
-        const values = new Set(selected.map(read));
-        return {
-            key,
-            label,
-            target,
-            current:
-                values.size === 1 ? read(selected[0]) : tr.statisticsRwkvSetupMixed(),
-        };
-    });
+    function remember(key: string, values: Values, current: Values): Draft {
+        const edits: Draft = {};
+        for (const field of numericFields) {
+            if (values[field] !== current[field]) {
+                edits[field] = values[field];
+            }
+        }
+        if (Object.keys(edits).length) {
+            drafts.set(key, edits);
+        } else {
+            drafts.delete(key);
+        }
+        return edits;
+    }
+    $: edits = remember(scope, values, current);
+    $: rows = choices.map(({ key, label, target, read }) => ({
+        key,
+        label,
+        target,
+        current: common(selected, read) ?? tr.statisticsRwkvSetupMixed(),
+    }));
     $: noGap = selected.some((p) => !p.reviews && !p.seconds);
     $: changes = [...rows, ...shared].filter((row) => row.current !== row.target);
     $: options = [
-        ...(preset
-            ? [
-                  {
-                      key: "ignoreRepeats",
-                      label: tr.deckConfigSameDayReviewsIgnoreReviewLimit(),
-                      value: preset.ignoreRepeats,
-                  },
-                  {
-                      key: "approximate",
-                      label: tr.deckConfigRwkvReviewCandidateRefresh(),
-                      value: preset.approximate,
-                  },
-              ]
-            : []),
+        {
+            key: "ignoreRepeats",
+            label: tr.deckConfigSameDayReviewsIgnoreReviewLimit(),
+            value: common(selected, (p) => p.ignoreRepeats),
+            hint: tr.statisticsRwkvSetupRepeats(),
+            shared: false,
+        },
+        {
+            key: "approximate",
+            label: tr.deckConfigRwkvReviewCandidateRefresh(),
+            value: common(selected, (p) => p.approximate),
+            hint: tr.statisticsRwkvSetupApproximate(),
+            shared: false,
+        },
         {
             key: "ignoreNew",
             label: tr.deckConfigNewCardsIgnoreReviewLimit(),
             value: settings.ignoreNew,
+            hint: tr.statisticsRwkvSetupNew(),
+            shared: true,
         },
         {
             key: "remaining",
             label: tr.preferencesShowRemainingCardCount(),
             value: settings.remaining,
+            hint: tr.statisticsRwkvSetupCounts(),
+            shared: true,
         },
     ];
-    const valid = (value: number, min: number, max: number) =>
-        Number.isInteger(value) && value >= min && value <= max;
+    const valid = (value: number | undefined, min: number, max: number) =>
+        value !== undefined && Number.isInteger(value) && value >= min && value <= max;
+    const mixed = tr.statisticsRwkvSetupMixed();
+    const matches = (p: Preset) =>
+        p.maximum === data.suggestions[p.id] &&
+        p.minimum === Math.round(data.suggestions[p.id] / 2);
+    const canSuggest = presets.some((p) => data.suggestions[p.id] && !matches(p));
     let saving = false;
-    let pending:
-        | {
-              key: string;
-              values: number[];
-              lines: string[];
-              global: boolean;
-              local: boolean;
-              clears: boolean;
-          }
-        | undefined;
-    function propose(key: string, lines: string[], values: number[] = []) {
-        window.scrollTo(0, 0);
-        const bulk = key === "recommended";
-        const global =
-            shared.some((r) => r.key === key || (bulk && r.current !== r.target)) ||
-            preferences.some((r) => r.key === key) ||
-            ["remaining", "ignoreNew"].includes(key);
-        if (key === "instant" && !settings.machineLearning) {
-            lines.push(shared[0].label + " → " + on);
-        }
-        pending = {
-            key,
-            values,
-            lines,
-            global: global || (key === "instant" && !settings.machineLearning),
-            local:
-                !global ||
-                (bulk && (noGap || rows.some((r) => r.current !== r.target))),
-            clears: changes.some(
-                (r) =>
-                    ["learning", "relearning"].includes(r.key) &&
-                    (bulk || key === r.key),
-            ),
-        };
-    }
-    const bounds: Record<string, [number, number][]> = {
-        limits: [
-            [0, 9999],
-            [0, 9999],
-        ],
-        spacing: [
-            [0, 10000],
-            [0, 86400],
-        ],
-        retention: [[10, 99]],
-        refresh: [[1, 10000]],
-    };
-    function validValues(key: string, values: number[]): boolean {
-        return (
-            values.every((v, i) => valid(v, ...bounds[key][i])) &&
-            (key !== "limits" || values[1] <= values[0])
-        );
-    }
-    $: dirty = preset && remember(preset, values, pending);
-    $: canSave = pending && validValues(pending.key, pending.values);
-    function confirm() {
-        if (pending && canSave && !saving) {
+    function apply(key: string, args: (number | boolean | string | undefined)[] = []) {
+        if (!saving && !args.includes(undefined)) {
             saving = true;
-            bridgeCommand(
-                "rwkv:apply:" + JSON.stringify([scope, pending.key, pending.values]),
-            );
+            bridgeCommand("rwkv:apply:" + JSON.stringify([scope, key, args]));
         }
+    }
+    function undoLabel(
+        action: string,
+        scope: string,
+        options: { key: string; label: string }[],
+    ) {
+        const labels: Record<string, string> = {
+            recommended: tr.statisticsRwkvSetupApply(),
+            spacing: tr.deckConfigRwkvRepeatSpacingTitle(),
+            limits: tr.deckConfigDailyLimits(),
+            suggestions: tr.deckConfigDailyLimits(),
+            retention: tr.deckConfigDesiredRetention(),
+            refresh: tr.deckConfigRwkvReviewRefreshInterval(),
+        };
+        const label =
+            [...choices, ...shared, ...preferences, ...options].find(
+                (r) => r.key === action,
+            )?.label ?? labels[action];
+        const global =
+            [...shared, ...preferences].some((row) => row.key === action) ||
+            ["remaining", "ignoreNew"].includes(action);
+        const name =
+            scope === "all"
+                ? tr.statisticsRwkvSetupAll()
+                : presets.find((p) => p.id === scope)?.name;
+        return [label, global ? tr.statisticsRwkvSetupShared() : name]
+            .filter(Boolean)
+            .join(" · ");
     }
 </script>
 
-{#if pending}
-    <h2>{tr.statisticsRwkvSetupConfirm()}</h2>
-    {#if pending.local}
-        <p class:warning={selected.length > 1}>
-            {selected.length > 1
-                ? "⚠ " + tr.statisticsRwkvSetupMultiple()
-                : tr.statisticsRwkvSetupDecks()}
-            <b>{selected.map((p) => p.name).join(", ")}</b>
-        </p>
-    {/if}
-    {#if pending.global}
-        <p class="warning">
-            ⚠ {tr.statisticsRwkvSetupGlobal()}
-            <b>{presets.map((p) => p.name).join(", ")}</b>
-        </p>
-    {/if}
-    {#if pending.key === "limits" && preset && preset.decks > 1}
-        <p class="warning">⚠ {tr.statisticsRwkvSetupPerDeck()}</p>
-    {/if}
-    {#if pending.values.length}
-        <div class="fields">
-            {#each pending.values as _value, index}
-                <label>
-                    {pending.lines[index]}
-                    <input
-                        type="number"
-                        bind:value={pending.values[index]}
-                        min={bounds[pending.key][index][0]}
-                        max={bounds[pending.key][index][1]}
-                    />
-                </label>
-            {/each}
-        </div>
-        {#if !canSave}<p class="warning">{tr.statisticsRwkvSetupInvalid()}</p>{/if}
-    {:else}
-        <ul>
-            {#each pending.lines as line}<li>{line}</li>{/each}
-        </ul>
-    {/if}
-    {#if pending.clears}<p class="warning">{tr.statisticsRwkvSetupSteps()}</p>{/if}
-    <div class="bar">
-        <button disabled={saving} on:click={() => (pending = undefined)}>
-            {tr.actionsCancel()}
-        </button>
-        <button disabled={saving || !canSave} class="primary" on:click={confirm}>
-            {tr.actionsSave()}
-        </button>
-    </div>
-{:else}
-    <h2>{tr.statisticsRwkvSetupTitle()}</h2>
-    <p>{tr.statisticsRwkvSetupGuide()}</p>
-    <div class="bar">
+<h2>{tr.statisticsRwkvSetupTitle()}</h2>
+<p>{tr.statisticsRwkvSetupGuide()} {tr.statisticsRwkvSetupAuto()}</p>
+<fieldset disabled={saving}>
+    <div class="bar scope">
         <label>
             {tr.statisticsRwkvSetupScope()}
             <select bind:value={scope}>
@@ -351,32 +279,42 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     </option>{/if}
             </select>
         </label>
+        {#if scope === "all"}
+            <small class="warning">⚠ {tr.statisticsRwkvSetupMultiple()}</small>
+        {:else if presets.length > 1}
+            <button on:click={() => (scope = "all")}>
+                {tr.statisticsRwkvSetupAll()} ({presets.length})
+            </button>
+        {/if}
+    </div>
+    {#if preset}
+        <small>{tr.statisticsRwkvSetupDecks()}</small>
+    {:else}
+        <small class="preset-names">{presets.map((p) => p.name).join(", ")}</small>
+        <small>{tr.statisticsRwkvSetupPersonal()}</small>
+    {/if}
+    <div class="recommend">
         <button
             class="primary"
             disabled={!changes.length && !noGap}
-            on:click={() =>
-                propose("recommended", [
-                    ...changes.map((r) => r.label + " → " + r.target),
-                    ...(noGap
-                        ? [
-                              tr.deckConfigRwkvRepeatSpacingTitle() +
-                                  " → 60s (" +
-                                  selected
-                                      .filter((p) => !p.reviews && !p.seconds)
-                                      .map((p) => p.name)
-                                      .join(", ") +
-                                  ")",
-                          ]
-                        : []),
-                ])}
+            on:click={() => apply("recommended")}
         >
             {tr.statisticsRwkvSetupApply()}
         </button>
+        {#if shared.some((r) => r.current !== r.target)}
+            <small class="warning">{tr.statisticsRwkvSetupBulk()}</small>
+        {/if}
+        {#if changes.some((row) => ["learning", "relearning"].includes(row.key))}
+            <small class="warning">{tr.statisticsRwkvSetupSteps()}</small>
+        {/if}
+        {#if !settings.machineLearning && selected.some((p) => !p.instant)}
+            <small>{tr.statisticsRwkvSetupInstant()}</small>
+        {/if}
     </div>
-    {#if dirty}<p class="warning" role="status">
+    {#if Object.keys(edits).length}<p class="warning" role="status">
             {tr.statisticsRwkvSetupUnsaved()}
         </p>{/if}
-    <SetupRows {rows} {propose} />
+    <SetupRows {rows} {apply} />
     <div class="row">
         <span
             role="img"
@@ -393,160 +331,261 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             <small>{tr.statisticsRwkvSetupSpacing()}</small>
         </div>
     </div>
-    {#if preset}
-        <div class="fields">
-            <label>
-                {tr.deckConfigRwkvReviewMinInterveningReviews()}
-                <input type="number" min="0" max="10000" bind:value={reviews} />
-            </label>
-            <label>
-                {tr.deckConfigRwkvReviewMinElapsedSecs()}
-                <input type="number" min="0" max="86400" bind:value={seconds} />
-            </label>
-            <button
-                disabled={!valid(reviews, 0, 10000) ||
-                    !valid(seconds, 0, 86400) ||
-                    (reviews === preset.reviews && seconds === preset.seconds)}
-                on:click={() =>
-                    propose(
-                        "spacing",
-                        [
-                            tr.deckConfigRwkvReviewMinInterveningReviews(),
-                            tr.deckConfigRwkvReviewMinElapsedSecs(),
-                        ],
-                        [reviews, seconds],
-                    )}
-            >
-                {tr.statisticsRwkvSetupSet()}
-            </button>
+    <div class="fields">
+        <label>
+            {tr.deckConfigRwkvReviewMinInterveningReviews()}
+            <input
+                type="number"
+                min="0"
+                max="10000"
+                placeholder={current.reviews === undefined ? mixed : ""}
+                bind:value={reviews}
+            />
+        </label>
+        <label>
+            {tr.deckConfigRwkvReviewMinElapsedSecs()}
+            <input
+                type="number"
+                min="0"
+                max="86400"
+                placeholder={current.seconds === undefined ? mixed : ""}
+                bind:value={seconds}
+            />
+        </label>
+        <button
+            disabled={!valid(reviews, 0, 10000) ||
+                !valid(seconds, 0, 86400) ||
+                !("reviews" in edits || "seconds" in edits)}
+            on:click={() => apply("spacing", [reviews, seconds])}
+        >
+            {tr.statisticsRwkvSetupSet()}
+        </button>
+    </div>
+
+    <div class="bar limits">
+        <h3>{tr.deckConfigDailyLimits()}</h3>
+        <button aria-expanded={showLimits} on:click={() => (showLimits = !showLimits)}>
+            {showLimits
+                ? tr.statisticsRwkvSetupHideLimits()
+                : tr.statisticsRwkvSetupShowLimits()}
+        </button>
+    </div>
+    {#if showLimits}
+        <div class="table-wrap">
+            <table aria-label={tr.deckConfigDailyLimits()}>
+                <thead>
+                    <tr>
+                        <th>{tr.statisticsRwkvSetupScope()}</th>
+                        <th>{tr.statisticsRwkvSetupDeckCount()}</th>
+                        <th>{tr.schedulingMaximumReviewsday()}</th>
+                        <th>{tr.deckConfigRwkvReviewMinimumReviewsPerDay()}</th>
+                        <th>{tr.statisticsRwkvSetupSuggested()}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {#each presets as p}
+                        {@const max = data.suggestions[p.id]}
+                        <tr class:selected={scope === p.id}>
+                            <th scope="row">
+                                <button on:click={() => (scope = p.id)}>
+                                    {p.name}
+                                </button>
+                            </th>
+                            <td>{p.decks}</td>
+                            <td>{p.maximum}</td>
+                            <td>{p.minimum}</td>
+                            <td>{max ? max + " / " + Math.round(max / 2) : "—"}</td>
+                        </tr>
+                    {/each}
+                </tbody>
+            </table>
         </div>
     {/if}
-    <h3>{tr.deckConfigDailyLimits()}</h3>
-    {#if preset}
-        <p>{tr.statisticsRwkvSetupLimits()}</p>
-        {#if preset.decks > 1}
-            <p class="warning">⚠ {tr.statisticsRwkvSetupPerDeck()}</p>
-        {/if}
-        <div class="fields">
-            <label>
-                {tr.schedulingMaximumReviewsday()}
-                <input type="number" min="0" max="9999" bind:value={maximum} />
-            </label>
-            <label>
-                {tr.deckConfigRwkvReviewMinimumReviewsPerDay()}
-                <input type="number" min="0" max={maximum} bind:value={minimum} />
-            </label>
-            <button
-                disabled={!valid(maximum, 0, 9999) ||
-                    !valid(minimum, 0, maximum) ||
-                    (minimum === preset.minimum && maximum === preset.maximum)}
-                on:click={() =>
-                    propose(
-                        "limits",
-                        [
-                            tr.schedulingMaximumReviewsday(),
-                            tr.deckConfigRwkvReviewMinimumReviewsPerDay(),
-                        ],
-                        [maximum, minimum],
-                    )}
+    <p>{tr.statisticsRwkvSetupLimits()}</p>
+    {#if selected.some((p) => p.decks > 1)}
+        <p class="warning">⚠ {tr.statisticsRwkvSetupPerDeck()}</p>
+    {/if}
+    <div class="fields">
+        <label>
+            {tr.schedulingMaximumReviewsday()}
+            <input
+                type="number"
+                min="0"
+                max="9999"
+                placeholder={current.maximum === undefined ? mixed : ""}
+                bind:value={maximum}
+            />
+        </label>
+        <label>
+            {tr.deckConfigRwkvReviewMinimumReviewsPerDay()}
+            <input
+                type="number"
+                min="0"
+                max={maximum ?? 9999}
+                placeholder={current.minimum === undefined ? mixed : ""}
+                bind:value={minimum}
+            />
+        </label>
+        <button
+            disabled={!valid(maximum, 0, 9999) ||
+                !valid(minimum, 0, maximum ?? 9999) ||
+                !("minimum" in edits || "maximum" in edits)}
+            on:click={() => apply("limits", [maximum, minimum])}
+        >
+            {tr.statisticsRwkvSetupSet()}
+        </button>
+    </div>
+    {#if (maximum !== undefined && !valid(maximum, 0, 9999)) || (minimum !== undefined && !valid(minimum, 0, maximum ?? 9999))}<p
+            class="warning"
+        >
+            {tr.statisticsRwkvSetupInvalid()}
+        </p>{/if}
+    {#if suggestion}
+        <div class="bar hint">
+            <span
+                class="mark"
+                role="img"
+                class:warning={!matchesLimits}
+                aria-label={matchesLimits
+                    ? tr.statisticsRwkvSetupMatch()
+                    : tr.statisticsRwkvSetupWarning()}
             >
-                {tr.statisticsRwkvSetupSet()}
+                {matchesLimits ? "✓" : "⚠"}
+            </span>
+            <span>{tr.statisticsRwkvSetupHistory()}</span>
+            <button
+                on:click={() => {
+                    maximum = suggestion;
+                    minimum = Math.round(suggestion / 2);
+                }}
+            >
+                {tr.statisticsRwkvSetupUse()} · {suggestion} / {Math.round(
+                    suggestion / 2,
+                )}
             </button>
         </div>
-        {#if !valid(maximum, 0, 9999) || !valid(minimum, 0, maximum)}<p class="warning">
-                {tr.statisticsRwkvSetupInvalid()}
-            </p>{/if}
-        {#if suggestion}
-            <div class="bar hint">
-                <span
-                    class="mark"
-                    role="img"
-                    class:warning={!matchesLimits}
-                    aria-label={matchesLimits
-                        ? tr.statisticsRwkvSetupMatch()
-                        : tr.statisticsRwkvSetupWarning()}
-                >
-                    {matchesLimits ? "✓" : "⚠"}
-                </span>
-                <span>{tr.statisticsRwkvSetupHistory()}</span>
-                <button
-                    on:click={() => {
-                        maximum = suggestion;
-                        minimum = Math.round(suggestion / 2);
-                    }}
-                >
-                    {tr.statisticsRwkvSetupUse()} · {suggestion} / {Math.round(
-                        suggestion / 2,
-                    )}
-                </button>
-            </div>
-        {:else}
-            <p>{tr.statisticsRwkvSetupNoHistory()}</p>
-        {/if}
-        <div class="fields">
-            <label>
-                {tr.deckConfigDesiredRetention()} (%)
-                <input type="number" min="10" max="99" bind:value={retention} />
-            </label>
-            <button
-                disabled={!valid(retention, 10, 99) || retention === preset.retention}
-                on:click={() =>
-                    propose(
-                        "retention",
-                        [tr.deckConfigDesiredRetention() + " (%)"],
-                        [retention],
-                    )}
-            >
-                {tr.statisticsRwkvSetupSet()}
+    {:else if !preset && Object.keys(data.suggestions).length}
+        <div class="bar hint">
+            <span>
+                {tr.statisticsRwkvSetupHistory()}
+                {tr.statisticsRwkvSetupSkipEmpty()}
+            </span>
+            <button disabled={!canSuggest} on:click={() => apply("suggestions")}>
+                {tr.statisticsRwkvSetupApplyLimits()}
             </button>
         </div>
-        <p>{tr.statisticsRwkvSetupRetention()}</p>
     {:else}
-        <p>{tr.statisticsRwkvSetupPersonal()}</p>
+        <p>{tr.statisticsRwkvSetupNoHistory()}</p>
     {/if}
+    <div class="fields">
+        <label>
+            {tr.deckConfigDesiredRetention()} (%)
+            <input
+                type="number"
+                min="10"
+                max="99"
+                placeholder={current.retention === undefined ? mixed : ""}
+                bind:value={retention}
+            />
+        </label>
+        <button
+            disabled={!valid(retention, 10, 99) || !("retention" in edits)}
+            on:click={() => apply("retention", [retention])}
+        >
+            {tr.statisticsRwkvSetupSet()}
+        </button>
+    </div>
+    <p>{tr.statisticsRwkvSetupRetention()}</p>
     <h3>{tr.statisticsRwkvSetupShared()}</h3>
     <p>{tr.statisticsRwkvSetupGlobal()}</p>
-    <SetupRows rows={shared} {propose} />
+    <SetupRows rows={shared} {apply} />
     <h3>{tr.statisticsRwkvSetupPreferences()}</h3>
-    <SetupRows rows={preferences} {propose} />
-    <details>
+    <SetupRows rows={preferences} {apply} />
+    <details bind:open={showOptional}>
         <summary>{tr.statisticsRwkvSetupOptional()}</summary>
         {#each options as option}
             <div class="row">
-                <div>{option.label}</div>
-                <button
-                    aria-pressed={option.value}
-                    on:click={() =>
-                        propose(option.key, [
-                            option.label + " → " + toggle(!option.value),
-                        ])}
+                <span
+                    class="mark"
+                    class:info={!option.value}
+                    role="img"
+                    aria-label={option.value
+                        ? tr.statisticsRwkvSetupMatch()
+                        : tr.statisticsRwkvSetupInfo()}
                 >
-                    {toggle(option.value)}
-                </button>
+                    {option.value ? "✓" : "ⓘ"}
+                </span>
+                <div>
+                    {option.label}
+                    {#if option.value === undefined}<small>{mixed}</small>{/if}
+                    {#if option.shared}<small>
+                            {tr.statisticsRwkvSetupShared()}
+                        </small>{/if}
+                    {#if !option.value}<small class="info">{option.hint}</small>{/if}
+                </div>
+                {#each [true, false] as enabled}
+                    <button
+                        aria-label={option.label + " · " + toggle(enabled)}
+                        aria-pressed={option.value === enabled}
+                        disabled={option.value === enabled}
+                        on:click={() =>
+                            apply(option.key, option.shared ? [] : [enabled])}
+                    >
+                        {toggle(enabled)}
+                    </button>
+                {/each}
             </div>
         {/each}
-        <p>{tr.statisticsRwkvSetupCounts()}</p>
-        {#if preset}
-            <div class="fields">
-                <label>
-                    {tr.deckConfigRwkvReviewRefreshInterval()}
-                    <input type="number" min="1" max="10000" bind:value={refresh} />
-                </label>
-                <button
-                    disabled={!valid(refresh, 1, 10000) || refresh === preset.refresh}
-                    on:click={() =>
-                        propose(
-                            "refresh",
-                            [tr.deckConfigRwkvReviewRefreshInterval()],
-                            [refresh],
-                        )}
-                >
-                    {tr.statisticsRwkvSetupSet()}
-                </button>
-            </div>
-            <p>{tr.statisticsRwkvSetupSpeed()}</p>
-        {/if}
+        <div class="fields">
+            <span
+                class="mark"
+                class:info={current.refresh !== 1}
+                role="img"
+                aria-label={current.refresh === 1
+                    ? tr.statisticsRwkvSetupMatch()
+                    : tr.statisticsRwkvSetupInfo()}
+            >
+                {current.refresh === 1 ? "✓" : "ⓘ"}
+            </span>
+            <label>
+                {tr.deckConfigRwkvReviewRefreshInterval()}
+                <input
+                    type="number"
+                    min="1"
+                    max="10000"
+                    placeholder={current.refresh === undefined ? mixed : ""}
+                    bind:value={refresh}
+                />
+            </label>
+            <button
+                disabled={!valid(refresh, 1, 10000) || !("refresh" in edits)}
+                on:click={() => apply("refresh", [refresh])}
+            >
+                {tr.statisticsRwkvSetupSet()}
+            </button>
+        </div>
+        <small class:info={current.refresh !== 1}>
+            {tr.statisticsRwkvSetupSpeed()}
+        </small>
     </details>
+</fieldset>
+{#if saving || data.undo}
+    <div class="bar undo" role="status">
+        {#if saving}
+            {tr.statisticsRwkvSetupSaving()}
+        {:else if data.undo}
+            <span>
+                {tr.statisticsRwkvSetupSaved()} · {undoLabel(
+                    data.undo.action,
+                    data.undo.scope,
+                    options,
+                )}
+            </span>
+            <button on:click={() => apply("undo", [data.undo?.id])}>
+                {tr.statisticsRwkvSetupUndo()}
+            </button>
+        {/if}
+    </div>
 {/if}
 
 <style>
@@ -624,10 +663,89 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     summary {
         cursor: pointer;
     }
-    li {
-        margin-bottom: 0.4rem;
+    fieldset {
+        border: 0;
+        padding: 0;
+        margin: 0;
+        min-width: 0;
     }
-    b {
+    /* Leave room for the sticky scope and undo bars on keyboard navigation. */
+    fieldset :global(:is(input, button, select, summary)) {
+        scroll-margin-block: 5rem;
+    }
+    .scope,
+    .undo {
+        position: sticky;
+        background: var(--canvas);
+        padding: 0.7rem 0;
+        z-index: 1;
+    }
+    .scope {
+        top: 0;
+        border-bottom: 1px solid var(--border-subtle);
+    }
+    .undo {
+        bottom: 0;
+        border-top: 1px solid var(--border-subtle);
+        color: var(--rwkv-positive);
         overflow-wrap: anywhere;
+    }
+    .recommend,
+    .limits {
+        margin-top: 1rem;
+    }
+    .recommend small {
+        margin-top: 0.35rem;
+    }
+    .limits h3 {
+        margin: 0;
+    }
+    .table-wrap {
+        overflow-x: auto;
+    }
+    table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 0.9rem;
+    }
+    td,
+    th {
+        text-align: end;
+        padding: 0.5rem;
+        border-bottom: 1px solid var(--border-subtle);
+    }
+    th:first-child {
+        text-align: start;
+        overflow-wrap: anywhere;
+    }
+    .selected,
+    button[aria-pressed="true"] {
+        background: color-mix(in srgb, var(--rwkv-blue) 12%, transparent);
+    }
+    .info,
+    button[aria-pressed="true"] {
+        color: var(--rwkv-blue);
+    }
+    button[aria-pressed="true"] {
+        opacity: 1;
+    }
+    .preset-names {
+        max-height: 4.5em;
+        overflow: auto;
+        overflow-wrap: anywhere;
+    }
+    .fields label {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .scope small {
+        flex: 1 1 15rem;
+        text-align: end;
+    }
+    .scope select {
+        max-width: min(45vw, 22rem);
+    }
+    .undo span {
+        flex: 1 1 12rem;
     }
 </style>

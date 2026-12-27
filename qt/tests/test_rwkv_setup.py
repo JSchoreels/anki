@@ -26,7 +26,7 @@ def col(tmp_path: Path) -> Iterator[Collection]:
         collection.close()
 
 
-def change(col: Collection, scope: str, action: str, *values: int) -> None:
+def change(col: Collection, scope: str, action: str, *values: int | str) -> None:
     apply_setup(col, read_setup(col), json.dumps([scope, action, values]))
 
 
@@ -67,9 +67,9 @@ def test_preferences_and_optional_settings_are_independent(col: Collection) -> N
         before, ahead=0, intervals=False, remaining=False
     )
     change(col, "1", "refresh", 5)
-    change(col, "1", "approximate")
+    change(col, "1", "approximate", True)
     change(col, "1", "ignoreNew")
-    change(col, "1", "ignoreRepeats")
+    change(col, "1", "ignoreRepeats", True)
     result = read_setup(col)["settings"]
     assert result["ignoreNew"]
     assert result["presets"][0] == dict(
@@ -87,7 +87,7 @@ def test_refuse_stale_scope_and_invalid_limits(col: Collection) -> None:
     with pytest.raises(ValueError):
         change(col, "1", "limits", 50, 51)
     with pytest.raises(ValueError):
-        change(col, "all", "limits", 50, 25)
+        change(col, "all", "limits", 50, 55)
     assert read_setup(col) == current
 
 
@@ -150,3 +150,97 @@ def test_other_preset_save_does_not_reactivate_default_deck_limits(
     assert after.review_today_active == after.new_today_active == active
     if active:
         assert after == before
+
+
+def test_apply_all_and_restore_different_presets(col: Collection) -> None:
+    other = str(col.decks.add_config_returning_id("French"))
+    change(col, other, "limits", 321, 71)
+    change(col, other, "ignoreRepeats", True)
+    change(col, "all", "ignoreRepeats", True)
+    change(col, "all", "spacing", 3, 60)
+    change(col, "all", "refresh", 7)
+    before = read_setup(col)["settings"]
+    for preset in before["presets"]:
+        assert preset["ignoreRepeats"] and preset["refresh"] == 7
+        assert (preset["reviews"], preset["seconds"]) == (3, 60)
+    change(col, "all", "limits", 220, 110)
+    saved = read_setup(col)
+    for preset in saved["settings"]["presets"]:
+        assert (preset["maximum"], preset["minimum"]) == (220, 110)
+    change(col, "all", "undo", saved["undo"]["id"])
+    assert read_setup(col)["settings"] == before
+    assert read_setup(col)["undo"] is None
+
+
+@pytest.mark.parametrize(
+    "action", ["recommended", "ahead", "remaining", "intervals", "retention"]
+)
+def test_restore_after_reopening_collection(col: Collection, action: str) -> None:
+    before = read_setup(col)["settings"]
+    change(col, "all", action, *([87] if action == "retention" else []))
+    col.close()
+    col.reopen()
+    saved = read_setup(col)
+    assert saved["settings"] != before
+    change(col, "1", "undo", saved["undo"]["id"])
+    assert read_setup(col)["settings"] == before
+
+
+def test_suggestions_use_each_presets_history_and_skip_empty(
+    col: Collection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    french = str(col.decks.add_config_returning_id("French"))
+    empty = str(col.decks.add_config_returning_id("Empty"))
+    change(col, empty, "limits", 333, 25)
+    monkeypatch.setattr(
+        "aqt.rwkv.setup.suggested_limits", lambda *_: {"1": 101, french: 200}
+    )
+    change(col, "all", "suggestions")
+    assert {
+        p["id"]: (p["maximum"], p["minimum"])
+        for p in read_setup(col)["settings"]["presets"]
+    } == {"1": (101, 51), french: (200, 100), empty: (333, 25)}
+
+
+def test_undo_rejects_stale_changes_and_broken_files(col: Collection) -> None:
+    change(col, "1", "limits", 220, 110)
+    saved = read_setup(col)
+    token = saved["undo"]["id"]
+    change(col, "1", "limits", 221, 110)
+    with pytest.raises(ValueError, match="Settings changed"):
+        change(col, "1", "undo", token)
+    col.undo()
+    assert read_setup(col)["undo"] is None
+    Path(col.path).with_suffix(".rwkv-setup-undo.json").write_text("{")
+    assert read_setup(col)["undo"] is None
+    assert read_setup(col)["settings"] == saved["settings"]
+
+
+def test_failed_apply_keeps_previous_undo(
+    col: Collection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    change(col, "1", "limits", 123, 45)
+    saved = read_setup(col)
+    monkeypatch.setattr(
+        col.decks, "update_deck_configs", Mock(side_effect=RuntimeError("busy"))
+    )
+    with pytest.raises(RuntimeError, match="busy"):
+        change(col, "1", "recommended")
+    assert read_setup(col) == saved
+
+
+def test_noop_does_not_replace_undo_and_unrelated_deck_changes_survive(
+    col: Collection,
+) -> None:
+    change(col, "1", "limits", 123, 45)
+    saved = read_setup(col)
+    change(col, "all", "limits", 123, 45)
+    assert read_setup(col) == saved
+    deck = col.decks.get(DeckId(1))
+    assert deck
+    deck["reviewLimit"] = 73
+    col.decks.update_dict(deck)
+    change(col, "1", "undo", saved["undo"]["id"])
+    deck = col.decks.get(DeckId(1))
+    assert deck and deck["reviewLimit"] == 73
+    assert read_setup(col)["settings"]["presets"][0]["maximum"] == 200

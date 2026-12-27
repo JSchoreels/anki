@@ -362,7 +362,6 @@ test("setup preserves edited groups across saves, navigation and stale settings"
     await page.getByRole("button", { name: /Use suggestion/ }).click();
     await retention.fill("88");
     await retention.locator("../..").getByRole("button").click();
-    await page.getByRole("button", { name: "Save" }).click();
     await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"1\",\"retention\",[88]]");
     setup.settings.presets[0].retention = 88;
     await send(page, { setup });
@@ -379,10 +378,9 @@ test("setup preserves edited groups across saves, navigation and stale settings"
     await page.getByRole("combobox").selectOption("1");
     await expect(retention).toHaveValue("87");
     await expect(maximum).toHaveValue("171");
-    await maximum.locator("../..").getByRole("button").click();
     await expect(page.getByText(/each deck separately/)).toBeVisible();
     await minimum.fill("73");
-    await page.getByRole("button", { name: "Save" }).click();
+    await maximum.locator("../..").getByRole("button").click();
     // A conflicting save reloads the actual values without accepting this edit.
     await send(page, { setup });
     await expect(minimum).toHaveValue("73");
@@ -391,22 +389,55 @@ test("setup preserves edited groups across saves, navigation and stale settings"
     await expect(minimum).toHaveValue("73");
 });
 
-test("setup remembers a confirmation edit when opening diagnostics before Save", async ({ page }) => {
-    await send(page, { showSetup: true });
-    await send(page, { setup: setupFixture() });
-    await page.getByRole("button", { name: /Use suggestion/ }).click();
-    const minimum = page.getByLabel("Minimum reviews per day");
-    await minimum.locator("../..").getByRole("button").click();
-    await minimum.fill("73");
-    await send(page, { report: "Example" });
-    await page.getByRole("button", { name: "Back to dashboard" }).click();
-    await expect(minimum).toHaveValue("73");
-    await minimum.locator("../..").getByRole("button").click();
-    await minimum.fill("74");
-    await page.getByRole("button", { name: "Cancel" }).click();
-    await expect(minimum).toHaveValue("73");
-    expect((await calls(page)).some(call => call.startsWith("rwkv:apply:"))).toBe(false);
-});
+test(
+    "setup compares saved limits and applies suggestions without a confirmation screen",
+    async ({ page }, testInfo) => {
+        const setup = setupFixture();
+        await send(page, { showSetup: true });
+        await send(page, { setup });
+        await page.getByRole("button", { name: "Show limits by preset" }).click();
+        const table = page.getByRole("table");
+        await expect(table.getByRole("row")).toHaveCount(3);
+        await expect(table.getByRole("row", { name: /Default/ })).toContainText("171 / 86");
+        await table.getByRole("button", { name: "French" }).click();
+        await expect(page.getByRole("combobox")).toHaveValue("2");
+        await expect(page.getByText(/No answers in the last/)).toBeVisible();
+        await page.getByRole("button", { name: /All presets/ }).click();
+        await expect(page.getByText(/changes multiple presets/)).toBeVisible();
+        await expect(page.getByText("Default, French")).toBeVisible();
+        await expect(page.getByText(/Presets without history/)).toBeVisible();
+        await page.getByRole("button", { name: /Apply each preset/ }).click();
+        await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"all\",\"suggestions\",[]]");
+        Object.assign(setup.settings.presets[0], { maximum: 171, minimum: 86 });
+        await send(page, { setup: { ...setup, undo: { id: "token", scope: "all", action: "suggestions" } } });
+        await expect(table).toBeVisible();
+        const maximum = page.getByLabel("Maximum reviews/day");
+        const minimum = page.getByLabel("Minimum reviews per day");
+        await expect(maximum).toHaveValue("");
+        await expect(maximum).toHaveAttribute("placeholder", "Mixed");
+        await maximum.fill("123");
+        await expect(maximum.locator("../..").getByRole("button")).toBeDisabled();
+        await minimum.fill("62");
+        await expect(maximum.locator("../..").getByRole("button")).toBeEnabled();
+        await expect(page.getByText(/changes multiple presets/)).toBeInViewport();
+        await maximum.focus();
+        await page.keyboard.press("Tab");
+        await expect(minimum).toBeFocused();
+        await expect.poll(() =>
+            minimum.evaluate((field) => {
+                const bar = document.querySelector(".undo")!;
+                return field.getBoundingClientRect().bottom <= bar.getBoundingClientRect().top;
+            })
+        ).toBe(true);
+        await page.screenshot({ path: testInfo.outputPath("setup-limits.png") });
+        await page.getByRole("button", { name: "Undo last change" }).click();
+        await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"all\",\"undo\",[\"token\"]]");
+        await send(page, { setup: setupFixture() });
+        await expect(page.getByRole("button", { name: "Undo last change" })).toBeHidden();
+        await maximum.locator("../..").getByRole("button").click();
+        await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"all\",\"limits\",[123,62]]");
+    },
+);
 
 test("setup restores the remaining preset after All presets disappears", async ({ page }) => {
     const setup = setupFixture();
@@ -415,7 +446,7 @@ test("setup restores the remaining preset after All presets disappears", async (
     const maximum = page.getByLabel("Maximum reviews/day");
     await maximum.fill("125");
     await page.getByRole("combobox").selectOption("all");
-    await expect(maximum).toBeHidden();
+    await expect(maximum).toHaveValue("200");
     setup.settings.presets.pop();
     await send(page, { setup });
     await expect(page.getByRole("combobox")).toHaveValue("1");
@@ -423,36 +454,59 @@ test("setup restores the remaining preset after All presets disappears", async (
     await expect(page.getByRole("button", { name: /Use suggestion/ })).toBeVisible();
 });
 
-test("setup reviews personal limits and warns before a multi-preset save", async ({ page }) => {
+test("setup validates limits and warns inline before applying recommendations", async ({ page }, testInfo) => {
     const setup = setupFixture();
     await send(page, { showSetup: true, status: { ...status, state: "disabled" } });
     await expect.poll(() => calls(page)).toContain("rwkv:setup");
     await send(page, { setup });
     await expect(page.getByRole("button", { name: "Setup", exact: true })).toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByLabel("Matches recommendation")).toHaveCount(2);
-    await expect(page.getByLabel("Differs from recommendation")).toHaveCount(10);
+    await expect(page.getByRole("img", { name: "Matches recommendation" })).toHaveCount(2);
+    await expect(page.getByRole("img", { name: "Differs from recommendation" })).toHaveCount(10);
     await page.getByRole("button", { name: /Use suggestion/ }).click();
     const maximum = page.getByLabel("Maximum reviews/day");
     const minimum = page.getByLabel("Minimum reviews per day");
     await expect(maximum).toHaveValue("171");
     await expect(minimum).toHaveValue("86");
-    await maximum.locator("../..").getByRole("button").click();
     await minimum.fill("172");
-    await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
+    const set = maximum.locator("../..").getByRole("button");
+    await expect(set).toBeDisabled();
     await minimum.fill("75");
-    await page.getByRole("button", { name: "Save" }).click();
+    await set.click();
     await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"1\",\"limits\",[171,75]]");
     await send(page, { setup });
-    await page.getByRole("combobox").selectOption("2");
-    await expect(page.getByText(/No answers in the last/)).toBeVisible();
     await page.getByRole("combobox").selectOption("all");
-    await page.getByRole("button", { name: /Review recommended/ }).click();
-    await expect(page.getByText(/changes multiple presets/)).toContainText("Default, French");
-    await expect(page.getByText(/entire collection/)).toBeVisible();
+    await expect(page.getByText(/changes multiple presets/)).toBeVisible();
+    await expect(page.getByText("Default, French")).toBeVisible();
+    await expect(page.getByText(/also enables machine learning, skips/)).toBeVisible();
     await expect(page.getByText(/Clearing steps/)).toBeVisible();
-    await page.getByRole("button", { name: "Cancel" }).click();
-    expect((await calls(page)).filter(call => call.startsWith("rwkv:apply:"))).toHaveLength(1);
-    await page.getByRole("button", { name: /Review recommended/ }).click();
-    await page.getByRole("button", { name: "Save" }).click();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({ path: testInfo.outputPath("setup-all.png") });
+    await page.getByRole("button", { name: /Apply recommended/ }).click();
     await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"all\",\"recommended\",[]]");
+    await expect(page.getByRole("button", { name: /Apply recommended/ })).toBeDisabled();
 });
+
+test(
+    "optional recommendations are informational and mixed switches set an explicit value",
+    async ({ page }, testInfo) => {
+        const setup = setupFixture();
+        setup.settings.presets[1].approximate = true;
+        await send(page, { showSetup: true });
+        await send(page, { setup });
+        await page.getByRole("button", { name: /All presets/ }).click();
+        await page.getByText("Optional settings").click();
+        await expect(page.getByRole("img", { name: "Optional recommendation" })).toHaveCount(3);
+        await expect(page.getByText(/checking fewer cards/)).toBeVisible();
+        await page.getByRole("button", { name: /approximate queue updates · On/ }).click();
+        await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"all\",\"approximate\",[true]]");
+        setup.settings.presets[0].approximate = true;
+        await send(page, { setup: { ...setup, undo: { id: "token", scope: "all", action: "approximate" } } });
+        await expect(page.getByText(/checking fewer cards/)).toBeHidden();
+        await expect(page.getByRole("button", { name: /approximate queue updates · On/ })).toHaveAttribute(
+            "aria-pressed",
+            "true",
+        );
+        await page.getByRole("button", { name: /approximate queue updates · Off/ }).scrollIntoViewIfNeeded();
+        await page.screenshot({ path: testInfo.outputPath("setup-optional.png") });
+    },
+);

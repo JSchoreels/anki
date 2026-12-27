@@ -50,6 +50,8 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     let setup: SetupData | undefined;
     let setupFailed = false;
     let scope = "";
+    let showLimits = false;
+    let showOptional = false;
     const drafts: SetupDrafts = new Map();
     function selectTab(next: Tab): void {
         tab = next;
@@ -204,7 +206,13 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     </button>
                 {:else if setup}
                     {#key setup}
-                        <Setup data={setup} bind:scope {drafts} />
+                        <Setup
+                            data={setup}
+                            bind:scope
+                            bind:showLimits
+                            bind:showOptional
+                            {drafts}
+                        />
                     {/key}
                 {:else}
                     {tr.statisticsRwkvSetupLoading()}
