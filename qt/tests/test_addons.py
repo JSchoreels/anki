@@ -2,6 +2,7 @@
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
 import io
+import json
 import os.path
 from collections.abc import Callable
 from concurrent.futures import Future
@@ -17,6 +18,7 @@ import anki.lang
 import aqt.addons
 from anki.collection import AddonInfo
 from aqt import gui_hooks
+from aqt.addon_browser import Description
 from aqt.addons import (
     AddonManager,
     ChooseAddonsToUpdateDialog,
@@ -36,8 +38,13 @@ from aqt.qt import (
     QDialog,
     QDialogButtonBox,
     QEventLoop,
+    QImage,
+    QItemSelectionModel,
+    QListWidget,
     Qt,
+    QTextDocument,
     QTimer,
+    QUrl,
     QWidget,
 )
 from aqt.taskman import TaskManager
@@ -547,9 +554,8 @@ def test_update_list_keeps_app_style_elsewhere(qapp, monkeypatch):
     assert addons_list.style() is QApplication.style()
 
 
-def test_addon_browser_preserves_selection_and_local_help(
-    app, addon_manager, monkeypatch, tmp_path
-):
+@pytest.fixture
+def browser_manager(app, addon_manager, monkeypatch, tmp_path):
     anki.lang.set_lang("en")
     addon_manager.mw.pm.profile = {}
     addon_manager.mw.pm.meta = {}
@@ -559,18 +565,24 @@ def test_addon_browser_preserves_selection_and_local_help(
         folder.mkdir()
         (folder / "__init__.py").touch()
         (folder / "meta.json").write_text('{"name":"' + name + '"}')
-    folder = tmp_path / "1542952656"
-    (folder / "README.md").write_text("# Instructions\n\n**Local** help")
-    (folder / "config.md").write_text("Config help")
-    addon_manager.web_dates["1542952656"] = 1700000000
     monkeypatch.setattr(aqt.dialogs, "markClosed", lambda _: None)
     window = QWidget()
     addon_manager.mw = window
     window.pm = aqt.mw.pm
     window.taskman = MagicMock()
+    return addon_manager
+
+
+def test_addon_browser_preserves_selection_and_local_help(browser_manager, tmp_path):
+    addon_manager = browser_manager
+    window = addon_manager.mw
+    folder = tmp_path / "1542952656"
+    (folder / "README.md").write_text("# Instructions\n\n**Local** help")
+    (folder / "config.md").write_text("Config help")
+    addon_manager.web_dates["1542952656"] = 1700000000
     dialog = aqt.addons.AddonsDialog(addon_manager)
     try:
-        table = dialog.form.addonList
+        table = dialog.form.addonTable
         table.sortItems(0, Qt.SortOrder.DescendingOrder)
         table.selectRow(0)
         assert dialog.selectedAddons() == ["1542952656"]
@@ -594,6 +606,7 @@ def test_addon_browser_preserves_selection_and_local_help(
         receive(dates)
         assert sorted(recommended.selected_ids()) == sorted(ids)
         assert addon_manager.web_dates["1635024181"] == 1700000000
+        assert "1542952656" not in addon_manager.web_dates
         assert AddonManager(aqt.mw).web_dates["1635024181"] == 1700000000
         recommended.reject()
         late = Future()
@@ -601,4 +614,183 @@ def test_addon_browser_preserves_selection_and_local_help(
         receive(late)
         assert addon_manager.web_dates["1635024181"] == 1700000000
     finally:
+        dialog.reject()
+
+
+def test_package_markdown_tables_without_local_images(app, tmp_path):
+    image = QImage(320, 340, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.red)
+    path = tmp_path / "private.png"
+    assert image.save(str(path))
+    url = QUrl.fromLocalFile(str(path))
+    (tmp_path / "README.md").write_text(
+        f"| A | B |\n|---|---|\n| 1 | 2 |\n\n![image]({url.toString()})"
+    )
+    preview = Description()
+    preview.show_help(tmp_path, "")
+    preview.show()
+    try:
+        preview.grab()
+        assert "<table" in preview.toHtml()
+        resource = preview.document().resource(
+            QTextDocument.ResourceType.ImageResource, url
+        )
+        assert resource.width() == 1
+        assert preview.document().size().height() < image.height()
+    finally:
+        preview.close()
+
+
+def test_addon_sort_and_row_hook(browser_manager, tmp_path, monkeypatch):
+    for module, name, disabled, version in (
+        ("160848019", "beta", False, "1.10"),
+        ("218829258", "Aaron", True, "1.9"),
+    ):
+        folder = tmp_path / module
+        folder.mkdir()
+        (folder / "__init__.py").touch()
+        (folder / "meta.json").write_text(
+            json.dumps({"name": name, "disabled": disabled, "human_version": version})
+        )
+    browser_manager.web_dates.update(
+        {"160848019": 1700000000, "1542952656": 1710000000}
+    )
+    dialog = aqt.addons.AddonsDialog(browser_manager)
+    changed = MagicMock()
+    monkeypatch.setattr(gui_hooks, "addons_dialog_did_change_selected_addon", changed)
+    try:
+        table = dialog.form.addonTable
+        assert [a.dir_name for a in dialog.addons] == [
+            "local",
+            "160848019",
+            "1542952656",
+            "218829258",
+        ]
+        table.sortItems(1, Qt.SortOrder.DescendingOrder)
+        assert [a.dir_name for a in dialog.addons[:2]] == ["1542952656", "160848019"]
+        assert not table.tabKeyNavigation()
+        table.sortItems(3, Qt.SortOrder.AscendingOrder)
+        assert [a.human_version for a in dialog.addons if a.human_version] == [
+            "1.9",
+            "1.10",
+        ]
+        table.sortItems(4, Qt.SortOrder.AscendingOrder)
+        assert [a.dir_name for a in dialog.addons] == [
+            "local",
+            "160848019",
+            "218829258",
+            "1542952656",
+        ]
+        table.setCurrentCell(1, 0)
+        changed.reset_mock()
+        table.setCurrentCell(1, 2)
+        changed.assert_not_called()
+        table.setCurrentCell(2, 2)
+        changed.assert_called_once_with(dialog, dialog.addons[2])
+    finally:
+        dialog.reject()
+
+
+@pytest.mark.parametrize("at_open", [True, False])
+def test_legacy_addon_gets_classic_list_once(
+    browser_manager, app, monkeypatch, at_open
+):
+    notice = MagicMock()
+    monkeypatch.setattr(aqt.addons, "show_info", notice)
+    seen = []
+
+    def legacy(dialog, *args):
+        seen.append(dialog.form.addonList.count())
+
+    hook = (
+        gui_hooks.addons_dialog_will_show
+        if at_open
+        else gui_hooks.addons_dialog_did_change_selected_addon
+    )
+    hook.append(legacy)
+    try:
+        dialog = aqt.addons.AddonsDialog(browser_manager)
+        if not at_open:
+            dialog.form.addonTable.sortItems(0, Qt.SortOrder.DescendingOrder)
+            dialog.form.addonTable.setCurrentCell(0, 0)
+            assert dialog.selectedAddons() == ["1542952656"]
+        assert seen == [2]
+        widget = dialog.form.addonList
+        assert isinstance(widget, QListWidget)
+        assert widget.isVisible() and not dialog.form.addonTable.isVisible()
+        widget.setCurrentRow(1, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        selected = dialog.addons[1].dir_name
+        dialog.redrawAddons()
+        assert dialog.selectedAddons() == [selected]
+        assert dialog.addons[widget.currentRow()].dir_name == selected
+        app.processEvents()
+        notice.assert_called_once()
+        dialog.reject()
+    finally:
+        hook.remove(legacy)
+
+
+def test_update_cache_distinguishes_empty_response_from_failure(
+    browser_manager, monkeypatch
+):
+    mgr = browser_manager
+    mgr.mw.col = object()
+    mgr.web_dates.update({"1542952656": 10, "999": 20})
+    monkeypatch.setattr(aqt.addons, "_fetch_update_info_batch", lambda ids: [])
+    aqt.addons.check_for_updates(mgr, lambda _: None)
+    fetch, receive = mgr.mw.taskman.run_in_background.call_args.args
+    failure = Future()
+    failure.set_exception(OSError("offline"))
+    receive(failure)
+    assert mgr.web_dates == {"1542952656": 10, "999": 20}
+    success = Future()
+    success.set_result(fetch())
+    receive(success)
+    assert mgr.web_dates == {"999": 20}
+
+
+@pytest.mark.parametrize("mode", ["click", "shift", "already_selected"])
+def test_click_switching_to_classic_targets_clicked_addon(
+    browser_manager, app, monkeypatch, mode
+):
+    from PyQt6.QtTest import QTest
+
+    monkeypatch.setattr(aqt.addons, "show_info", MagicMock())
+    dialog = aqt.addons.AddonsDialog(browser_manager)
+    table = dialog.form.addonTable
+    app.processEvents()
+    table.setCurrentCell(0, 0)
+    assert dialog.selectedAddons() == ["local"]
+
+    def legacy(dialog, addon):
+        if addon.dir_name == "1542952656":
+            dialog.form.addonList.count()
+
+    hook = gui_hooks.addons_dialog_did_change_selected_addon
+    hook.append(legacy)
+    try:
+        pos = table.visualItemRect(table.item(1, 0)).center()
+        if mode == "already_selected":
+            table.selectAll()
+            QTest.mousePress(table.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+        else:
+            QTest.mouseClick(
+                table.viewport(),
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.ShiftModifier
+                if mode == "shift"
+                else Qt.KeyboardModifier.NoModifier,
+                pos=pos,
+            )
+        app.processEvents()
+        assert not table.isVisible()
+        if mode == "shift":
+            assert set(dialog.selectedAddons()) == {"local", "1542952656"}
+        else:
+            assert dialog.selectedAddons() == ["1542952656"]
+            assert dialog.selected_addon_meta().dir_name == "1542952656"
+    finally:
+        hook.remove(legacy)
+        if mode == "already_selected":
+            QTest.mouseRelease(dialog, Qt.MouseButton.LeftButton)
         dialog.reject()

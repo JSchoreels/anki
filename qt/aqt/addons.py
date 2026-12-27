@@ -610,11 +610,15 @@ class AddonManager:
     # Updating
     ######################################################################
 
-    def remember_web_dates(self, items: list[AddonInfo]) -> None:
-        if items:
-            self.web_dates.update({str(item.id): item.modified for item in items})
-            self.mw.pm.meta["addon_dates_version"] = _current_version
-            self.mw.pm.meta["addon_dates"] = self.web_dates
+    def remember_web_dates(
+        self, requested: Iterable[int], items: list[AddonInfo]
+    ) -> None:
+        # A successful response omits add-ons without a compatible release.
+        for addon_id in requested:
+            self.web_dates.pop(str(addon_id), None)
+        self.web_dates.update({str(item.id): item.modified for item in items})
+        self.mw.pm.meta["addon_dates_version"] = _current_version
+        self.mw.pm.meta["addon_dates"] = self.web_dates
 
     def update_supported_versions(self, items: list[AddonInfo]) -> None:
         """Adjust the supported version range after an update check.
@@ -829,10 +833,12 @@ class AddonsDialog(QDialog):
 
         super().__init__(self.mw)
 
-        f = self.form = aqt.forms.addons.Ui_Dialog()
-        f.setupUi(self)
+        self._classic: QListWidget | None = None
+        f = self.form = aqt.forms.addons.AddonsForm(self)
         f.horizontalLayout.setStretch(0, 1)
-        self.browser = AddonBrowser(self.mgr, f.verticalLayout_2, f.addonList, "addons")
+        self.browser = AddonBrowser(
+            self.mgr, f.verticalLayout_2, f.addonTable, "addons"
+        )
         qconnect(f.recommended.clicked, self.on_recommended)
         qconnect(f.getAddons.clicked, self.onGetAddons)
         qconnect(f.installFromFile.clicked, self.onInstallFiles)
@@ -842,11 +848,9 @@ class AddonsDialog(QDialog):
         qconnect(f.viewFiles.clicked, self.onViewFiles)
         qconnect(f.delete_2.clicked, self.onDelete)
         qconnect(f.config.clicked, self.onConfig)
-        qconnect(self.form.addonList.itemDoubleClicked, self.onConfig)
-        qconnect(self.form.addonList.currentCellChanged, self._onAddonItemSelected)
-        qconnect(
-            self.form.addonList.itemSelectionChanged, self._onAddonSelectionChanged
-        )
+        qconnect(f.addonTable.itemDoubleClicked, self.onConfig)
+        qconnect(f.addonTable.currentCellChanged, self._onAddonItemSelected)
+        qconnect(f.addonTable.itemSelectionChanged, self._table_selection_changed)
         self.setWindowTitle(tr.addons_window_title())
         disable_help_button(self)
         self.setAcceptDrops(True)
@@ -904,12 +908,104 @@ class AddonsDialog(QDialog):
             ver = int_version_to_str(max)
             return f"Anki <= {ver}"
 
+    def should_grey(self, addon: AddonMeta) -> bool:
+        return not addon.enabled or not addon.compatible()
+
+    @property
+    def addons(self) -> list[AddonMeta]:
+        if self._classic is not None:
+            return self._classic_addons
+        return [
+            self.browser.installed[self.browser.module(row)]
+            for row in range(self.browser.table.rowCount())
+        ]
+
+    def classic_list(self) -> QListWidget:
+        if self._classic is None:
+            table = self.browser.table
+            addons = self.addons
+            selected = self.selectedAddons()
+            # Qt normally collapses a multi-selection on mouse release. The
+            # table is about to be hidden and may never receive that release.
+            if (
+                len(selected) > 1
+                and table.currentRow() >= 0
+                and QApplication.mouseButtons() == Qt.MouseButton.LeftButton
+                and QApplication.keyboardModifiers() == Qt.KeyboardModifier.NoModifier
+                and self.sender() is table
+            ):
+                selected = [self.browser.module(table.currentRow())]
+            self._classic = widget = QListWidget(self)
+            widget.setObjectName("addonList")
+            widget.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+            self._populate_classic(addons, selected, table.currentRow())
+            self.browser.toggle.hide()
+            self.browser.splitter.hide()
+            self.form.verticalLayout_2.addWidget(widget)
+            widget.show()
+            qconnect(widget.itemDoubleClicked, self.onConfig)
+            qconnect(widget.currentRowChanged, self._onAddonItemSelected)
+            qconnect(widget.itemSelectionChanged, self._onAddonSelectionChanged)
+            QTimer.singleShot(0, self._explain_classic_list)
+        return self._classic
+
+    def _explain_classic_list(self) -> None:
+        if not sip.isdeleted(self) and self.isVisible():
+            show_info(tr.addons_classic_list_notice(), parent=self)
+
+    def _populate_classic(
+        self, addons: list[AddonMeta], selected: list[str], current: int
+    ) -> None:
+        widget = self._classic
+        assert widget is not None
+        self._classic_addons = addons
+        with QSignalBlocker(widget):
+            widget.clear()
+            for addon in addons:
+                item = QListWidgetItem(self.name_for_addon_list(addon), widget)
+                item.setData(Qt.ItemDataRole.UserRole + 1, addon.dir_name)
+                if self.should_grey(addon):
+                    item.setForeground(Qt.GlobalColor.gray)
+                item.setSelected(addon.dir_name in selected)
+            widget.setCurrentRow(current, QItemSelectionModel.SelectionFlag.NoUpdate)
+
     def redrawAddons(self) -> None:
-        self.addons = list(self.mgr.all_addon_meta())
-        self.browser.populate(
-            {addon.dir_name: addon for addon in self.addons},
-            {addon.dir_name: self.name_for_addon_list(addon) for addon in self.addons},
-        )
+        installed = {addon.dir_name: addon for addon in self.mgr.all_addon_meta()}
+        if self._classic is not None:
+            selected = self.selectedAddons()
+            addons = sorted(
+                installed.values(),
+                key=lambda a: (
+                    self.should_grey(a),
+                    a.human_name().casefold(),
+                ),
+            )
+            self.browser.installed = installed
+            current = next(
+                (i for i, a in enumerate(addons) if a.dir_name in selected), -1
+            )
+            self._populate_classic(addons, selected, current)
+        else:
+            self.browser.populate(
+                installed,
+                {
+                    key: self.name_for_addon_list(addon)
+                    for key, addon in installed.items()
+                },
+            )
+        self._onAddonSelectionChanged()
+
+    def _table_selection_changed(self) -> None:
+        # A mouse press may switch to the classic list in currentCellChanged
+        # before Qt finishes selecting the clicked rows in the table.
+        if self._classic is not None:
+            selected = set(self.browser.selected())
+            with QSignalBlocker(self._classic):
+                for row in range(self._classic.count()):
+                    item = self._classic.item(row)
+                    item.setSelected(
+                        item.data(Qt.ItemDataRole.UserRole + 1) in selected
+                    )
         self._onAddonSelectionChanged()
 
     def _onAddonSelectionChanged(self) -> None:
@@ -934,12 +1030,25 @@ class AddonsDialog(QDialog):
                 )
             )
 
-    def _onAddonItemSelected(self, row_int: int) -> None:
-        if row_int >= 0:
-            addon = self.browser.installed[self.browser.module(row_int)]
-            gui_hooks.addons_dialog_did_change_selected_addon(self, addon)
+    def _onAddonItemSelected(
+        self, row_int: int, column: int = 0, previous_row: int = -1
+    ) -> None:
+        if row_int >= 0 and row_int != previous_row:
+            if self._classic is not None:
+                module = self._classic.item(row_int).data(Qt.ItemDataRole.UserRole + 1)
+            else:
+                module = self.browser.module(row_int)
+            if addon := self.browser.installed.get(module):
+                gui_hooks.addons_dialog_did_change_selected_addon(self, addon)
 
     def selectedAddons(self) -> list[str]:
+        if self._classic is not None:
+            return [
+                module
+                for item in self._classic.selectedItems()
+                if (module := item.data(Qt.ItemDataRole.UserRole + 1))
+                in self.browser.installed
+            ]
         return self.browser.selected()
 
     def onlyOneSelected(self) -> str | None:
@@ -998,7 +1107,10 @@ class AddonsDialog(QDialog):
                 tr.addons_unable_to_update_or_delete_addon(val=str(e)),
                 textFormat="plain",
             )
-        self.form.addonList.clearSelection()
+        if self._classic is not None:
+            self._classic.clearSelection()
+        else:
+            self.browser.table.clearSelection()
         self.redrawAddons()
 
     def on_recommended(self) -> None:
@@ -1113,7 +1225,7 @@ class RecommendedAddons(QDialog):
     def _dates_received(self, future: Future[list[AddonInfo]]) -> None:
         if sip.isdeleted(self) or not self.isVisible() or future.exception():
             return
-        self.mgr.remember_web_dates(future.result())
+        self.mgr.remember_web_dates(map(int, self.names), future.result())
         self.browser.populate(self.browser.installed, self.names)
 
     def selected_ids(self) -> list[int]:
@@ -1560,10 +1672,8 @@ def fetch_update_info(ids: list[int]) -> list[AddonInfo]:
     """Fetch update info from AnkiWeb in one or more batches."""
     all_info: list[AddonInfo] = []
 
-    while ids:
-        # get another chunk
-        chunk = ids[:25]
-        del ids[:25]
+    for start in range(0, len(ids), 25):
+        chunk = ids[start : start + 25]
 
         batch_results = _fetch_update_info_batch(chunk)
         all_info.extend(batch_results)
@@ -1648,8 +1758,9 @@ def check_and_prompt_for_updates(
 def check_for_updates(
     mgr: AddonManager, on_done: Callable[[list[AddonInfo]], None]
 ) -> None:
-    def check() -> list[AddonInfo]:
-        return fetch_update_info(mgr.ankiweb_addons())
+    def check() -> tuple[list[int], list[AddonInfo]]:
+        ids = mgr.ankiweb_addons()
+        return ids, fetch_update_info(ids)
 
     def update_info_received(future: Future) -> None:
         # if syncing/in profile screen, defer message delivery
@@ -1666,7 +1777,8 @@ def check_for_updates(
             print(str(future.exception()))
             result = []
         else:
-            result = future.result()
+            ids, result = future.result()
+            mgr.remember_web_dates(ids, result)
 
         on_done(result)
 
@@ -1680,7 +1792,6 @@ def handle_update_info(
     on_done: Callable[[list[DownloadLogEntry]], None],
     requested_by_user: bool = True,
 ) -> None:
-    mgr.remember_web_dates(items)
     mgr.update_supported_versions(items)
     updated_addons = mgr.get_updated_addons(items)
 
@@ -1729,6 +1840,7 @@ def install_or_update_addon(
     def update_info_received(future: Future) -> None:
         try:
             items = future.result()
+            mgr.remember_web_dates([addon_id], items)
             updated_addons = mgr.get_updated_addons(items)
             if not updated_addons:
                 on_done([])

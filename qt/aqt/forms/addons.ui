@@ -30,7 +30,7 @@
       </widget>
      </item>
      <item>
-      <widget class="QTableWidget" name="addonList">
+      <widget class="QTableWidget" name="addonTable">
        <property name="selectionMode">
         <enum>QAbstractItemView::ExtendedSelection</enum>
        </property>

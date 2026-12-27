@@ -5,12 +5,15 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from aqt.qt import (
     QAbstractItemView,
     QCheckBox,
+    QCollator,
+    QImage,
     QItemSelectionModel,
+    QLocale,
     QMenu,
     QPoint,
     QSignalBlocker,
@@ -78,8 +81,11 @@ def bundled_help(folder: Path) -> tuple[str, str] | None:
 
 class Description(QTextBrowser):
     # Package documentation must not load local or remote resources.
-    def loadResource(self, type: int, name: QUrl) -> Any:
-        return None
+    def loadResource(self, type: int, name: QUrl) -> QImage:
+        # A null resource lets Qt retry the URL directly from the file system.
+        placeholder = QImage(1, 1, QImage.Format.Format_ARGB32)
+        placeholder.fill(Qt.GlobalColor.transparent)
+        return placeholder
 
     def __init__(self) -> None:
         super().__init__()
@@ -95,12 +101,14 @@ class Description(QTextBrowser):
             name, text = doc
             if name.endswith((".md", ".markdown")):
                 self.document().setMarkdown(
-                    text, QTextDocument.MarkdownFeature.MarkdownNoHTML
+                    text,
+                    QTextDocument.MarkdownFeature.MarkdownDialectGitHub
+                    | QTextDocument.MarkdownFeature.MarkdownNoHTML,
                 )
             else:
-                self.setPlainText(text)
+                self.document().setPlainText(text)
         else:
-            self.setPlainText(summary or tr.addons_no_description())
+            self.document().setPlainText(summary or tr.addons_no_description())
         self.verticalScrollBar().setValue(0)
 
 
@@ -111,6 +119,26 @@ def display_date(timestamp: int) -> str:
         except (ValueError, OverflowError, OSError):
             pass
     return "—"
+
+
+class SortableItem(QTableWidgetItem):
+    def __init__(self, text: str, key: tuple[int, str]) -> None:
+        super().__init__(text)
+        self.key = key
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:
+        if isinstance(other, SortableItem):
+            return self.key < other.key
+        return super().__lt__(other)
+
+
+class VersionItem(QTableWidgetItem):
+    # The C locale ignores numeric mode on some platforms.
+    collator = QCollator(QLocale("en_US"))
+    collator.setNumericMode(True)
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:
+        return self.collator.compare(self.text(), other.text()) < 0
 
 
 class AddonBrowser:
@@ -139,6 +167,7 @@ class AddonBrowser:
         table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.verticalHeader().hide()
+        table.setTabKeyNavigation(False)
         table.setShowGrid(False)
         table.setAlternatingRowColors(True)
         labels = [
@@ -195,7 +224,7 @@ class AddonBrowser:
             return
         selected = self.selected()
         if len(selected) != 1:
-            self.preview.setPlainText(tr.addons_select_description())
+            self.preview.document().setPlainText(tr.addons_select_description())
             return
         module = selected[0]
         folder = (
@@ -233,11 +262,23 @@ class AddonBrowser:
                     version or "—",
                     str(web_id or "—"),
                 )
+                grey = bool(addon and (not addon.enabled or not addon.compatible()))
+                keys: dict[int, tuple[int, str]] = {
+                    0: (grey, name.casefold()),
+                    1: (updated, ""),
+                    4: (web_id or 0, ""),
+                }
                 for column, value in enumerate(values):
-                    item = QTableWidgetItem(value)
+                    item: QTableWidgetItem
+                    if column in keys:
+                        item = SortableItem(value, keys[column])
+                    elif column == 3:
+                        item = VersionItem(value)
+                    else:
+                        item = QTableWidgetItem(value)
                     item.setData(Qt.ItemDataRole.UserRole, module)
                     item.setToolTip(value)
-                    if addon and (not addon.enabled or not addon.compatible()):
+                    if grey:
                         item.setForeground(Qt.GlobalColor.gray)
                     table.setItem(row, column, item)
                     if module == current and column == 0:
@@ -247,4 +288,6 @@ class AddonBrowser:
                     if module in selected:
                         item.setSelected(True)
             table.setSortingEnabled(True)
+            if current_item := table.currentItem():
+                table.scrollToItem(current_item)
         self.update_preview()
