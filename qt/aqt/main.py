@@ -646,6 +646,8 @@ class AnkiQt(QMainWindow):
                 # Disable all experiments in safe mode
                 self.col._experiments = {}
             else:
+                if not self.restoring_backup:
+                    self.rwkv_dashboard.offer_setup()
                 self.maybe_check_for_addon_updates(self.setup_auto_update)
 
             # if self.col.experiment_enabled(ExperimentFlag.TEST_FLAG):

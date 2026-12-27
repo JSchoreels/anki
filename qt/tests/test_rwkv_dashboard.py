@@ -680,3 +680,29 @@ def test_status_tracks_build_missing_files_and_write_failures(
     )
     mw._rwkv_state_write_error = "OSError"
     assert status.state_status(mw, tmp_path, True)[0] == "error"
+
+
+def test_offer_setup_once_after_loading_a_disabled_profile(
+    open_dashboard: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = open_dashboard
+    controller = window.owner
+    window.mw.pm.save = Mock()
+    window.monitor.enabled = True
+    controller.offer_setup()
+    assert not window.setup_requested
+
+    window.monitor.enabled = False
+    controller.offer_setup()
+    assert window.setup_requested
+    monkeypatch.setattr(window, "refresh", Mock())
+    window._command("rwkv:ready")
+    assert '"showSetup": true' in window.web.eval.call_args.args[0]
+    query = Mock()
+    monkeypatch.setattr(dashboard, "QueryOp", query)
+    window._command("rwkv:setup")
+    query.call_args.kwargs["success"]({"settings": {}, "suggestions": {}})
+    window.mw.pm.save.assert_called_once()
+    window.web.eval.reset_mock()
+    controller.offer_setup()
+    window.web.eval.assert_not_called()

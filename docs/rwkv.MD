@@ -65,6 +65,14 @@ in its home deck's Review queue even if its saved step duration is missing.
 It appears in RWKV Stats and Browser searches and becomes eligible for review
 when its recall estimate reaches the deck's target.
 
+## RWKV → Setup
+
+After startup sync, the desktop dashboard opens Setup once per local profile when no preset uses Instant or Curve. Safe mode and backup restoration skip the prompt. Opening Setup records the local profile flag `rwkvSetupSeen`. Closing the guide leaves scheduling unchanged.
+
+Select one preset or all presets, then review the changes before saving. The recommended deck settings select Instant, keep the existing due-date calculator, sort by ascending retrievability, clear learning and relearning steps and enable precomputation. Presets with both repeat guards at zero get a 60-second gap. Machine learning, skipping learning queues and allowing same-day steps apply to the entire collection. The guide shows these changes separately. Learn ahead and answer interval display are separate Preferences actions.
+
+Daily limits, desired retention, optional settings and existing nonzero spacing remain personal choices. The suggested maximum is the nearest-rank 90th percentile of graded answers per active study day over the last 60 complete scheduler days, capped at 9999. Each answer counts, including repeats. Cards are grouped by their current home preset, including cards in filtered decks. Half the suggested maximum, rounded up, is the suggested minimum. A preset without history gets no suggestion. Saving preset limits leaves deck and today overrides in place.
+
 ## Bundled RWKV Models
 
 The bundled weights under `qt/aqt/rwkv_inference/` are not covered by the

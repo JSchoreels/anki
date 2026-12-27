@@ -315,3 +315,67 @@ test("state failure, recovery and diagnostic export remain available without cha
     await page.getByRole("button", { name: "Copy diagnostics" }).click();
     await expect.poll(() => calls(page)).toContain("rwkv:copy");
 });
+
+test("setup reviews personal limits and warns before a multi-preset save", async ({ page }) => {
+    const preset = {
+        id: "1",
+        name: "Default",
+        instant: false,
+        scheduler: "SM-2",
+        order: 0,
+        learning: [1, 10],
+        relearning: [10],
+        reviews: 5,
+        seconds: 30,
+        precompute: false,
+        maximum: 200,
+        minimum: 0,
+        retention: 90,
+        ignoreRepeats: false,
+        refresh: 1,
+        approximate: false,
+    };
+    const setup = {
+        settings: {
+            presets: [preset, { ...preset, id: "2", name: "French", instant: true }],
+            machineLearning: false,
+            skip: false,
+            sameDay: true,
+            ignoreNew: false,
+            ahead: 1200,
+            intervals: true,
+            remaining: true,
+        },
+        suggestions: { "1": 171 },
+    };
+    await send(page, { showSetup: true, status: { ...status, state: "disabled" } });
+    await expect.poll(() => calls(page)).toContain("rwkv:setup");
+    await send(page, { setup });
+    await expect(page.getByRole("button", { name: "Setup", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByLabel("Matches recommendation")).toHaveCount(2);
+    await expect(page.getByLabel("Differs from recommendation")).toHaveCount(10);
+    await page.getByRole("button", { name: /Use suggestion/ }).click();
+    const maximum = page.getByLabel("Maximum reviews/day");
+    const minimum = page.getByLabel("Minimum reviews per day");
+    await expect(maximum).toHaveValue("171");
+    await expect(minimum).toHaveValue("86");
+    await maximum.locator("../..").getByRole("button").click();
+    await minimum.fill("172");
+    await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
+    await minimum.fill("75");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"1\",\"limits\",[171,75]]");
+    await send(page, { setup });
+    await page.getByRole("combobox").selectOption("2");
+    await expect(page.getByText(/No answers in the last/)).toBeVisible();
+    await page.getByRole("combobox").selectOption("all");
+    await page.getByRole("button", { name: /Review recommended/ }).click();
+    await expect(page.getByText(/changes multiple presets/)).toContainText("Default, French");
+    await expect(page.getByText(/entire collection/)).toBeVisible();
+    await expect(page.getByText(/Clearing steps/)).toBeVisible();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    expect((await calls(page)).filter(call => call.startsWith("rwkv:apply:"))).toHaveLength(1);
+    await page.getByRole("button", { name: /Review recommended/ }).click();
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"all\",\"recommended\",[]]");
+});

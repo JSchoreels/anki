@@ -10,13 +10,16 @@ from types import SimpleNamespace
 from typing import Any
 
 import aqt
-from anki.collection import Collection
+from anki.collection import Collection, OpChanges
 from aqt import gui_hooks
 from aqt import rwkv_scheduler as scheduler
-from aqt.operations import QueryOp
+from aqt.deckoptions_save import deck_options_progress
+from aqt.errors import show_exception
+from aqt.operations import CollectionOp, QueryOp
 from aqt.qt import QDialog, Qt, QTimer, QVBoxLayout, qconnect
 from aqt.rwkv.calibration import CalibrationProgress
 from aqt.rwkv.daily_recall import DailyReplay, Forecasts
+from aqt.rwkv.setup import apply_setup, read_setup
 from aqt.rwkv_metrics import ReviewMetrics, read_metrics
 from aqt.rwkv_model import (
     RWKV_MODEL_BIG,
@@ -26,7 +29,7 @@ from aqt.rwkv_model import (
 )
 from aqt.rwkv_precision import state_precision_for_profile
 from aqt.rwkv_status import required_files, state_files
-from aqt.utils import disable_help_button, restoreGeom, saveGeom, tr
+from aqt.utils import disable_help_button, restoreGeom, saveGeom, show_warning, tr
 from aqt.webview import AnkiWebView, AnkiWebViewKind
 
 logger = logging.getLogger(__name__)
@@ -72,6 +75,17 @@ class RwkvDashboard:
             f"updateRwkvStatus({json.dumps(state)}, {json.dumps(message)})"
         )
 
+    def offer_setup(self) -> None:
+        if (
+            self.monitor.folder
+            and self.mw.col
+            and not self.monitor.enabled
+            and not self.mw.pm.profile.get("rwkvSetupSeen")
+        ):
+            self.open()
+            if dialog := self.dialog:
+                dialog.show_setup()
+
     def open(self) -> None:
         if not self.monitor.folder or not self.mw.col:
             return
@@ -95,6 +109,9 @@ class RwkvDashboardDialog(QDialog):
         self.review_window = 0
         self.request = 0
         self.ready = False
+        self.setup_requested = False
+        self.setup_data: dict[str, Any] | None = None
+        self.saving_setup = False
         self.preparing = False
         self.workload_job: int | None = None
         self.workload_timer = QTimer(self)
@@ -182,13 +199,64 @@ class RwkvDashboardDialog(QDialog):
         }
         return json.dumps(data, ensure_ascii=False, indent=2)
 
+    def show_setup(self) -> None:
+        self.setup_requested = True
+        if self.ready:
+            self.send("showSetup", True)
+            self.setup_requested = False
+
+    def _load_setup(self) -> None:
+        def loaded(data: dict[str, Any]) -> None:
+            if self.ready and self.owner.dialog is self and self.mw.col is self.col:
+                self.setup_data = data
+                self.send("setup", data)
+                if not self.mw.pm.profile.get("rwkvSetupSeen"):
+                    self.mw.pm.profile["rwkvSetupSeen"] = True
+                    self.mw.pm.save()
+
+        def failed(error: Exception) -> None:
+            if self.ready and self.owner.dialog is self and self.mw.col is self.col:
+                self.send("setupFailed", True)
+                show_exception(parent=self, exception=error)
+
+        QueryOp(parent=self.mw, op=read_setup, success=loaded).failure(
+            failed
+        ).run_in_background()
+
+    def _save_setup(self, command: str) -> None:
+        expected = self.setup_data
+        if not expected or self.saving_setup:
+            return
+        self.saving_setup = True
+
+        def finished(error: Exception | None = None) -> None:
+            self.saving_setup = False
+            if self.ready and self.owner.dialog is self and self.mw.col is self.col:
+                self._load_setup()
+                if isinstance(error, ValueError):
+                    show_warning(str(error), parent=self)
+                elif error:
+                    show_exception(parent=self, exception=error)
+
+        CollectionOp[OpChanges](
+            parent=self.mw, op=lambda col: apply_setup(col, expected, command)
+        ).success(lambda _: finished()).failure(finished).with_backend_progress(
+            deck_options_progress()
+        ).run_in_background()
+
     def _command(self, command: str) -> None:
         if self.owner.dialog is not self or self.mw.col is not self.col:
             return
         if command == "rwkv:ready":
             self._cancel_workload()
             self.ready = True
+            if self.setup_requested:
+                self.show_setup()
             self.refresh()
+        elif command == "rwkv:setup":
+            self._load_setup()
+        elif command.startswith("rwkv:apply:"):
+            self._save_setup(command.removeprefix("rwkv:apply:"))
         elif command == "rwkv:cancel":
             self._cancel_workload()
             self.send("workload", {"phase": "idle"})

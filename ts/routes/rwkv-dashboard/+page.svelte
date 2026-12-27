@@ -9,10 +9,11 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     import type { ChartKind } from "./chart";
     import type { Comparison, Day } from "./metrics";
     import Metrics from "./Metrics.svelte";
+    import Setup, { type SetupData } from "./Setup.svelte";
     import type { WorkloadUpdate } from "./workload";
     import Workload from "./Workload.svelte";
 
-    type Tab = ChartKind | "files" | "workload";
+    type Tab = ChartKind | "setup" | "files" | "workload";
     type Phase =
         "reading" | "preparing" | "unavailable" | "failed" | "empty" | "loaded";
     interface Status {
@@ -24,6 +25,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         files: { name: string; size: number | null; modified: number | null }[];
     }
     interface Update {
+        showSetup?: boolean;
+        setup?: SetupData;
+        setupFailed?: boolean;
         status?: Status;
         phase?: Phase;
         progress?: { label: string; value: number; maximum: number };
@@ -40,8 +44,20 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         ["calibration", tr.statisticsRwkvCalibration()],
         ["um", "UM+"],
         ["files", tr.statisticsRwkvFiles()],
+        ["setup", tr.statisticsRwkvSetupTab()],
     ];
     let tab: Tab = "daily";
+    let setup: SetupData | undefined;
+    let setupFailed = false;
+    let scope = "";
+    function selectTab(next: Tab): void {
+        tab = next;
+        if (next === "setup") {
+            setup = undefined;
+            setupFailed = false;
+            bridgeCommand("rwkv:setup");
+        }
+    }
     let status: Status | undefined;
     let phase: Phase = "reading";
     let progress: Update["progress"];
@@ -85,6 +101,13 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
     function receive(event: Event): void {
         const update = (event as CustomEvent<Update>).detail;
+        if (update.showSetup) {
+            selectTab("setup");
+        }
+        if (update.setup || update.setupFailed) {
+            setup = update.setup;
+            setupFailed = !!update.setupFailed;
+        }
         if (update.status) {
             status = update.status;
             if (status.state !== "loading") {
@@ -154,7 +177,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 <button
                     class="btn"
                     aria-pressed={tab === key}
-                    on:click={() => (tab = key)}
+                    on:click={() => selectTab(key)}
                 >
                     {title}
                 </button>
@@ -172,7 +195,21 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 <progress value={progress.value} max={progress.maximum || 1}></progress>
             </div>
         {/if}
-        {#if tab === "files" && status}
+        {#if tab === "setup"}
+            <section>
+                {#if setupFailed}
+                    <button on:click={() => selectTab("setup")}>
+                        {tr.statisticsRwkvSetupRetry()}
+                    </button>
+                {:else if setup}
+                    {#key setup}
+                        <Setup data={setup} bind:scope />
+                    {/key}
+                {:else}
+                    {tr.statisticsRwkvSetupLoading()}
+                {/if}
+            </section>
+        {:else if tab === "files" && status}
             <section>
                 <table>
                     <thead>
@@ -216,7 +253,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 {/if}
             </section>
         {/if}
-        {#if phase === "loaded" && tab !== "workload"}
+        {#if phase === "loaded" && tab !== "workload" && tab !== "setup"}
             <section hidden={tab === "files"}>
                 <Metrics
                     kind={tab === "files" ? "daily" : tab}
@@ -226,7 +263,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 />
             </section>
         {/if}
-        {#if canPrepare && !projecting && tab !== "files" && tab !== "workload"}
+        {#if canPrepare && !projecting && tab !== "setup" && tab !== "files" && tab !== "workload"}
             <div class="action">
                 <button on:click={() => bridgeCommand("rwkv:prepare")}>
                     {tr.statisticsRwkvPrepare()}
