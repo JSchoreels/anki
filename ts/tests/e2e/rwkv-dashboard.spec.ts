@@ -316,10 +316,11 @@ test("state failure, recovery and diagnostic export remain available without cha
     await expect.poll(() => calls(page)).toContain("rwkv:copy");
 });
 
-test("setup reviews personal limits and warns before a multi-preset save", async ({ page }) => {
+function setupFixture() {
     const preset = {
         id: "1",
         name: "Default",
+        decks: 2,
         instant: false,
         scheduler: "SM-2",
         order: 0,
@@ -337,7 +338,7 @@ test("setup reviews personal limits and warns before a multi-preset save", async
     };
     const setup = {
         settings: {
-            presets: [preset, { ...preset, id: "2", name: "French", instant: true }],
+            presets: [preset, { ...preset, id: "2", name: "French", decks: 1, instant: true }],
             machineLearning: false,
             skip: false,
             sameDay: true,
@@ -348,6 +349,82 @@ test("setup reviews personal limits and warns before a multi-preset save", async
         },
         suggestions: { "1": 171 },
     };
+    return setup;
+}
+
+test("setup preserves edited groups across saves, navigation and stale settings", async ({ page }) => {
+    const setup = setupFixture();
+    await send(page, { showSetup: true });
+    await send(page, { setup });
+    const maximum = page.getByLabel("Maximum reviews/day");
+    const minimum = page.getByLabel("Minimum reviews per day");
+    const retention = page.getByLabel(/Desired retention/);
+    await page.getByRole("button", { name: /Use suggestion/ }).click();
+    await retention.fill("88");
+    await retention.locator("../..").getByRole("button").click();
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"1\",\"retention\",[88]]");
+    setup.settings.presets[0].retention = 88;
+    await send(page, { setup });
+    await expect(maximum).toHaveValue("171");
+    await expect(minimum).toHaveValue("86");
+    await page.getByRole("combobox").selectOption("2");
+    await expect(maximum).toHaveValue("200");
+    await maximum.fill("101");
+    await page.getByRole("button", { name: "Daily recall" }).click();
+    await page.getByRole("button", { name: "Setup", exact: true }).click();
+    setup.settings.presets[0].retention = 87;
+    await send(page, { setup });
+    await expect(maximum).toHaveValue("101");
+    await page.getByRole("combobox").selectOption("1");
+    await expect(retention).toHaveValue("87");
+    await expect(maximum).toHaveValue("171");
+    await maximum.locator("../..").getByRole("button").click();
+    await expect(page.getByText(/each deck separately/)).toBeVisible();
+    await minimum.fill("73");
+    await page.getByRole("button", { name: "Save" }).click();
+    // A conflicting save reloads the actual values without accepting this edit.
+    await send(page, { setup });
+    await expect(minimum).toHaveValue("73");
+    await send(page, { report: "Example" });
+    await page.getByRole("button", { name: "Back to dashboard" }).click();
+    await expect(minimum).toHaveValue("73");
+});
+
+test("setup remembers a confirmation edit when opening diagnostics before Save", async ({ page }) => {
+    await send(page, { showSetup: true });
+    await send(page, { setup: setupFixture() });
+    await page.getByRole("button", { name: /Use suggestion/ }).click();
+    const minimum = page.getByLabel("Minimum reviews per day");
+    await minimum.locator("../..").getByRole("button").click();
+    await minimum.fill("73");
+    await send(page, { report: "Example" });
+    await page.getByRole("button", { name: "Back to dashboard" }).click();
+    await expect(minimum).toHaveValue("73");
+    await minimum.locator("../..").getByRole("button").click();
+    await minimum.fill("74");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(minimum).toHaveValue("73");
+    expect((await calls(page)).some(call => call.startsWith("rwkv:apply:"))).toBe(false);
+});
+
+test("setup restores the remaining preset after All presets disappears", async ({ page }) => {
+    const setup = setupFixture();
+    await send(page, { showSetup: true });
+    await send(page, { setup });
+    const maximum = page.getByLabel("Maximum reviews/day");
+    await maximum.fill("125");
+    await page.getByRole("combobox").selectOption("all");
+    await expect(maximum).toBeHidden();
+    setup.settings.presets.pop();
+    await send(page, { setup });
+    await expect(page.getByRole("combobox")).toHaveValue("1");
+    await expect(maximum).toHaveValue("125");
+    await expect(page.getByRole("button", { name: /Use suggestion/ })).toBeVisible();
+});
+
+test("setup reviews personal limits and warns before a multi-preset save", async ({ page }) => {
+    const setup = setupFixture();
     await send(page, { showSetup: true, status: { ...status, state: "disabled" } });
     await expect.poll(() => calls(page)).toContain("rwkv:setup");
     await send(page, { setup });

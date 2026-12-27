@@ -125,3 +125,28 @@ def test_today_is_excluded_until_the_next_study_day(
         type(col.sched), "day_cutoff", property(lambda _: cutoff + 86400)
     )
     assert read_setup(col)["suggestions"] == {"1": 1}
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_other_preset_save_does_not_reactivate_default_deck_limits(
+    col: Collection, active: bool
+) -> None:
+    other = str(col.decks.add_config_returning_id("French"))
+    deck = col.decks.get(DeckId(1))
+    assert deck
+    # A fresh collection is on day zero. A different day (e.g. after an
+    # import) produces the same inactive fields as yesterday's limits.
+    day = col.sched.today if active else col.sched.today + 1
+    deck["reviewLimitToday"] = {"today": day, "limit": 0}
+    deck["newLimitToday"] = {"today": day, "limit": 17}
+    col.decks.update_dict(deck)
+    before = col.decks.get_deck_configs_for_update(DeckId(1)).current_deck.limits
+    assert before.HasField("review_today") and before.new_today == 17
+    assert before.review_today_active == before.new_today_active == active
+
+    change(col, other, "limits", 171, 86)
+
+    after = col.decks.get_deck_configs_for_update(DeckId(1)).current_deck.limits
+    assert after.review_today_active == after.new_today_active == active
+    if active:
+        assert after == before

@@ -9,7 +9,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     import type { ChartKind } from "./chart";
     import type { Comparison, Day } from "./metrics";
     import Metrics from "./Metrics.svelte";
-    import Setup, { type SetupData } from "./Setup.svelte";
+    import Setup, { type SetupData, type SetupDrafts } from "./Setup.svelte";
     import type { WorkloadUpdate } from "./workload";
     import Workload from "./Workload.svelte";
 
@@ -50,6 +50,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     let setup: SetupData | undefined;
     let setupFailed = false;
     let scope = "";
+    const drafts: SetupDrafts = new Map();
     function selectTab(next: Tab): void {
         tab = next;
         if (next === "setup") {
@@ -203,7 +204,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     </button>
                 {:else if setup}
                     {#key setup}
-                        <Setup data={setup} bind:scope />
+                        <Setup data={setup} bind:scope {drafts} />
                     {/key}
                 {:else}
                     {tr.statisticsRwkvSetupLoading()}

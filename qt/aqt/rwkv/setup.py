@@ -65,6 +65,7 @@ def snapshot(options: DeckConfigsForUpdate, prefs: Preferences) -> dict[str, Any
             dict(
                 id=str(preset.id),
                 name=preset.name,
+                decks=entry.use_count,
                 instant=config.rwkv_review_instant_order_enabled,
                 scheduler="RWKV-Curve"
                 if config.rwkv_review_enabled
@@ -220,10 +221,17 @@ def apply_setup(col: Collection, expected: dict[str, Any], payload: str) -> OpCh
     # The final config determines the target deck's assignment. Preserve it,
     # its overrides and every unrelated collection option.
     current = presets[str(options.current_deck.config_id)]
+    # The backend treats every supplied day limit as active today, even
+    # when Deck Options returned it only to remember a previous value.
+    limits = options.current_deck.limits
+    if not limits.review_today_active:
+        limits.ClearField("review_today")
+    if not limits.new_today_active:
+        limits.ClearField("new_today")
     request = UpdateDeckConfigsRequest(
         target_deck_id=1,
         configs=[p for p in selected if p.id != current.id] + [current],
-        limits=options.current_deck.limits,
+        limits=limits,
         fsrs=options.fsrs,
         card_state_customizer=options.card_state_customizer,
         new_cards_ignore_review_limit=options.new_cards_ignore_review_limit,

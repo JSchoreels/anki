@@ -45,7 +45,7 @@ repeated here unless they materially affect a fork feature.
 - **More accurate RWKV-Instant for Small and Tiny.** Both sizes predict recall slightly better. RWKV-Curve predictions stay the same.
 - **Desktop downloads.** The Downloads table at the top of each GitHub release links to the installer and portable edition for your operating system and processor.
 - **Immutable Linux desktops.** Look for experimental AppImage and Flatpak downloads on GitHub Releases. Each format keeps its own profiles and requires manual updates.
-- **RWKV → Setup.** Check recommended settings, edit them directly and preview which presets will change. The guide opens once when no preset uses RWKV and suggests daily limits from your last 60 days of reviews.
+- **RWKV → Setup.** The guide opens once when no preset uses RWKV and suggests per-deck limits from the preset’s last 60 days of reviews. Preview changes before saving and keep unfinished edits while switching presets or saving other settings.
 - **RWKV dashboard.** In **RWKV → Workload**, choose a deck to project reviews, new cards, lapses and study time with its daily limits, or select **All Decks**. Set **Maximum reviews/day** to try another limit without changing your deck options, and choose **Average R of reviews** or **Total memorized** in the graph menu to see the effect on recall. The dashboard and Search Stats Extended can include Instant and Curve decks in the same forecast. **Daily recall** now estimates recall on skipped days.
 
 #### Fixes

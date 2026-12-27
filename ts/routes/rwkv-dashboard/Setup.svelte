@@ -6,6 +6,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     interface Preset {
         id: string;
         name: string;
+        decks: number;
         instant: boolean;
         scheduler: string;
         order: number;
@@ -21,6 +22,18 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         refresh: number;
         approximate: boolean;
     }
+    type Field =
+        "maximum" | "minimum" | "reviews" | "seconds" | "retention" | "refresh";
+    const numericFields: Record<string, Field[]> = {
+        limits: ["maximum", "minimum"],
+        spacing: ["reviews", "seconds"],
+        retention: ["retention"],
+        refresh: ["refresh"],
+    };
+    type Values = Pick<Preset, Field>;
+    type Draft = Partial<Values>;
+    export type SetupDrafts = Map<string, Draft>;
+
     export interface SetupData {
         settings: {
             presets: Preset[];
@@ -44,6 +57,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
     export let data: SetupData;
     export let scope: string;
+    export let drafts: SetupDrafts;
     const settings = data.settings;
     const presets = settings.presets;
     const on = tr.statisticsRwkvSetupOn();
@@ -121,7 +135,10 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             target: off,
         },
     ];
-    if (!presets.some((p) => p.id === scope) && scope !== "all") {
+    if (
+        presets.length === 1 ||
+        (scope !== "all" && !presets.some((p) => p.id === scope))
+    ) {
         scope = presets[0].id;
     }
     $: selected = presets.filter((p) => scope === "all" || p.id === scope);
@@ -131,12 +148,42 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         preset &&
         preset.maximum === suggestion &&
         preset.minimum === Math.round(suggestion / 2);
-    $: maximum = preset?.maximum ?? 0;
-    $: minimum = preset?.minimum ?? 0;
-    $: retention = preset?.retention ?? 90;
-    $: reviews = preset?.reviews ?? 0;
-    $: seconds = preset?.seconds ?? 0;
-    $: refresh = preset?.refresh ?? 1;
+    // Keep only unsaved fields. Fresh values from other edits and sync
+    // must still replace every untouched field when the tab reloads.
+    function remember(
+        p: Preset,
+        values: Values,
+        confirmation: typeof pending,
+    ): boolean {
+        const edits: Draft = {};
+        for (const [group, fields] of Object.entries(numericFields)) {
+            for (const [index, field] of fields.entries()) {
+                // Leaving the confirmation keeps its latest input. An explicit
+                // Cancel restores the values from the original form.
+                const value =
+                    confirmation?.key === group
+                        ? confirmation.values[index]
+                        : values[field];
+                if (value !== p[field]) {
+                    edits[field] = value;
+                }
+            }
+        }
+        if (Object.keys(edits).length) {
+            drafts.set(p.id, edits);
+            return true;
+        }
+        drafts.delete(p.id);
+        return false;
+    }
+    $: inputs = { ...(preset ?? presets[0]), ...drafts.get(scope) };
+    $: maximum = inputs.maximum;
+    $: minimum = inputs.minimum;
+    $: retention = inputs.retention;
+    $: reviews = inputs.reviews;
+    $: seconds = inputs.seconds;
+    $: refresh = inputs.refresh;
+    $: values = { maximum, minimum, retention, reviews, seconds, refresh };
     $: rows = choices.map(({ key, label, target, read }) => {
         const values = new Set(selected.map(read));
         return {
@@ -231,6 +278,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             (key !== "limits" || values[1] <= values[0])
         );
     }
+    $: dirty = preset && remember(preset, values, pending);
     $: canSave = pending && validValues(pending.key, pending.values);
     function confirm() {
         if (pending && canSave && !saving) {
@@ -257,6 +305,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             ⚠ {tr.statisticsRwkvSetupGlobal()}
             <b>{presets.map((p) => p.name).join(", ")}</b>
         </p>
+    {/if}
+    {#if pending.key === "limits" && preset && preset.decks > 1}
+        <p class="warning">⚠ {tr.statisticsRwkvSetupPerDeck()}</p>
     {/if}
     {#if pending.values.length}
         <div class="fields">
@@ -322,6 +373,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             {tr.statisticsRwkvSetupApply()}
         </button>
     </div>
+    {#if dirty}<p class="warning" role="status">
+            {tr.statisticsRwkvSetupUnsaved()}
+        </p>{/if}
     <SetupRows {rows} {propose} />
     <div class="row">
         <span
@@ -370,6 +424,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     <h3>{tr.deckConfigDailyLimits()}</h3>
     {#if preset}
         <p>{tr.statisticsRwkvSetupLimits()}</p>
+        {#if preset.decks > 1}
+            <p class="warning">⚠ {tr.statisticsRwkvSetupPerDeck()}</p>
+        {/if}
         <div class="fields">
             <label>
                 {tr.schedulingMaximumReviewsday()}
