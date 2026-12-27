@@ -5,6 +5,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 <script lang="ts">
     import * as tr from "@generated/ftl";
 
+    import RevertButton from "./RevertButton.svelte";
+
+    export let reverts: Map<string, () => void>;
     export let rows: { key: string; label: string; current: string; target: string }[];
     export let apply: (key: string) => void;
 </script>
@@ -33,6 +36,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 {tr.statisticsRwkvSetupSet()}
             </button>
         {/if}
+        <RevertButton {reverts} name={row.key} label={row.label} />
     </div>
 {/each}
 

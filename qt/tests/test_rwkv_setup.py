@@ -12,7 +12,7 @@ import pytest
 
 import anki.lang
 from anki.collection import Collection
-from anki.decks import DeckId
+from anki.decks import DeckConfigId, DeckId
 from aqt.rwkv.setup import ASCENDING, apply_setup, read_setup, suggested_limits
 
 
@@ -244,3 +244,126 @@ def test_noop_does_not_replace_undo_and_unrelated_deck_changes_survive(
     deck = col.decks.get(DeckId(1))
     assert deck and deck["reviewLimit"] == 73
     assert read_setup(col)["settings"]["presets"][0]["maximum"] == 200
+
+
+def revert(col: Collection, scope: str, row: str) -> None:
+    change(col, scope, "revert", row, read_setup(col)["revision"])
+
+
+def test_revert_keeps_independent_rows_and_survives_restart(col: Collection) -> None:
+    before = read_setup(col)["settings"]
+    change(col, "1", "limits", 171, 86)
+    change(col, "1", "spacing", 3, 70)
+    change(col, "1", "limits", 80, 40)
+    change(col, "1", "remaining")
+    change(col, "1", "intervals")
+    col.close()
+    col.reopen()
+    assert read_setup(col)["reverts"] == {
+        "limits": ["1"],
+        "spacing": ["1"],
+        "intervals": ["all"],
+        "remaining": ["all"],
+    }
+    revert(col, "1", "limits")
+    saved = read_setup(col)
+    assert saved["settings"]["presets"][0] == dict(
+        before["presets"][0], reviews=3, seconds=70
+    )
+    assert "limits" not in saved["reverts"]
+    # The footer can undo a row revert without losing its original baseline.
+    change(col, "1", "undo", saved["undo"]["id"])
+    assert read_setup(col)["settings"]["presets"][0]["maximum"] == 80
+    revert(col, "1", "limits")
+    revert(col, "all", "remaining")
+    assert (
+        read_setup(col)["settings"]["remaining"]
+        and not read_setup(col)["settings"]["intervals"]
+    )
+    revert(col, "1", "intervals")
+    revert(col, "1", "spacing")
+    assert read_setup(col)["settings"] == before
+    assert not read_setup(col)["reverts"]
+
+
+def test_revert_recommendation_per_preset_and_all(col: Collection) -> None:
+    other = str(col.decks.add_config_returning_id("French"))
+    before = read_setup(col)["settings"]
+    change(col, "all", "recommended")
+    after = read_setup(col)["settings"]
+    revert(col, other, "learning")
+    saved = read_setup(col)
+    assert saved["reverts"]["learning"] == ["1"]
+    assert saved["settings"]["presets"][0] == after["presets"][0]
+    assert saved["settings"]["presets"][1] == dict(
+        after["presets"][1], learning=before["presets"][1]["learning"]
+    )
+    with pytest.raises(ValueError, match="Settings changed"):
+        revert(col, other, "learning")
+    revert(col, "all", "learning")
+    revert(col, "1", "skip")
+    saved = read_setup(col)
+    assert not saved["settings"]["skip"]
+    assert saved["settings"]["machineLearning"]
+    assert "learning" not in saved["reverts"]
+    for i, preset in enumerate(saved["settings"]["presets"]):
+        assert preset == dict(
+            after["presets"][i], learning=before["presets"][i]["learning"]
+        )
+
+
+def test_revert_all_uses_each_presets_original_limits(col: Collection) -> None:
+    col.decks.add_config("French")
+    cfg = col.decks.get_config(DeckConfigId(1))
+    assert cfg
+    cfg["rev"]["perDay"] = 173
+    col.decks.update_config(cfg)
+    before = read_setup(col)["settings"]
+    change(col, "all", "limits", 110, 55)
+    change(col, "1", "limits", 93, 45)
+    revert(col, "all", "limits")
+    assert read_setup(col)["settings"] == before
+
+
+def test_external_edits_invalidate_only_the_conflicting_row(col: Collection) -> None:
+    change(col, "1", "limits", 150, 100)
+    change(col, "1", "retention", 87)
+    change(col, "1", "approximate", True)
+    revision = read_setup(col)["revision"]
+    cfg = col.decks.get_config(DeckConfigId(1))
+    assert cfg
+    cfg["rev"]["perDay"] = 155
+    col.decks.update_config(cfg)
+    assert "limits" not in read_setup(col)["reverts"]
+    with pytest.raises(ValueError, match="Settings changed"):
+        revert(col, "1", "limits")
+    revert(col, "1", "approximate")
+    with pytest.raises(ValueError, match="Settings changed"):
+        change(col, "1", "revert", "retention", revision)
+    revert(col, "1", "retention")
+    preset = read_setup(col)["settings"]["presets"][0]
+    assert not preset["approximate"]
+    assert (preset["maximum"], preset["minimum"], preset["retention"]) == (155, 100, 90)
+
+
+def test_upgrade_previous_undo_record(col: Collection) -> None:
+    change(col, "1", "refresh", 8)
+    path = Path(col.path).with_suffix(".rwkv-setup-undo.json")
+    record = json.loads(path.read_text())
+    path.write_text(
+        json.dumps({key: record[key] for key in ("before", "after", "info")})
+    )
+    assert read_setup(col)["reverts"] == {"refresh": ["1"]}
+    change(col, "1", "ignoreNew")
+    revert(col, "1", "refresh")
+    assert read_setup(col)["settings"]["presets"][0]["refresh"] == 1
+    assert read_setup(col)["settings"]["ignoreNew"]
+
+
+def test_undo_latest_change_keeps_earlier_reverts(col: Collection) -> None:
+    change(col, "1", "retention", 83)
+    change(col, "1", "limits", 300, 150)
+    change(col, "1", "undo", read_setup(col)["undo"]["id"])
+    assert read_setup(col)["reverts"] == {"retention": ["1"]}
+    revert(col, "1", "retention")
+    assert read_setup(col)["settings"]["presets"][0]["retention"] == 90

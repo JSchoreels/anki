@@ -510,3 +510,54 @@ test(
         await page.screenshot({ path: testInfo.outputPath("setup-optional.png") });
     },
 );
+
+test("Revert applies to a single saved row in the selected presets", async ({ page }, testInfo) => {
+    const setup = setupFixture();
+    Object.assign(setup.settings.presets[0], {
+        maximum: 171,
+        minimum: 86,
+        retention: 87,
+        learning: [],
+        approximate: true,
+    });
+    setup.settings.intervals = false;
+    const history = {
+        revision: "first",
+        reverts: { limits: ["1"], retention: ["1"], learning: ["1", "2"], intervals: ["all"], approximate: ["1"] },
+        undo: { id: "first", scope: "1", action: "retention" },
+    };
+    await send(page, { showSetup: true });
+    await send(page, { setup: { ...setup, ...history } });
+    const revertLimits = page.getByRole("button", { name: "Revert Daily Limits" });
+    const revertLearning = page.getByRole("button", { name: "Revert Learning steps" });
+    const revertIntervals = page.getByRole("button", { name: /Revert Show next review time/ });
+    const maximum = page.getByRole("spinbutton", { name: "Maximum reviews/day" });
+    const retention = page.getByRole("spinbutton", { name: /Desired retention/ });
+    await expect(revertLearning).toBeVisible();
+    await expect(revertLimits).toBeVisible();
+    await expect(revertIntervals).toBeVisible();
+    await expect(page.getByRole("button", { name: /Revert Desired retention/ })).toBeVisible();
+    await page.getByRole("combobox").selectOption("2");
+    await expect(revertLimits).toBeHidden();
+    await expect(revertIntervals).toBeVisible();
+    await expect(revertLearning).toBeVisible();
+    await page.getByRole("combobox").selectOption("1");
+    await maximum.fill("157");
+    await retention.fill("92");
+    await revertLimits.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath("setup-revert.png") });
+    await revertLimits.click();
+    await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"1\",\"revert\",[\"limits\",\"first\"]]");
+    Object.assign(setup.settings.presets[0], { maximum: 200, minimum: 0 });
+    await send(page, {
+        setup: { ...setup, ...history, revision: "second", reverts: { ...history.reverts, limits: [] } },
+    });
+    await expect(maximum).toHaveValue("200");
+    await expect(retention).toHaveValue("92");
+    await expect(revertLimits).toBeHidden();
+    await page.getByText("Optional settings").click();
+    await expect(page.getByRole("button", { name: /Revert Use faster/ })).toBeVisible();
+    await page.getByRole("combobox").selectOption("all");
+    await revertLearning.click();
+    await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"all\",\"revert\",[\"learning\",\"second\"]]");
+});

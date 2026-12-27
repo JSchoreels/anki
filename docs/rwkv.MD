@@ -75,7 +75,9 @@ Daily limits, desired retention, optional settings and existing nonzero spacing 
 
 Blue hints explain optional settings. For example, approximate updates can reduce the time spent updating large queues when precomputation is enabled. These options stay separate from the recommended settings button.
 
-**Undo last change** restores the settings from the most recent Setup action, including different values for each preset. The local profile keeps one snapshot in `collection.rwkv-setup-undo.json` across restarts. Undo is unavailable if the affected settings have changed since that action. It restores settings only and leaves your review history intact.
+**Revert** appears beside each changed row. It restores the value from before the first Setup edit to that row, even after several saves or a restart. Maximum and minimum limits form one row, as do the two repeat guards. After applying recommendations to all presets, select one preset to revert a single row there or choose **All presets** to restore each preset’s own values. Collection settings and preferences remain shared. Changes outside Setup invalidate the affected rows.
+
+**Undo last change** still undoes the most recent Setup action as a whole, including a Revert. Both controls use the local profile’s `collection.rwkv-setup-undo.json` and leave review history intact.
 
 ## Bundled RWKV Models
 

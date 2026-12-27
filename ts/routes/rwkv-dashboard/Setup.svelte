@@ -46,6 +46,8 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             remaining: boolean;
         };
         suggestions: Record<string, number>;
+        reverts: Record<string, string[]>;
+        revision: string | null;
         undo: { id: string; scope: string; action: string } | null;
     }
 </script>
@@ -53,6 +55,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 <script lang="ts">
     import * as tr from "@generated/ftl";
     import { reviewOrderChoices } from "../deck-options/choices";
+    import RevertButton from "./RevertButton.svelte";
     import SetupRows from "./SetupRows.svelte";
     import { bridgeCommand } from "@tslib/bridgecommand";
 
@@ -236,6 +239,37 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             bridgeCommand("rwkv:apply:" + JSON.stringify([scope, key, args]));
         }
     }
+    function rowReverts(scope: string) {
+        const reverts = new Map<string, () => void>();
+        const revision = data.revision;
+        if (revision) {
+            for (const [row, targets] of Object.entries(data.reverts)) {
+                if (
+                    scope === "all" ||
+                    targets.includes("all") ||
+                    targets.includes(scope)
+                ) {
+                    reverts.set(row, () => {
+                        // Drop only this row's draft so it cannot hide the restored values.
+                        if (row === "limits") {
+                            maximum = current.maximum;
+                            minimum = current.minimum;
+                        } else if (row === "spacing") {
+                            reviews = current.reviews;
+                            seconds = current.seconds;
+                        } else if (row === "refresh") {
+                            refresh = current.refresh;
+                        } else if (row === "retention") {
+                            retention = current.retention;
+                        }
+                        apply("revert", [row, revision]);
+                    });
+                }
+            }
+        }
+        return reverts;
+    }
+    $: reverts = rowReverts(scope);
     function undoLabel(
         action: string,
         scope: string,
@@ -314,7 +348,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     {#if Object.keys(edits).length}<p class="warning" role="status">
             {tr.statisticsRwkvSetupUnsaved()}
         </p>{/if}
-    <SetupRows {rows} {apply} />
+    <SetupRows {reverts} {rows} {apply} />
     <div class="row">
         <span
             role="img"
@@ -360,6 +394,11 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         >
             {tr.statisticsRwkvSetupSet()}
         </button>
+        <RevertButton
+            {reverts}
+            name="spacing"
+            label={tr.deckConfigRwkvRepeatSpacingTitle()}
+        />
     </div>
 
     <div class="bar limits">
@@ -434,6 +473,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         >
             {tr.statisticsRwkvSetupSet()}
         </button>
+        <RevertButton {reverts} name="limits" label={tr.deckConfigDailyLimits()} />
     </div>
     {#if (maximum !== undefined && !valid(maximum, 0, 9999)) || (minimum !== undefined && !valid(minimum, 0, maximum ?? 9999))}<p
             class="warning"
@@ -494,13 +534,18 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         >
             {tr.statisticsRwkvSetupSet()}
         </button>
+        <RevertButton
+            {reverts}
+            name="retention"
+            label={tr.deckConfigDesiredRetention()}
+        />
     </div>
     <p>{tr.statisticsRwkvSetupRetention()}</p>
     <h3>{tr.statisticsRwkvSetupShared()}</h3>
     <p>{tr.statisticsRwkvSetupGlobal()}</p>
-    <SetupRows rows={shared} {apply} />
+    <SetupRows {reverts} rows={shared} {apply} />
     <h3>{tr.statisticsRwkvSetupPreferences()}</h3>
-    <SetupRows rows={preferences} {apply} />
+    <SetupRows {reverts} rows={preferences} {apply} />
     <details bind:open={showOptional}>
         <summary>{tr.statisticsRwkvSetupOptional()}</summary>
         {#each options as option}
@@ -534,6 +579,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                         {toggle(enabled)}
                     </button>
                 {/each}
+                <RevertButton {reverts} name={option.key} label={option.label} />
             </div>
         {/each}
         <div class="fields">
@@ -563,6 +609,11 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             >
                 {tr.statisticsRwkvSetupSet()}
             </button>
+            <RevertButton
+                {reverts}
+                name="refresh"
+                label={tr.deckConfigRwkvReviewRefreshInterval()}
+            />
         </div>
         <small class:info={current.refresh !== 1}>
             {tr.statisticsRwkvSetupSpeed()}
