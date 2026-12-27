@@ -386,7 +386,9 @@ test("setup preserves edited groups across saves, navigation and stale settings"
     await page.getByRole("combobox").selectOption("1");
     await expect(retention).toHaveValue("87");
     await expect(maximum).toHaveValue("171");
-    await expect(page.getByText(/each deck separately/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /Apply suggestion/ })).toHaveAccessibleDescription(
+        /Each deck inherits the full suggested limits/,
+    );
     await minimum.fill("73");
     await maximum.locator("../..").getByRole("button", { name: "Set", exact: true }).click();
     // A conflicting save reloads the actual values without accepting this edit.
@@ -411,15 +413,21 @@ test(
         await table.getByRole("button", { name: "French" }).click();
         await expect(page.getByRole("combobox")).toHaveValue("2");
         await expect(page.getByText(/No answers in the last/)).toBeVisible();
+        await expect(page.getByText(/full suggested limits/)).toBeHidden();
         await page.getByRole("button", { name: /All presets/ }).click();
         await expect(page.getByText(/changes multiple presets/)).toBeVisible();
         await expect(page.getByRole("combobox")).toHaveValue("all");
         await expect(page.getByText(/Presets without history/)).toBeVisible();
+        await expect(page.getByRole("button", { name: /Apply each preset/ })).toHaveAccessibleDescription(
+            /Each deck inherits the full suggested limits/,
+        );
+        await expect(page.getByText(/full suggested limits/)).toHaveClass(/warning/);
         await page.getByRole("button", { name: /Apply each preset/ }).click();
         await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"all\",\"suggestions\",[]]");
         Object.assign(setup.settings.presets[0], { maximum: 171, minimum: 86 });
         const saved = { id: "token", scope: "all", action: "suggestions", affected: { "1": ["limits"] } };
         await send(page, { setup: { ...setup, undo: saved, applied: saved } });
+        await expect(page.getByText(/full suggested limits/)).not.toHaveClass(/warning/);
         await expect(table.getByRole("img", { name: /Decks with their own maximum/ })).toContainText("1");
         await expect(page.getByText(/Spanish · 25/)).toBeHidden();
         await page.locator("summary").filter({ hasText: /Decks with their own maximum/ }).click();
@@ -763,7 +771,10 @@ test("Restore includes shared changes by default when unused presets are hidden"
     });
     const shared = page.getByRole("checkbox", { name: /Include changes/ });
     await expect(shared).toBeChecked();
+    const affected = page.locator("summary").filter({ hasText: "Affected presets" });
+    await expect(affected).toContainText("(3)");
     await shared.uncheck();
+    await expect(affected).toBeHidden();
     await page.getByRole("button", { name: "Set Learning steps", exact: true }).click();
     await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"used\",\"learning\",[]]");
     await send(page, {
@@ -774,9 +785,41 @@ test("Restore includes shared changes by default when unused presets are hidden"
         },
     });
     await expect(shared).not.toBeChecked();
+    await expect(affected).toBeHidden();
     await shared.check();
+    await expect(affected).toBeVisible();
     await page.getByRole("button", { name: "Restore original settings" }).click();
     await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"used\",\"restore\",[true,\"edited\"]]");
+});
+
+test("Selecting a preset keeps the clicked row and unused toggle in place", async ({ page }) => {
+    await page.setViewportSize({ width: 1080, height: 796 });
+    const setup = setupFixture();
+    setup.settings.presets.push({ ...setup.settings.presets[0], id: "3", name: "Archive", decks: 0 });
+    setup.original.presets = setup.settings.presets.map(p => ({ ...p, instant: false }));
+    setup.settings.machineLearning = true;
+    setup.settings.skip = true;
+    for (const p of setup.settings.presets) {
+        p.scheduler = "FSRS-7";
+        p.instant = p.decks > 0;
+    }
+    const reverts = { instant: ["1", "2"], machineLearning: ["all"], skip: ["all"] };
+    await send(page, { showSetup: true });
+    await send(page, { setup: { ...setup, revision: "saved", reverts } });
+    await page.getByRole("button", { name: "Show limits by preset" }).click();
+    const affected = page.locator("summary").filter({ hasText: "Affected presets" });
+    await affected.click();
+    const row = page.getByRole("table").getByRole("button", { name: "French" });
+    await row.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+    const unused = page.getByRole("checkbox", { name: /Show presets without decks/ });
+    const before = await row.boundingBox();
+    const toggleBounds = await unused.boundingBox();
+    await row.click();
+    await expect(page.getByRole("combobox")).toHaveValue("2");
+    await expect(affected).toBeHidden();
+    expect(Math.abs((await row.boundingBox())!.y - before!.y)).toBeLessThanOrEqual(1);
+    expect(await unused.boundingBox()).toEqual(toggleBounds);
+    await expect(page.getByRole("checkbox", { name: /Include changes/ })).not.toBeChecked();
 });
 
 test("Setup keeps long lists compact and targets only presets in use by default", async ({ page }, testInfo) => {

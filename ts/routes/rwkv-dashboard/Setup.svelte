@@ -96,6 +96,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
 <script lang="ts">
     import * as tr from "@generated/ftl";
+    import { tick } from "svelte";
     import { reviewOrderChoices } from "../deck-options/choices";
     import RevertButton, { type Reverts } from "./RevertButton.svelte";
     import SetupRows from "./SetupRows.svelte";
@@ -228,6 +229,18 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             (!showUnused && unused.some((p) => p.id === scope))
         ) {
             scope = groupFor(showUnused);
+        }
+    }
+    async function selectPresetRow(id: string, button: HTMLButtonElement) {
+        // Changing scope can add or remove warnings above the limits table.
+        const top = button.getBoundingClientRect().top;
+        scope = id;
+        await tick();
+        if (button.isConnected) {
+            window.scrollBy({
+                top: button.getBoundingClientRect().top - top,
+                behavior: "instant",
+            });
         }
     }
     $: selected = presets.filter((p) => inScope(scope, p));
@@ -491,6 +504,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         (row) => !sharedKeys.includes(row),
     );
     $: sharedPresets = selected.filter((p) => p.decks > 1);
+    $: sharedSuggestion = sharedPresets.some((p) => data.suggestions[p.id]);
     $: overrides = selected.flatMap((p) => data.overrides?.[p.id] ?? []);
     function dirtyGroups(draft: Draft) {
         return Object.keys(numericGroups).filter((key) =>
@@ -646,7 +660,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                         .map((k) => labelByRow[k])
                         .join(", ")}
                 </label>
-                {#if presets.length > 1}
+                {#if includeShared && presets.length > 1}
                     <SetupList
                         state={list("affected")}
                         label={tr.statisticsRwkvSetupAffected()}
@@ -789,7 +803,11 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                         {@const max = data.suggestions[p.id]}
                         <tr class:selected={scope === p.id}>
                             <th scope="row">
-                                <button title={p.name} on:click={() => (scope = p.id)}>
+                                <button
+                                    title={p.name}
+                                    on:click={(event) =>
+                                        selectPresetRow(p.id, event.currentTarget)}
+                                >
                                     {p.name}
                                 </button>
                             </th>
@@ -829,7 +847,6 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     tr.statisticsRwkvSetupSharedDecks({ count: p.decks }),
             )}
         />
-        <small>{tr.statisticsRwkvSetupPerDeck()}</small>
     {/if}
     <SetupList
         state={list("overrides")}
@@ -889,33 +906,41 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     {:else if minimum != null && maximum != null && minimum > maximum}
         <small class="warning">{tr.statisticsRwkvSetupInvalid()}</small>
     {/if}
-    {#if suggestion}
+    {#if suggestion || (!preset && selected.some((p) => data.suggestions[p.id]))}
         <div class="bar hint">
-            <span
-                class="mark"
-                role="img"
-                class:info={!matchesLimits}
-                aria-label={matchesLimits
-                    ? tr.statisticsRwkvSetupMatch()
-                    : tr.statisticsRwkvSetupInfo()}
-            >
-                {matchesLimits ? "✓" : "ⓘ"}
-            </span>
-            <span>{tr.statisticsRwkvSetupHistory()}</span>
-            <button disabled={matchesLimits} on:click={() => apply("suggestions")}>
-                {tr.statisticsRwkvSetupUse()} · {suggestion} / {Math.round(
-                    suggestion / 2,
-                )}
-            </button>
-        </div>
-    {:else if !preset && selected.some((p) => data.suggestions[p.id])}
-        <div class="bar hint">
+            {#if suggestion}
+                <span
+                    class="mark"
+                    role="img"
+                    class:info={!matchesLimits}
+                    aria-label={matchesLimits
+                        ? tr.statisticsRwkvSetupMatch()
+                        : tr.statisticsRwkvSetupInfo()}
+                >
+                    {matchesLimits ? "✓" : "ⓘ"}
+                </span>
+            {/if}
             <span>
                 {tr.statisticsRwkvSetupHistory()}
-                {tr.statisticsRwkvSetupSkipEmpty()}
+                {#if !preset}{tr.statisticsRwkvSetupSkipEmpty()}{/if}
+                {#if sharedSuggestion}
+                    <small id="shared-limits" class:warning={canSuggest}>
+                        {canSuggest ? "⚠ " : ""}{tr.statisticsRwkvSetupPerDeck()}
+                    </small>
+                {/if}
             </span>
-            <button disabled={!canSuggest} on:click={() => apply("suggestions")}>
-                {tr.statisticsRwkvSetupApplyLimits()}
+            <button
+                disabled={!canSuggest}
+                aria-describedby={sharedSuggestion ? "shared-limits" : undefined}
+                on:click={() => apply("suggestions")}
+            >
+                {#if suggestion}
+                    {tr.statisticsRwkvSetupUse()} · {suggestion} / {Math.round(
+                        suggestion / 2,
+                    )}
+                {:else}
+                    {tr.statisticsRwkvSetupApplyLimits()}
+                {/if}
             </button>
         </div>
     {:else}
@@ -1179,6 +1204,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         font-size: 0.9rem;
     }
     .unused {
+        margin-inline-end: auto;
         gap: 0.35rem;
         font-size: 0.9rem;
         flex-wrap: nowrap;
@@ -1293,6 +1319,10 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     .scope small {
         flex: 1 1 15rem;
         text-align: end;
+    }
+    .scope > label:first-child {
+        /* Reserve space for the group button when it replaces the warning. */
+        min-height: 1.9rem;
     }
     .scope select {
         width: min(45vw, 18rem);
