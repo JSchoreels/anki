@@ -9,7 +9,11 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     import type { ChartKind } from "./chart";
     import type { Comparison, Day } from "./metrics";
     import Metrics from "./Metrics.svelte";
-    import Setup, { type SetupData, type SetupDrafts } from "./Setup.svelte";
+    import Setup, {
+        reconcileDrafts,
+        type SetupData,
+        type SetupDrafts,
+    } from "./Setup.svelte";
     import type { WorkloadUpdate } from "./workload";
     import Workload from "./Workload.svelte";
 
@@ -108,6 +112,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             selectTab("setup");
         }
         if (update.setup || update.setupFailed) {
+            if (update.setup) {
+                reconcileDrafts(drafts, update.setup);
+            }
             setup = update.setup;
             setupFailed = !!update.setupFailed;
         }
@@ -249,6 +256,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             <section class="notice" role="status">
                 {#if status?.state === "disabled"}
                     <span class="setup">{tr.statisticsRwkvSetup()}</span>
+                    <button on:click={() => selectTab("setup")}>
+                        {tr.statisticsRwkvSetupOpen()}
+                    </button>
                 {:else if phase === "unavailable"}
                     {status?.message}
                 {:else if phase === "failed"}

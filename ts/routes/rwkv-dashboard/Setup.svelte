@@ -9,6 +9,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         decks: number;
         instant: boolean;
         scheduler: string;
+        fsrsScheduler: string;
         order: number;
         learning: number[];
         relearning: number[];
@@ -22,19 +23,56 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         refresh: number;
         approximate: boolean;
     }
-    const numericFields = [
-        "maximum",
-        "minimum",
-        "reviews",
-        "seconds",
-        "retention",
-        "refresh",
-    ] as const;
-    type Values = Record<(typeof numericFields)[number], number | undefined>;
+    const numericGroups: Record<string, (keyof Values)[]> = {
+        limits: ["maximum", "minimum"],
+        spacing: ["reviews", "seconds"],
+        retention: ["retention"],
+        refresh: ["refresh"],
+    };
+    const numericFields = Object.values(numericGroups).flat();
+    type Values = Record<
+        "maximum" | "minimum" | "reviews" | "seconds" | "retention" | "refresh",
+        number | undefined
+    >;
     type Draft = Partial<Values>;
     export type SetupDrafts = Map<string, Draft>;
 
+    interface Change {
+        id: string;
+        scope: string;
+        action: string;
+        kind?: string;
+        shared?: boolean;
+        affected?: Record<string, string[]>;
+    }
+
+    // Only retire conflicting edits once the backend confirms success.
+    export function reconcileDrafts(drafts: SetupDrafts, data: SetupData) {
+        const change = data.undone ?? data.applied;
+        if (!change) {
+            return;
+        }
+        for (const [id, draft] of drafts) {
+            const rows =
+                id === "all"
+                    ? Object.values(change.affected ?? {}).flat()
+                    : (change.affected?.[id] ?? []);
+            for (const row of rows) {
+                for (const field of numericGroups[row] ?? []) {
+                    delete draft[field];
+                }
+            }
+            if (!Object.keys(draft).length) {
+                drafts.delete(id);
+            }
+        }
+    }
+
     export interface SetupData {
+        original: SetupData["settings"];
+        overrides: Record<string, { name: string; maximum: number; today: boolean }[]>;
+        applied?: Change;
+        undone?: Change;
         settings: {
             presets: Preset[];
             machineLearning: boolean;
@@ -47,15 +85,16 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         };
         suggestions: Record<string, number>;
         reverts: Record<string, string[]>;
+        excluded: Record<string, string[]>;
         revision: string | null;
-        undo: { id: string; scope: string; action: string } | null;
+        undo: Change | null;
     }
 </script>
 
 <script lang="ts">
     import * as tr from "@generated/ftl";
     import { reviewOrderChoices } from "../deck-options/choices";
-    import RevertButton from "./RevertButton.svelte";
+    import RevertButton, { type Reverts } from "./RevertButton.svelte";
     import SetupRows from "./SetupRows.svelte";
     import { bridgeCommand } from "@tslib/bridgecommand";
 
@@ -76,12 +115,14 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     const choices = [
         {
             key: "instant",
+            reason: tr.statisticsRwkvSetupWhyInstant(),
             label: tr.deckConfigSchedulerReview(),
             target: "RWKV-Instant",
             read: (p: Preset) => (p.instant ? "RWKV-Instant" : p.scheduler),
         },
         {
             key: "ascending",
+            reason: tr.statisticsRwkvSetupWhyOrder(),
             label: tr.deckConfigReviewSortOrder(),
             target: tr.deckConfigSortOrderRetrievabilityAscending(),
             read: (p: Preset) =>
@@ -90,18 +131,21 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         },
         {
             key: "learning",
+            reason: tr.statisticsRwkvSetupWhyLearning(),
             label: tr.deckConfigLearningSteps(),
             target: none,
             read: (p: Preset) => steps(p.learning),
         },
         {
             key: "relearning",
+            reason: tr.statisticsRwkvSetupWhyRelearning(),
             label: tr.deckConfigRelearningSteps(),
             target: none,
             read: (p: Preset) => steps(p.relearning),
         },
         {
             key: "precompute",
+            reason: tr.statisticsRwkvSetupWhyPrecompute(),
             label: tr.deckConfigRwkvReviewPrecomputeNextCard(),
             target: on,
             read: (p: Preset) => toggle(p.precompute),
@@ -110,18 +154,21 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     const shared = [
         {
             key: "machineLearning",
+            reason: tr.statisticsRwkvSetupWhyMachine(),
             label: tr.deckConfigSchedulerEnableFsrs(),
             current: toggle(settings.machineLearning),
             target: on,
         },
         {
             key: "skip",
+            reason: tr.statisticsRwkvSetupWhySkip(),
             label: tr.deckConfigStudySkipSteps(),
             current: toggle(settings.skip),
             target: on,
         },
         {
             key: "sameDay",
+            reason: tr.statisticsRwkvSetupWhySameDay(),
             label: tr.deckConfigStudyAllowSteps(),
             current: toggle(settings.sameDay),
             target: on,
@@ -130,12 +177,14 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     const preferences = [
         {
             key: "ahead",
+            reason: tr.statisticsRwkvSetupWhyAhead(),
             label: tr.preferencesLearnAheadLimit(),
             current: settings.ahead / 60 + " min",
             target: "0 min",
         },
         {
             key: "intervals",
+            reason: tr.statisticsRwkvSetupWhyIntervals(),
             label: tr.preferencesShowNextReviewTimeAboveAnswer(),
             current: toggle(settings.intervals),
             target: off,
@@ -187,7 +236,8 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         return edits;
     }
     $: edits = remember(scope, values, current);
-    $: rows = choices.map(({ key, label, target, read }) => ({
+    $: rows = choices.map(({ key, label, target, read, reason }) => ({
+        reason,
         key,
         label,
         target,
@@ -227,6 +277,8 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     ];
     const valid = (value: number | undefined, min: number, max: number) =>
         value !== undefined && Number.isInteger(value) && value >= min && value <= max;
+    const wholeNumberHint = (low: number, high: number) =>
+        tr.statisticsRwkvSetupWhole({ low: String(low), high: String(high) });
     const mixed = tr.statisticsRwkvSetupMixed();
     const matches = (p: Preset) =>
         p.maximum === data.suggestions[p.id] &&
@@ -239,64 +291,200 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             bridgeCommand("rwkv:apply:" + JSON.stringify([scope, key, args]));
         }
     }
-    function rowReverts(scope: string) {
-        const reverts = new Map<string, () => void>();
+    const labelByRow: Record<string, string> = {
+        recommended: tr.statisticsRwkvSetupApply(),
+        spacing: tr.deckConfigRwkvRepeatSpacingTitle(),
+        limits: tr.deckConfigDailyLimits(),
+        suggestions: tr.deckConfigDailyLimits(),
+        retention: tr.deckConfigDesiredRetention(),
+        refresh: tr.deckConfigRwkvReviewRefreshInterval(),
+        restore: tr.statisticsRwkvSetupRestore(),
+        ignoreRepeats: tr.deckConfigSameDayReviewsIgnoreReviewLimit(),
+        approximate: tr.deckConfigRwkvReviewCandidateRefresh(),
+        ignoreNew: tr.deckConfigNewCardsIgnoreReviewLimit(),
+        remaining: tr.preferencesShowRemainingCardCount(),
+    };
+    for (const row of [...choices, ...shared, ...preferences]) {
+        labelByRow[row.key] = row.label;
+    }
+    const sharedKeys = [...shared, ...preferences]
+        .map((r) => r.key)
+        .concat(["ignoreNew", "remaining"]);
+    const original = data.original ?? settings;
+    const active = (p: Preset) => p.instant || p.scheduler === "RWKV-Curve";
+    const needsMachineLearning = presets.some(active);
+    const changedMachineLearning = !!data.reverts?.machineLearning;
+    const originalPreset = new Map(original.presets.map((p) => [p.id, p]));
+    const sharedChanges = sharedKeys.filter((key) => data.reverts?.[key]);
+    const changedPreferences = preferences.filter(
+        (row) => row.current !== row.target,
+    ).length;
+    const last = data.undone ?? data.applied ?? data.undo;
+    function feedback() {
+        if (data.undone) {
+            return tr.statisticsRwkvSetupUndone();
+        }
+        if (!data.applied) {
+            return tr.statisticsRwkvSetupLast();
+        }
+        if (data.applied.kind === "restore") {
+            return tr.statisticsRwkvSetupRestored();
+        }
+        if (data.applied.kind === "revert") {
+            return tr.statisticsRwkvSetupReverted();
+        }
+        return tr.statisticsRwkvSetupSaved();
+    }
+    function undoText(kind?: string) {
+        if (kind === "restore") {
+            return tr.statisticsRwkvSetupUndoRestore();
+        }
+        if (kind === "revert") {
+            return tr.statisticsRwkvSetupUndoRevert();
+        }
+        return tr.statisticsRwkvSetupUndo();
+    }
+    function scopeName(id: string) {
+        return id === "all"
+            ? tr.statisticsRwkvSetupAll()
+            : (presets.find((p) => p.id === id)?.name ?? "");
+    }
+    function changeLabel(change: Change) {
+        const global = sharedKeys.includes(change.action);
+        return [
+            labelByRow[change.action],
+            global ? "" : scopeName(change.scope),
+            global || change.shared ? tr.statisticsRwkvSetupShared() : "",
+        ]
+            .filter(Boolean)
+            .join(" · ");
+    }
+    function originalValue(row: string, p: Preset) {
+        const old = originalPreset.get(p.id) ?? p;
+        switch (row) {
+            case "instant":
+                return old.instant ? "RWKV-Instant" : p.scheduler;
+            case "spacing":
+                return old.reviews + " / " + old.seconds + "s";
+            case "limits":
+                return old.maximum + " / " + old.minimum;
+            case "retention":
+                return old.retention + "%";
+            case "refresh":
+                return String(old.refresh);
+            case "ignoreRepeats":
+                return toggle(old.ignoreRepeats);
+            case "approximate":
+                return toggle(old.approximate);
+            case "ahead":
+                return original.ahead / 60 + " min";
+        }
+        const choice = choices.find((c) => c.key === row);
+        if (choice) {
+            return choice.read(old);
+        }
+        return toggle(Boolean(original[row as keyof typeof original]));
+    }
+    function rowReverts(selection: Preset[]) {
+        const reverts: Reverts = new Map();
         const revision = data.revision;
-        if (revision) {
-            for (const [row, targets] of Object.entries(data.reverts)) {
-                if (
-                    scope === "all" ||
-                    targets.includes("all") ||
-                    targets.includes(scope)
-                ) {
-                    reverts.set(row, () => {
-                        // Drop only this row's draft so it cannot hide the restored values.
-                        if (row === "limits") {
-                            maximum = current.maximum;
-                            minimum = current.minimum;
-                        } else if (row === "spacing") {
-                            reviews = current.reviews;
-                            seconds = current.seconds;
-                        } else if (row === "refresh") {
-                            refresh = current.refresh;
-                        } else if (row === "retention") {
-                            retention = current.retention;
-                        }
-                        apply("revert", [row, revision]);
-                    });
-                }
+        if (!revision) {
+            return reverts;
+        }
+        for (const [row, targets] of Object.entries(data.reverts)) {
+            if (row === "machineLearning" && needsMachineLearning) {
+                continue;
             }
+            const affected = selection.filter(
+                (p) => targets.includes("all") || targets.includes(p.id),
+            );
+            if (!affected.length) {
+                continue;
+            }
+            const value = common(affected, (p) => originalValue(row, p));
+            const text =
+                value === undefined
+                    ? tr.statisticsRwkvSetupRevertEach()
+                    : tr.statisticsRwkvSetupRevertTo({ value });
+            reverts.set(row, {
+                text:
+                    affected.length === selection.length
+                        ? text
+                        : text + " · " + affected.map((p) => p.name).join(", "),
+                run: () => apply("revert", [row, revision]),
+            });
         }
         return reverts;
     }
-    $: reverts = rowReverts(scope);
-    function undoLabel(
-        action: string,
-        scope: string,
-        options: { key: string; label: string }[],
-    ) {
-        const labels: Record<string, string> = {
-            recommended: tr.statisticsRwkvSetupApply(),
-            spacing: tr.deckConfigRwkvRepeatSpacingTitle(),
-            limits: tr.deckConfigDailyLimits(),
-            suggestions: tr.deckConfigDailyLimits(),
-            retention: tr.deckConfigDesiredRetention(),
-            refresh: tr.deckConfigRwkvReviewRefreshInterval(),
-        };
-        const label =
-            [...choices, ...shared, ...preferences, ...options].find(
-                (r) => r.key === action,
-            )?.label ?? labels[action];
-        const global =
-            [...shared, ...preferences].some((row) => row.key === action) ||
-            ["remaining", "ignoreNew"].includes(action);
-        const name =
-            scope === "all"
-                ? tr.statisticsRwkvSetupAll()
-                : presets.find((p) => p.id === scope)?.name;
-        return [label, global ? tr.statisticsRwkvSetupShared() : name]
-            .filter(Boolean)
-            .join(" · ");
+    $: reverts = rowReverts(selected);
+    const allNames = presets.map((p) => p.name).join(", ");
+    const switches = (other: Preset[]) =>
+        other
+            .filter((p) => !p.instant && p.scheduler === "SM-2")
+            .map((p) => p.name + " (SM-2 → " + p.fsrsScheduler + ")")
+            .join(", ");
+    $: otherSchedulers = switches(presets.filter((p) => !selected.includes(p)));
+    $: previouslySm2 =
+        changedMachineLearning &&
+        selected.some(
+            (p) => p.instant && originalPreset.get(p.id)?.scheduler === "SM-2",
+        );
+    $: excluded = Object.entries(data.excluded ?? {}).flatMap(([key, ids]) => {
+        const affected = selected.filter((p) => ids.includes(p.id));
+        if (ids.includes("all")) {
+            return [labelByRow[key]];
+        }
+        return affected.length
+            ? [labelByRow[key] + " (" + affected.map((p) => p.name).join(", ") + ")"]
+            : [];
+    });
+    $: includeShared = scope === "all" || presets.length === 1;
+    $: keepMachineLearning =
+        changedMachineLearning &&
+        presets.some((p) =>
+            active(selected.includes(p) ? (originalPreset.get(p.id) ?? p) : p),
+        );
+    $: sharedToRestore = sharedChanges.filter(
+        (k) => k !== "machineLearning" || !keepMachineLearning,
+    );
+    $: localChanges = Array.from(reverts.keys()).filter(
+        (row) => !sharedKeys.includes(row),
+    );
+    $: sharedPresets = selected.filter((p) => p.decks > 1);
+    $: overrides = selected.flatMap((p) => data.overrides?.[p.id] ?? []);
+    function dirtyGroups(draft: Draft) {
+        return Object.keys(numericGroups).filter((key) =>
+            numericGroups[key].some((field) => field in draft),
+        );
+    }
+    $: dirty = dirtyGroups(edits);
+    function draftNames(currentScope: string, local: string[]) {
+        const names = local.map((key) => labelByRow[key]);
+        const elsewhere = Array.from(drafts.keys())
+            .filter((key) => key !== currentScope)
+            .map(scopeName)
+            .filter(Boolean);
+        if (names.length) {
+            names.push(scopeName(currentScope));
+        }
+        return [...names, ...elsewhere].join(" · ");
+    }
+    $: unsaved = draftNames(scope, dirty);
+    function discard(row: string) {
+        if (row === "limits") {
+            maximum = current.maximum;
+            minimum = current.minimum;
+        }
+        if (row === "spacing") {
+            reviews = current.reviews;
+            seconds = current.seconds;
+        }
+        if (row === "refresh") {
+            refresh = current.refresh;
+        }
+        if (row === "retention") {
+            retention = current.retention;
+        }
     }
 </script>
 
@@ -328,37 +516,109 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         <small>{tr.statisticsRwkvSetupPersonal()}</small>
     {/if}
     <div class="recommend">
-        <button
-            class="primary"
-            disabled={!changes.length && !noGap}
-            on:click={() => apply("recommended")}
-        >
-            {tr.statisticsRwkvSetupApply()}
-        </button>
+        <div class="bar">
+            {#if changes.length || noGap}
+                <button class="primary" on:click={() => apply("recommended")}>
+                    {tr.statisticsRwkvSetupApply()}
+                </button>
+            {:else}
+                <strong class="ok">✓ {tr.statisticsRwkvSetupComplete()}</strong>
+            {/if}
+        </div>
+        <small>{tr.statisticsRwkvSetupExcludes()}</small>
+        {#if !changes.length && !noGap && changedPreferences}
+            <small class="info">
+                {tr.statisticsRwkvSetupPreferencesLeft()} · {changedPreferences}
+            </small>
+        {/if}
         {#if shared.some((r) => r.current !== r.target)}
-            <small class="warning">{tr.statisticsRwkvSetupBulk()}</small>
+            <small class="warning">
+                ⚠ {tr.statisticsRwkvSetupBulk()} · {shared
+                    .filter((r) => r.current !== r.target)
+                    .map((r) => r.label)
+                    .join(", ")}
+            </small>
+        {/if}
+        {#if !settings.machineLearning && otherSchedulers}
+            <small class="warning">
+                ⚠ {tr.statisticsRwkvSetupSwitches()} · {otherSchedulers}
+            </small>
         {/if}
         {#if changes.some((row) => ["learning", "relearning"].includes(row.key))}
-            <small class="warning">{tr.statisticsRwkvSetupSteps()}</small>
-        {/if}
-        {#if !settings.machineLearning && selected.some((p) => !p.instant)}
-            <small>{tr.statisticsRwkvSetupInstant()}</small>
+            <small class="warning">⚠ {tr.statisticsRwkvSetupSteps()}</small>
         {/if}
     </div>
-    {#if Object.keys(edits).length}<p class="warning" role="status">
-            {tr.statisticsRwkvSetupUnsaved()}
-        </p>{/if}
+    {#if localChanges.length || sharedToRestore.length}
+        <div class="restore">
+            <div class="bar">
+                <strong>{tr.statisticsRwkvSetupRestore()}</strong>
+                <button
+                    aria-label={tr.statisticsRwkvSetupRestore()}
+                    disabled={!localChanges.length &&
+                        !(includeShared && sharedToRestore.length)}
+                    on:click={() =>
+                        apply("restore", [includeShared, data.revision ?? undefined])}
+                >
+                    {tr.statisticsRwkvSetupRestoreAction()} · {scopeName(scope)}
+                </button>
+            </div>
+            {#if localChanges.length}
+                <small>{localChanges.map((k) => labelByRow[k]).join(", ")}</small>
+            {/if}
+            {#if sharedToRestore.length}
+                <label class="include">
+                    <input type="checkbox" bind:checked={includeShared} />
+                    {tr.statisticsRwkvSetupInclude()} · {sharedToRestore
+                        .map((k) => labelByRow[k])
+                        .join(", ")}
+                </label>
+                {#if presets.length > 1}
+                    <small class="preset-names">
+                        {tr.statisticsRwkvSetupAffected()} · {allNames}
+                    </small>
+                {/if}
+            {/if}
+            {#if keepMachineLearning}<small>
+                    {tr.statisticsRwkvSetupDependency()}
+                </small>{/if}
+        </div>
+    {/if}
+    {#if excluded.length}
+        <small class="warning">
+            {tr.statisticsRwkvSetupExternal()} · {excluded.join(", ")}
+        </small>
+    {/if}
+    {#if previouslySm2}
+        <small class="info">{tr.statisticsRwkvSetupOriginalSm2()}</small>
+    {:else if !settings.machineLearning && selected.some((p) => !p.instant)}
+        <small>{tr.statisticsRwkvSetupInstant()}</small>
+    {:else if changedMachineLearning && !needsMachineLearning}
+        <div class="bar hint">
+            <span>
+                {tr.statisticsRwkvSetupBack()}
+                {#if localChanges.length}
+                    <small>
+                        {tr.statisticsRwkvSetupStillChanged()}
+                        {localChanges.map((k) => labelByRow[k]).join(", ")}
+                    </small>
+                {/if}
+            </span>
+            <button on:click={() => reverts.get("machineLearning")?.run()}>
+                {tr.statisticsRwkvSetupSm2()}
+            </button>
+        </div>
+    {/if}
     <SetupRows {reverts} {rows} {apply} />
     <div class="row">
         <span
             role="img"
-            class:warning={noGap}
+            class:info={noGap}
             class="mark"
             aria-label={noGap
                 ? tr.statisticsRwkvSetupWarning()
                 : tr.statisticsRwkvSetupMatch()}
         >
-            {noGap ? "⚠" : "✓"}
+            {noGap ? "→" : "✓"}
         </span>
         <div>
             {tr.deckConfigRwkvRepeatSpacingTitle()}
@@ -386,6 +646,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 bind:value={seconds}
             />
         </label>
+        {#if dirty.includes("spacing")}
+            <small class="warning">{tr.statisticsRwkvSetupUnsaved()}</small>
+            <button on:click={() => discard("spacing")}>
+                {tr.statisticsRwkvSetupDiscard()}
+            </button>
+        {/if}
         <button
             disabled={!valid(reviews, 0, 10000) ||
                 !valid(seconds, 0, 86400) ||
@@ -401,6 +667,20 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         />
     </div>
 
+    {#if dirty.includes("spacing") && (reviews == null || seconds == null)}
+        <small class="warning">{tr.statisticsRwkvSetupBoth()}</small>
+    {:else if dirty.includes("spacing") && !valid(reviews, 0, 10000)}
+        <small class="warning">
+            {tr.deckConfigRwkvReviewMinInterveningReviews()} · {wholeNumberHint(
+                0,
+                10000,
+            )}
+        </small>
+    {:else if dirty.includes("spacing") && !valid(seconds, 0, 86400)}
+        <small class="warning">
+            {tr.deckConfigRwkvReviewMinElapsedSecs()} · {wholeNumberHint(0, 86400)}
+        </small>
+    {/if}
     <div class="bar limits">
         <h3>{tr.deckConfigDailyLimits()}</h3>
         <button aria-expanded={showLimits} on:click={() => (showLimits = !showLimits)}>
@@ -430,7 +710,15 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                                     {p.name}
                                 </button>
                             </th>
-                            <td>{p.decks}</td>
+                            <td>
+                                {p.decks}
+                                {#if data.overrides?.[p.id]?.length}
+                                    <small class="warning">
+                                        {tr.statisticsRwkvSetupOverrides()} · {data
+                                            .overrides[p.id].length}
+                                    </small>
+                                {/if}
+                            </td>
                             <td>{p.maximum}</td>
                             <td>{p.minimum}</td>
                             <td>{max ? max + " / " + Math.round(max / 2) : "—"}</td>
@@ -441,8 +729,28 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         </div>
     {/if}
     <p>{tr.statisticsRwkvSetupLimits()}</p>
-    {#if selected.some((p) => p.decks > 1)}
-        <p class="warning">⚠ {tr.statisticsRwkvSetupPerDeck()}</p>
+    {#if sharedPresets.length}
+        <small>
+            {tr.statisticsRwkvSetupSharedPresets()} · {sharedPresets
+                .map((p) => p.name)
+                .join(", ")}. {tr.statisticsRwkvSetupPerDeck()}
+        </small>
+    {/if}
+    {#if overrides.length}
+        <div class="warning overrides">
+            ⚠ {tr.statisticsRwkvSetupOverrides()} ({overrides.length})
+            <div>
+                {overrides
+                    .map(
+                        (d) =>
+                            d.name +
+                            " · " +
+                            d.maximum +
+                            (d.today ? " (" + tr.deckConfigTodayOnly() + ")" : ""),
+                    )
+                    .join(", ")}
+            </div>
+        </div>
     {/if}
     <div class="fields">
         <label>
@@ -465,6 +773,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 bind:value={minimum}
             />
         </label>
+        {#if dirty.includes("limits")}
+            <small class="warning">{tr.statisticsRwkvSetupUnsaved()}</small>
+            <button on:click={() => discard("limits")}>
+                {tr.statisticsRwkvSetupDiscard()}
+            </button>
+        {/if}
         <button
             disabled={!valid(maximum, 0, 9999) ||
                 !valid(minimum, 0, maximum ?? 9999) ||
@@ -475,30 +789,29 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         </button>
         <RevertButton {reverts} name="limits" label={tr.deckConfigDailyLimits()} />
     </div>
-    {#if (maximum !== undefined && !valid(maximum, 0, 9999)) || (minimum !== undefined && !valid(minimum, 0, maximum ?? 9999))}<p
-            class="warning"
-        >
-            {tr.statisticsRwkvSetupInvalid()}
-        </p>{/if}
+    {#if dirty.includes("limits") && (maximum == null || minimum == null)}
+        <small class="warning">{tr.statisticsRwkvSetupBoth()}</small>
+    {:else if (maximum != null && !valid(maximum, 0, 9999)) || (minimum != null && !valid(minimum, 0, 9999))}
+        <small class="warning">
+            {wholeNumberHint(0, 9999)}
+        </small>
+    {:else if minimum != null && maximum != null && minimum > maximum}
+        <small class="warning">{tr.statisticsRwkvSetupInvalid()}</small>
+    {/if}
     {#if suggestion}
         <div class="bar hint">
             <span
                 class="mark"
                 role="img"
-                class:warning={!matchesLimits}
+                class:info={!matchesLimits}
                 aria-label={matchesLimits
                     ? tr.statisticsRwkvSetupMatch()
-                    : tr.statisticsRwkvSetupWarning()}
+                    : tr.statisticsRwkvSetupInfo()}
             >
-                {matchesLimits ? "✓" : "⚠"}
+                {matchesLimits ? "✓" : "ⓘ"}
             </span>
             <span>{tr.statisticsRwkvSetupHistory()}</span>
-            <button
-                on:click={() => {
-                    maximum = suggestion;
-                    minimum = Math.round(suggestion / 2);
-                }}
-            >
+            <button disabled={matchesLimits} on:click={() => apply("suggestions")}>
                 {tr.statisticsRwkvSetupUse()} · {suggestion} / {Math.round(
                     suggestion / 2,
                 )}
@@ -528,6 +841,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 bind:value={retention}
             />
         </label>
+        {#if dirty.includes("retention")}
+            <small class="warning">{tr.statisticsRwkvSetupUnsaved()}</small>
+            <button on:click={() => discard("retention")}>
+                {tr.statisticsRwkvSetupDiscard()}
+            </button>
+        {/if}
         <button
             disabled={!valid(retention, 10, 99) || !("retention" in edits)}
             on:click={() => apply("retention", [retention])}
@@ -540,12 +859,29 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             label={tr.deckConfigDesiredRetention()}
         />
     </div>
+    {#if dirty.includes("retention") && !valid(retention, 10, 99)}
+        <small class="warning">
+            {wholeNumberHint(10, 99)}
+        </small>
+    {/if}
     <p>{tr.statisticsRwkvSetupRetention()}</p>
     <h3>{tr.statisticsRwkvSetupShared()}</h3>
     <p>{tr.statisticsRwkvSetupGlobal()}</p>
+    {#if needsMachineLearning && changedMachineLearning}<small>
+            {tr.statisticsRwkvSetupDependency()}
+            {presets
+                .filter(active)
+                .map((p) => p.name)
+                .join(", ")}
+        </small>{/if}
+    {#if !settings.machineLearning && switches(presets)}
+        <small class="warning">
+            ⚠ {tr.statisticsRwkvSetupSwitches()} · {switches(presets)}
+        </small>
+    {/if}
     <SetupRows {reverts} rows={shared} {apply} />
     <h3>{tr.statisticsRwkvSetupPreferences()}</h3>
-    <SetupRows {reverts} rows={preferences} {apply} />
+    <SetupRows optional {reverts} rows={preferences} {apply} />
     <details bind:open={showOptional}>
         <summary>{tr.statisticsRwkvSetupOptional()}</summary>
         {#each options as option}
@@ -603,6 +939,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     bind:value={refresh}
                 />
             </label>
+            {#if dirty.includes("refresh")}
+                <small class="warning">{tr.statisticsRwkvSetupUnsaved()}</small>
+                <button on:click={() => discard("refresh")}>
+                    {tr.statisticsRwkvSetupDiscard()}
+                </button>
+            {/if}
             <button
                 disabled={!valid(refresh, 1, 10000) || !("refresh" in edits)}
                 on:click={() => apply("refresh", [refresh])}
@@ -615,26 +957,43 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 label={tr.deckConfigRwkvReviewRefreshInterval()}
             />
         </div>
+        {#if dirty.includes("refresh") && !valid(refresh, 1, 10000)}
+            <small class="warning">
+                {wholeNumberHint(1, 10000)}
+            </small>
+        {/if}
         <small class:info={current.refresh !== 1}>
             {tr.statisticsRwkvSetupSpeed()}
         </small>
     </details>
 </fieldset>
-{#if saving || data.undo}
+{#if saving || last || unsaved}
     <div class="bar undo" role="status">
         {#if saving}
             {tr.statisticsRwkvSetupSaving()}
-        {:else if data.undo}
+        {:else}
             <span>
-                {tr.statisticsRwkvSetupSaved()} · {undoLabel(
-                    data.undo.action,
-                    data.undo.scope,
-                    options,
-                )}
+                {#if unsaved}
+                    <strong class="warning">
+                        {tr.statisticsRwkvSetupUnsaved()} · {unsaved}
+                    </strong>
+                    <small>{tr.statisticsRwkvSetupDrafts()}</small>
+                {/if}
+                {#if last}
+                    {#if unsaved}
+                        <small>
+                            {tr.statisticsRwkvSetupLast()} · {changeLabel(last)}
+                        </small>
+                    {:else}
+                        {feedback()} · {changeLabel(last)}
+                    {/if}
+                {/if}
             </span>
-            <button on:click={() => apply("undo", [data.undo?.id])}>
-                {tr.statisticsRwkvSetupUndo()}
-            </button>
+            {#if data.undo}
+                <button on:click={() => apply("undo", [data.undo?.id])}>
+                    {undoText(data.undo.kind)}
+                </button>
+            {/if}
         {/if}
     </div>
 {/if}
@@ -700,7 +1059,36 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     .warning {
         color: var(--rwkv-gold);
     }
-    input {
+    .ok {
+        color: var(--rwkv-positive);
+    }
+    .restore {
+        margin-top: 0.8rem;
+        border: 1px solid var(--border-subtle);
+        padding: 0.6rem 0.8rem;
+        border-radius: 0.5rem;
+        overflow-wrap: anywhere;
+    }
+    .restore button {
+        max-width: 100%;
+        white-space: normal;
+    }
+    .restore small {
+        margin-top: 0.25rem;
+    }
+    .include {
+        justify-content: flex-start;
+        flex-wrap: nowrap;
+        margin-top: 0.5rem;
+        font-size: 0.9rem;
+    }
+    .overrides {
+        margin-top: 0.65rem;
+        font-size: 0.9rem;
+        max-height: 5rem;
+        overflow: auto;
+    }
+    input[type="number"] {
         width: 5.5rem;
         text-align: end;
     }
@@ -722,7 +1110,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     }
     /* Leave room for the sticky scope and undo bars on keyboard navigation. */
     fieldset :global(:is(input, button, select, summary)) {
-        scroll-margin-block: 5rem;
+        scroll-margin-block: 7rem;
     }
     .scope,
     .undo {
@@ -752,6 +1140,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         margin: 0;
     }
     .table-wrap {
+        scroll-margin-block: 7rem;
         overflow-x: auto;
     }
     table {
@@ -766,6 +1155,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         border-bottom: 1px solid var(--border-subtle);
     }
     th:first-child {
+        min-width: 6rem;
         text-align: start;
         overflow-wrap: anywhere;
     }
@@ -784,6 +1174,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         max-height: 4.5em;
         overflow: auto;
         overflow-wrap: anywhere;
+    }
+    .fields {
+        justify-content: flex-end;
     }
     .fields label {
         display: grid;

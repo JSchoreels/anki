@@ -19,7 +19,7 @@ from anki.deck_config_pb2 import (
     DeckConfigsForUpdate,
     UpdateDeckConfigsRequest,
 )
-from anki.decks import DeckId
+from anki.decks import DeckDict, DeckId
 from aqt.rwkv.cache_files import _atomic_write
 from aqt.utils import tr
 
@@ -32,11 +32,15 @@ FSRS_NAMES = {
 }
 
 
-def suggested_limits(col: Collection, rollover: int) -> dict[str, int]:
+def suggested_limits(
+    col: Collection, rollover: int, decks: list[DeckDict] | None = None
+) -> dict[str, int]:
     """Nearest-rank P90 of graded answers on active days, by current home preset."""
     end = datetime.fromtimestamp(col.sched.day_cutoff) - timedelta(days=1)
     start = end - timedelta(days=60)
-    preset_ids = {d["id"]: d["conf"] for d in col.decks.all() if "conf" in d}
+    if decks is None:
+        decks = col.decks.all()
+    preset_ids = {d["id"]: d["conf"] for d in decks if "conf" in d}
     counts: dict[str, Counter[str]] = defaultdict(Counter)
     for deck, day, count in col.db.all(
         """
@@ -70,6 +74,7 @@ def snapshot(options: DeckConfigsForUpdate, prefs: Preferences) -> dict[str, Any
                 name=preset.name,
                 decks=entry.use_count,
                 instant=config.rwkv_review_instant_order_enabled,
+                fsrsScheduler=FSRS_NAMES.get(config.fsrs_version, "FSRS"),
                 scheduler="RWKV-Curve"
                 if config.rwkv_review_enabled
                 else (
@@ -189,7 +194,7 @@ def _revision(history: dict[str, Any]) -> str | None:
     return revision if isinstance(revision, str) else None
 
 
-def _last_change(record: dict[str, Any], current: _Values) -> dict[str, str] | None:
+def _last_change(record: dict[str, Any], current: _Values) -> dict[str, Any] | None:
     info = record.get("info")
     if not isinstance(info, dict) or not record.get("before"):
         return None
@@ -208,9 +213,13 @@ def _last_change(record: dict[str, Any], current: _Values) -> dict[str, str] | N
 
 
 def _row_changes(
-    record: dict[str, Any], current: _Values, targets: _Targets
-) -> dict[str, _Values]:
+    record: dict[str, Any],
+    current: _Values,
+    targets: _Targets,
+) -> tuple[dict[str, _Values], dict[str, _Values]]:
     changes: dict[str, _Values] = {}
+    excluded: dict[str, _Values] = {}
+    blocked = record.get("excluded", {})
     for key, old in record.get("original", {}).items():
         saved = record["after"].get(key)
         if (
@@ -226,13 +235,30 @@ def _row_changes(
             if any(
                 name not in old
                 or type(old[name]) is not type(current[key][name])
-                or saved.get(name) != current[key][name]
+                or name not in saved
                 for name in fields
             ):
                 continue
-            if any(old[name] != current[key][name] for name in fields):
-                changes.setdefault(row, {})[key] = {name: old[name] for name in fields}
-    return changes
+            if all(old[name] == current[key][name] for name in fields):
+                continue
+            keys = blocked.get(row) if isinstance(blocked, dict) else None
+            if isinstance(keys, list) and key in keys:
+                group = excluded
+            elif any(saved[name] != current[key][name] for name in fields):
+                if all(saved[name] == old[name] for name in fields):
+                    continue
+                group = excluded
+            else:
+                group = changes
+            group.setdefault(row, {})[key] = {name: old[name] for name in fields}
+    return changes, excluded
+
+
+def _row_scopes(rows: dict[str, _Values]) -> dict[str, list[str]]:
+    return {
+        row: list(changes) if row in _PRESET_ROWS else ["all"]
+        for row, changes in rows.items()
+    }
 
 
 def _restore(targets: _Targets, values: _Values) -> None:
@@ -245,22 +271,48 @@ def _restore(targets: _Targets, values: _Values) -> None:
                 setattr(obj, name, value)
 
 
+def _limit_overrides(
+    decks: list[DeckDict], today: int
+) -> dict[str, list[dict[str, Any]]]:
+    overrides: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for deck in decks:
+        if "conf" not in deck:
+            continue
+        daily = deck.get("reviewLimitToday") or {}
+        active = daily.get("today") == today
+        if active or deck.get("reviewLimit") is not None:
+            overrides[str(deck["conf"])].append(
+                dict(
+                    name=deck["name"],
+                    maximum=daily["limit"] if active else deck["reviewLimit"],
+                    today=active,
+                )
+            )
+    return overrides
+
+
 def read_setup(col: Collection) -> dict[str, Any]:
     prefs = col.get_preferences()
     options = col.decks.get_deck_configs_for_update(DeckId(1))
     history = _read_history(col)
     targets = _targets(options, prefs)
     current = _values(targets)
-    rows = _row_changes(history, current, targets)
+    rows, excluded = _row_changes(history, current, targets)
+    decks = col.decks.all()
+    settings = snapshot(options, prefs)
+    # Render the original values through the same formatter as current values.
+    # These messages are detached from the collection.
+    for changes in rows.values():
+        _restore(targets, changes)
     return dict(
-        settings=snapshot(options, prefs),
-        suggestions=suggested_limits(col, prefs.scheduling.rollover),
+        settings=settings,
+        excluded=_row_scopes(excluded),
+        original=snapshot(options, prefs),
+        overrides=_limit_overrides(decks, col.sched.today),
+        suggestions=suggested_limits(col, prefs.scheduling.rollover, decks),
         undo=_last_change(history, current),
         revision=_revision(history),
-        reverts={
-            row: list(changes) if row in _PRESET_ROWS else ["all"]
-            for row, changes in rows.items()
-        },
+        reverts=_row_scopes(rows),
     )
 
 
@@ -375,36 +427,58 @@ def apply_setup(col: Collection, expected: dict[str, Any], payload: str) -> OpCh
     targets = _targets(options, prefs)
     before = _values(targets)
     history = _read_history(col)
-    rows = _row_changes(history, before, targets)
+    rows, excluded = _row_changes(history, before, targets)
     path = _undo_path(col)
+    kind = action
     if action == "undo":
         info = _last_change(history, before)
         if not info or info != expected["undo"] or values != [info["id"]]:
             raise ValueError(tr.statistics_rwkv_setup_changed())
         _restore(targets, history["before"])
-    elif action == "revert":
-        row, revision = values
+    elif action in ("revert", "restore"):
+        selection, revision = values
         if (
-            not isinstance(row, str)
-            or row not in rows
+            not revision
             or revision != _revision(history)
             or revision != expected["revision"]
         ):
             raise ValueError(tr.statistics_rwkv_setup_changed())
-        selected = {
-            key: fields
-            for key, fields in rows[row].items()
-            if row not in _PRESET_ROWS or scope in ("all", key)
-        }
-        if not selected:
-            raise ValueError(tr.statistics_rwkv_setup_changed())
-        _restore(targets, selected)
-        action = row
+        if action == "revert":
+            if not isinstance(selection, str) or selection not in rows:
+                raise ValueError(tr.statistics_rwkv_setup_changed())
+            action = selection
+            selected_rows = [selection]
+        else:
+            if not isinstance(selection, bool):
+                raise ValueError("Invalid shared settings selection")
+            selected_rows = [name for name in rows if selection or name in _PRESET_ROWS]
+        for row in selected_rows:
+            selected = {
+                key: fields
+                for key, fields in rows[row].items()
+                if row not in _PRESET_ROWS or scope in ("all", key)
+            }
+            _restore(targets, selected)
+        if (
+            "machineLearning" in selected_rows
+            and not options.fsrs
+            and any(
+                preset.config.rwkv_review_instant_order_enabled
+                or preset.config.rwkv_review_enabled
+                for preset in presets.values()
+            )
+        ):
+            if kind == "revert":
+                raise ValueError(tr.statistics_rwkv_setup_dependency())
+            # A different preset still needs machine learning.
+            options.fsrs = True
     else:
         _change_settings(options, prefs, scope, action, values, expected["suggestions"])
     after = _values(targets)
     changed = {key for key in before if before[key] != after[key]}
     if not changed:
+        if kind in ("restore", "revert"):
+            raise ValueError(tr.statistics_rwkv_setup_changed())
         return OpChanges()
 
     # Start new rows at their current value, retaining the original value of
@@ -413,14 +487,38 @@ def apply_setup(col: Collection, expected: dict[str, Any], payload: str) -> OpCh
     for changes in rows.values():
         for key, fields in changes.items():
             original.setdefault(key, {}).update(fields)
+    # Keep explaining external changes until the user edits that row in
+    # Setup again. Only then does the external value become its new baseline.
+    blocked: dict[str, list[str]] = {}
+    for row, changes in excluded.items():
+        for key, fields in changes.items():
+            if all(before[key][name] == after[key][name] for name in fields):
+                original.setdefault(key, {}).update(fields)
+                blocked.setdefault(row, []).append(key)
     revision = uuid4().hex
     record = dict(
         revision=revision,
         info=None
         if action == "undo"
-        else dict(id=revision, scope=scope, action=action),
+        else dict(
+            id=revision,
+            scope=scope,
+            action=action,
+            kind=kind,
+            shared=bool(changed - presets.keys()),
+            affected={
+                key: [
+                    row
+                    for row, fields in _PRESET_ROWS.items()
+                    if any(before[key][field] != after[key][field] for field in fields)
+                ]
+                for key in changed
+                if key in presets
+            },
+        ),
         before={} if action == "undo" else {key: before[key] for key in changed},
         original=original,
+        excluded=blocked,
         after={key: after[key] for key in original},
     )
     previous = path.read_bytes() if path.exists() else None
@@ -473,4 +571,17 @@ def _save(
         review_fuzz_factor_mid=options.review_fuzz_factor_mid,
         review_fuzz_factor_long=options.review_fuzz_factor_long,
     )
+    # A full restore (and its Undo) may include preferences. Save them in the
+    # same transaction, without writing back unrelated or stale preferences.
+    if "scheduling" in changed:
+        request.rwkv_setup_preferences.learn_ahead_secs = (
+            prefs.scheduling.learn_ahead_secs
+        )
+    if "reviewing" in changed:
+        request.rwkv_setup_preferences.show_intervals_on_buttons = (
+            prefs.reviewing.show_intervals_on_buttons
+        )
+        request.rwkv_setup_preferences.show_remaining_due_counts = (
+            prefs.reviewing.show_remaining_due_counts
+        )
     return col.decks.update_deck_configs(request)

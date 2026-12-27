@@ -205,9 +205,14 @@ class RwkvDashboardDialog(QDialog):
             self.send("showSetup", True)
             self.setup_requested = False
 
-    def _load_setup(self) -> None:
+    def _load_setup(self, *, previous: dict[str, Any] | None = None) -> None:
         def loaded(data: dict[str, Any]) -> None:
             if self.ready and self.owner.dialog is self and self.mw.col is self.col:
+                if previous and data.get("revision") != previous.get("revision"):
+                    if data.get("undo"):
+                        data["applied"] = data["undo"]
+                    elif previous.get("undo"):
+                        data["undone"] = previous["undo"]
                 self.setup_data = data
                 self.send("setup", data)
                 if not self.mw.pm.profile.get("rwkvSetupSeen"):
@@ -232,7 +237,7 @@ class RwkvDashboardDialog(QDialog):
         def finished(error: Exception | None = None) -> None:
             self.saving_setup = False
             if self.ready and self.owner.dialog is self and self.mw.col is self.col:
-                self._load_setup()
+                self._load_setup(previous=expected if error is None else None)
                 if isinstance(error, ValueError):
                     show_warning(str(error), parent=self)
                 elif error:

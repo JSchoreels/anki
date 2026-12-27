@@ -424,6 +424,13 @@ enum UpdateDeckConfigsMode {
   UPDATE_DECK_CONFIGS_MODE_COMPUTE_ALL_PARAMS = 2;
 }
 
+// Preference changes that RWKV Setup can restore together with deck options.
+message RwkvSetupPreferences {
+  optional uint32 learn_ahead_secs = 1;
+  optional bool show_intervals_on_buttons = 2;
+  optional bool show_remaining_due_counts = 3;
+}
+
 message UpdateDeckConfigsRequest {
   int64 target_deck_id = 1;
   /// Unchanged, non-selected configs can be omitted. Deck will
@@ -448,4 +455,5 @@ message UpdateDeckConfigsRequest {
   optional float review_fuzz_factor_long = 19;
   // Applied by the desktop GUI only after the deck configuration save succeeds.
   RwkvProfileSettings rwkv_profile_settings = 20;
+  RwkvSetupPreferences rwkv_setup_preferences = 21;
 }

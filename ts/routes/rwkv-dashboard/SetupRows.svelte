@@ -5,28 +5,38 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 <script lang="ts">
     import * as tr from "@generated/ftl";
 
-    import RevertButton from "./RevertButton.svelte";
+    import RevertButton, { type Reverts } from "./RevertButton.svelte";
 
-    export let reverts: Map<string, () => void>;
-    export let rows: { key: string; label: string; current: string; target: string }[];
+    export let reverts: Reverts;
+    export let optional = false;
+    export let rows: {
+        key: string;
+        label: string;
+        current: string;
+        target: string;
+        reason: string;
+    }[];
     export let apply: (key: string) => void;
+    $: indicator = optional ? "ⓘ" : "→";
+    $: explanation = optional
+        ? tr.statisticsRwkvSetupInfo()
+        : tr.statisticsRwkvSetupWarning();
 </script>
 
 {#each rows as row}
     {@const match = row.current === row.target}
     <div class="setting">
         <span
-            class:warning={!match}
+            class:info={!match}
             role="img"
-            aria-label={match
-                ? tr.statisticsRwkvSetupMatch()
-                : tr.statisticsRwkvSetupWarning()}
+            aria-label={match ? tr.statisticsRwkvSetupMatch() : explanation}
         >
-            {match ? "✓" : "⚠"}
+            {match ? "✓" : indicator}
         </span>
         <div>
             {row.label}
             <small>{row.current}{match ? "" : " → " + row.target}</small>
+            {#if !match}<small class:info={optional}>{row.reason}</small>{/if}
         </div>
         {#if !match}
             <button
@@ -61,7 +71,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         width: 1.2em;
         text-align: center;
     }
-    .warning {
-        color: var(--rwkv-gold);
+    .info {
+        color: var(--rwkv-blue);
     }
 </style>

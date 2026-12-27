@@ -44,6 +44,7 @@ def test_recommendations_preserve_personal_settings_and_deck_assignment(
     after = read_setup(col)["settings"]
     assert after["machineLearning"] and after["skip"] and after["sameDay"]
     default, french = after["presets"]
+    assert before["presets"][0]["fsrsScheduler"] == "FSRS-7"
     assert default == dict(before["presets"][0], scheduler="FSRS-7")
     assert french["instant"] and french["order"] == ASCENDING and french["precompute"]
     assert not french["learning"] and not french["relearning"]
@@ -335,6 +336,7 @@ def test_external_edits_invalidate_only_the_conflicting_row(col: Collection) -> 
     cfg["rev"]["perDay"] = 155
     col.decks.update_config(cfg)
     assert "limits" not in read_setup(col)["reverts"]
+    assert read_setup(col)["excluded"] == {"limits": ["1"]}
     with pytest.raises(ValueError, match="Settings changed"):
         revert(col, "1", "limits")
     revert(col, "1", "approximate")
@@ -344,6 +346,16 @@ def test_external_edits_invalidate_only_the_conflicting_row(col: Collection) -> 
     preset = read_setup(col)["settings"]["presets"][0]
     assert not preset["approximate"]
     assert (preset["maximum"], preset["minimum"], preset["retention"]) == (155, 100, 90)
+    assert read_setup(col)["excluded"] == {"limits": ["1"]}
+    change(col, "1", "ahead")
+    restore(col, "all", True)
+    assert read_setup(col)["excluded"] == {"limits": ["1"]}
+    assert "limits" not in read_setup(col)["reverts"]
+    change(col, "1", "limits", 120, 60)
+    assert not read_setup(col)["excluded"]
+    revert(col, "1", "limits")
+    preset = read_setup(col)["settings"]["presets"][0]
+    assert (preset["maximum"], preset["minimum"]) == (155, 100)
 
 
 def test_upgrade_previous_undo_record(col: Collection) -> None:
@@ -367,3 +379,84 @@ def test_undo_latest_change_keeps_earlier_reverts(col: Collection) -> None:
     assert read_setup(col)["reverts"] == {"retention": ["1"]}
     revert(col, "1", "retention")
     assert read_setup(col)["settings"]["presets"][0]["retention"] == 90
+
+
+def restore(col: Collection, scope: str, shared: bool) -> None:
+    change(col, scope, "restore", shared, read_setup(col)["revision"])
+
+
+def test_restore_includes_preferences_and_undo_is_one_action(col: Collection) -> None:
+    col.decks.add_config("French")
+    initial = read_setup(col)["settings"]
+    change(col, "all", "recommended")
+    change(col, "1", "limits", 163, 82)
+    change(col, "all", "ahead")
+    change(col, "all", "intervals")
+    change(col, "all", "remaining")
+    edited = read_setup(col)
+    assert edited["original"] == initial
+    restore(col, "all", True)
+    restored = read_setup(col)
+    assert restored["settings"] == initial
+    assert not restored["reverts"]
+    assert restored["undo"]["kind"] == "restore"
+    change(col, "all", "undo", restored["undo"]["id"])
+    assert read_setup(col)["settings"] == edited["settings"]
+    col.undo()
+    assert read_setup(col)["settings"] == initial
+
+
+def test_restore_scope_and_shared_dependency(col: Collection) -> None:
+    other = str(col.decks.add_config_returning_id("French"))
+    change(col, "all", "recommended")
+    change(col, "all", "ahead")
+    initial = read_setup(col)
+    restore(col, "1", False)
+    first = read_setup(col)
+    assert first["settings"]["presets"][1] == initial["settings"]["presets"][1]
+    assert first["settings"]["machineLearning"] and first["settings"]["skip"]
+    assert not first["settings"]["presets"][0]["instant"]
+    assert first["settings"]["ahead"] == 0
+    with pytest.raises(ValueError, match="Machine learning"):
+        revert(col, "1", "machineLearning")
+    restore(col, "1", True)
+    second = read_setup(col)
+    assert second["settings"]["machineLearning"]
+    assert not second["settings"]["skip"]
+    assert second["settings"]["ahead"] == initial["original"]["ahead"]
+    revert(col, other, "instant")
+    assert read_setup(col)["settings"]["presets"][1]["scheduler"] == "FSRS-7"
+    revert(col, other, "machineLearning")
+    assert read_setup(col)["settings"]["presets"][1]["scheduler"] == "SM-2"
+
+
+def test_repeated_revert_preview_and_stale_restore(col: Collection) -> None:
+    change(col, "1", "limits", 171, 85)
+    revision = read_setup(col)["revision"]
+    change(col, "1", "limits", 150, 75)
+    saved = read_setup(col)
+    assert saved["original"]["presets"][0]["maximum"] == 200
+    assert saved["undo"]["affected"] == {"1": ["limits"]}
+    with pytest.raises(ValueError, match="Settings changed"):
+        change(col, "1", "restore", True, revision)
+    assert read_setup(col) == saved
+    revert(col, "1", "limits")
+    assert read_setup(col)["undo"]["kind"] == "revert"
+
+
+def test_limit_override_names_include_zero_and_active_today_only(
+    col: Collection,
+) -> None:
+    deck = col.decks.get(DeckId(1))
+    assert deck
+    deck["reviewLimit"] = 0
+    deck["reviewLimitToday"] = {"limit": 32, "today": col.sched.today + 1}
+    col.decks.update_dict(deck)
+    assert read_setup(col)["overrides"] == {
+        "1": [dict(name=deck["name"], maximum=0, today=False)]
+    }
+    deck["reviewLimitToday"] = {"limit": 32, "today": col.sched.today}
+    col.decks.update_dict(deck)
+    assert read_setup(col)["overrides"] == {
+        "1": [dict(name=deck["name"], maximum=32, today=True)]
+    }
