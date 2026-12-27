@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -11,10 +12,12 @@ from aqt.qt import (
     QAbstractItemView,
     QCheckBox,
     QCollator,
+    QHeaderView,
     QImage,
     QItemSelectionModel,
     QLocale,
     QMenu,
+    QPalette,
     QPoint,
     QSignalBlocker,
     QSplitter,
@@ -22,6 +25,8 @@ from aqt.qt import (
     QTableWidget,
     QTableWidgetItem,
     QTextBrowser,
+    QTextCharFormat,
+    QTextCursor,
     QTextDocument,
     QUrl,
     QVBoxLayout,
@@ -54,6 +59,24 @@ def recommendations() -> dict[str, tuple[str, str]]:
         "1798968356": ("FSRS Dynamic Preset Selection", tr.addons_presets_summary()),
         "1635024181": ("AnkiConnect Extended", tr.addons_connect_summary()),
     }
+
+
+def installed_version(folder: Path, addon: AddonMeta) -> str | None:
+    # Anki only copies human_version into meta.json. Some packages use
+    # version instead, and a previous installation can leave stale metadata.
+    manifest = folder / "manifest.json"
+    try:
+        if manifest.is_file() and not manifest.is_symlink():
+            with manifest.open("rb") as source:
+                data = json.loads(source.read(128 * 1024))
+            if isinstance(data, dict):
+                for key in ("human_version", "version"):
+                    value = data.get(key)
+                    if isinstance(value, str) and value.strip():
+                        return value.strip()
+    except (OSError, ValueError, RecursionError):
+        pass
+    return addon.human_version
 
 
 def bundled_help(folder: Path) -> tuple[str, str] | None:
@@ -105,11 +128,30 @@ class Description(QTextBrowser):
                     QTextDocument.MarkdownFeature.MarkdownDialectGitHub
                     | QTextDocument.MarkdownFeature.MarkdownNoHTML,
                 )
+                self._highlight_headings()
             else:
                 self.document().setPlainText(text)
         else:
             self.document().setPlainText(summary or tr.addons_no_description())
         self.verticalScrollBar().setValue(0)
+
+    def _highlight_headings(self) -> None:
+        accent = QTextCharFormat()
+        accent.setForeground(self.palette().color(QPalette.ColorRole.Link))
+        block = self.document().begin()
+        while block.isValid():
+            if block.blockFormat().headingLevel():
+                cursor = QTextCursor(block)
+                cursor.movePosition(
+                    QTextCursor.MoveOperation.EndOfBlock,
+                    QTextCursor.MoveMode.KeepAnchor,
+                )
+                cursor.mergeCharFormat(accent)
+                fmt = block.blockFormat()
+                fmt.setTopMargin(14 if block.position() else 4)
+                fmt.setBottomMargin(6)
+                cursor.setBlockFormat(fmt)
+            block = block.next()
 
 
 def display_date(timestamp: int) -> str:
@@ -169,6 +211,7 @@ class AddonBrowser:
         table.verticalHeader().hide()
         table.setTabKeyNavigation(False)
         table.setShowGrid(False)
+        table.setWordWrap(False)
         table.setAlternatingRowColors(True)
         labels = [
             tr.addons_name_column(),
@@ -180,16 +223,21 @@ class AddonBrowser:
         table.setColumnCount(len(labels))
         table.setHorizontalHeaderLabels(labels)
         table.horizontalHeaderItem(1).setToolTip(tr.addons_updated_hint())
+        table.horizontalHeaderItem(3).setToolTip(tr.addons_version_hint())
         header = table.horizontalHeader()
         header.setSectionsMovable(True)
-        header.setStretchLastSection(True)
         header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         qconnect(header.customContextMenuRequested, self.column_menu)
-        for column, width in enumerate((240, 105, 130, 130, 120)):
+        for column, width in enumerate((240, 105, 130, 130, 108)):
             table.setColumnWidth(column, width)
-        table.hideColumn(4)
         header.setSortIndicator(0, Qt.SortOrder.AscendingOrder)
         restoreHeader(header, key)
+        # Migrate the old hidden, trailing ID once, then respect user changes.
+        if not mgr.mw.pm.profile.get(key + "IdFirst"):
+            header.moveSection(header.visualIndex(4), 0)
+            table.showColumn(4)
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         table.setSortingEnabled(True)
         qconnect(table.itemSelectionChanged, self.update_preview)
 
@@ -207,6 +255,7 @@ class AddonBrowser:
 
     def save(self) -> None:
         saveHeader(self.table.horizontalHeader(), self.key)
+        self.mgr.mw.pm.profile[self.key + "IdFirst"] = True
         saveSplitter(self.splitter, self.key)
         save_is_checked(self.toggle, self.key)
 
@@ -232,6 +281,33 @@ class AddonBrowser:
         )
         self.preview.show_help(folder, self.catalog.get(module, ("", ""))[1])
 
+    def _status(self, addon: AddonMeta | None, updated: int) -> str:
+        if not addon:
+            return tr.addons_available_status()
+        if not updated:
+            return tr.addons_installed_status()
+        if addon.is_latest(updated) and addon.compatible():
+            return tr.addons_current_status()
+        return tr.addons_update_status()
+
+    def refresh_dates(self) -> None:
+        # Keep the user's selection, preview scroll position and column order.
+        table = self.table
+        with QSignalBlocker(table):
+            table.setSortingEnabled(False)
+            for row in range(table.rowCount()):
+                module = self.module(row)
+                updated = self.mgr.web_dates.get(module, 0)
+                date = table.item(row, 1)
+                assert isinstance(date, SortableItem)
+                date.key = (updated, "")
+                date.setText(display_date(updated))
+                date.setToolTip(date.text())
+                status = table.item(row, 2)
+                status.setText(self._status(self.installed.get(module), updated))
+                status.setToolTip(status.text())
+            table.setSortingEnabled(True)
+
     def populate(self, installed: dict[str, AddonMeta], names: dict[str, str]) -> None:
         table = self.table
         selected = set(self.selected())
@@ -244,16 +320,12 @@ class AddonBrowser:
             for row, (module, name) in enumerate(names.items()):
                 addon = installed.get(module)
                 updated = self.mgr.web_dates.get(module, 0)
-                status = tr.addons_available_status()
-                if addon:
-                    status = tr.addons_installed_status()
-                    if updated:
-                        status = (
-                            tr.addons_current_status()
-                            if addon.is_latest(updated) and addon.compatible()
-                            else tr.addons_update_status()
-                        )
-                version = addon.human_version if addon else None
+                status = self._status(addon, updated)
+                version = (
+                    installed_version(Path(self.mgr.addonsFolder(module)), addon)
+                    if addon
+                    else None
+                )
                 web_id = addon.ankiweb_id() if addon else int(module)
                 values = (
                     name,

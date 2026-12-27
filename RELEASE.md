@@ -41,7 +41,7 @@ repeated here unless they materially affect a fork feature.
 
 #### New Features
 
-- **Find add-ons for this fork.** Open Tools → Add-ons → Get Recommended to preview and install compatible add-ons. Sort installed add-ons by their last known AnkiWeb update and read bundled documentation with Show description. Anki switches to the classic list and explains why if an add-on accesses the old list widget.
+- **Find add-ons for this fork.** Open Tools → Add-ons → Get Recommended to preview and install compatible add-ons. With automatic checks enabled, Anki looks up missing update dates when you open the list. The table shows AnkiWeb IDs and versions supplied by installed packages, and Show description highlights headings in bundled documentation. Anki switches to the classic list and explains why if an add-on accesses the old list widget.
 - **More accurate RWKV-Instant for Small and Tiny.** Both sizes predict recall slightly better. RWKV-Curve predictions stay the same.
 - **Desktop downloads.** The Downloads table at the top of each GitHub release links to the installer and portable edition for your operating system and processor.
 - **Immutable Linux desktops.** Look for experimental AppImage and Flatpak downloads on GitHub Releases. Each format keeps its own profiles and requires manual updates.

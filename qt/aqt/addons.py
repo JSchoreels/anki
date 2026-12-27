@@ -211,6 +211,8 @@ class AddonManager:
         self.web_dates: dict[str, int] = {}
         if mw.pm.meta.get("addon_dates_version") == _current_version:
             self.web_dates = mw.pm.meta.get("addon_dates", {})
+        self._dates_pending = False
+        self._checked_web_ids: set[int] = set()
         self._update_check_in_progress = False
         self._update_check_waiters: list[Callable[[list[DownloadLogEntry]], None]] = []
         f = self.mw.form
@@ -615,10 +617,46 @@ class AddonManager:
     ) -> None:
         # A successful response omits add-ons without a compatible release.
         for addon_id in requested:
+            self._checked_web_ids.add(addon_id)
             self.web_dates.pop(str(addon_id), None)
         self.web_dates.update({str(item.id): item.modified for item in items})
         self.mw.pm.meta["addon_dates_version"] = _current_version
         self.mw.pm.meta["addon_dates"] = self.web_dates
+        dialog = aqt.dialogs.getInstance("AddonsDialog")
+        if (
+            dialog
+            and not sip.isdeleted(dialog)
+            and dialog.mgr is self
+            and dialog.isVisible()
+            and dialog._classic is None
+        ):
+            dialog.browser.refresh_dates()
+
+    def fetch_missing_dates(self, addons: Iterable[AddonMeta]) -> None:
+        if (
+            self._dates_pending
+            or self._update_check_in_progress
+            or not self.mw.pm.check_for_addon_updates()
+        ):
+            return
+        ids = [
+            web_id
+            for addon in addons
+            if (web_id := addon.ankiweb_id())
+            and addon.dir_name not in self.web_dates
+            and web_id not in self._checked_web_ids
+        ]
+        if not ids:
+            return
+
+        def received(future: Future[list[AddonInfo]]) -> None:
+            self._dates_pending = False
+            if future.cancelled() or future.exception():
+                return
+            self.remember_web_dates(ids, future.result())
+
+        self._dates_pending = True
+        self.mw.taskman.run_in_background(lambda: fetch_update_info(ids), received)
 
     def update_supported_versions(self, items: list[AddonInfo]) -> None:
         """Adjust the supported version range after an update check.
@@ -858,6 +896,8 @@ class AddonsDialog(QDialog):
         restoreGeom(self, "addons", default_size=(920, 700))
         gui_hooks.addons_dialog_will_show(self)
         self.show()
+        if self._classic is None:
+            self.mgr.fetch_missing_dates(self.browser.installed.values())
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         mime = event.mimeData()
@@ -1226,7 +1266,7 @@ class RecommendedAddons(QDialog):
         if sip.isdeleted(self) or not self.isVisible() or future.exception():
             return
         self.mgr.remember_web_dates(map(int, self.names), future.result())
-        self.browser.populate(self.browser.installed, self.names)
+        self.browser.refresh_dates()
 
     def selected_ids(self) -> list[int]:
         return [

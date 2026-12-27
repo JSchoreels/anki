@@ -103,3 +103,4 @@ addons-retention-summary = Set desired retention per card using ordered search r
 addons-presets-summary = Choose FSRS parameters for individual cards using search rules without changing their deck preset.
 addons-connect-summary = Connect external tools to this fork of Anki. This version recognizes the +fsrs7 version suffix.
 addons-classic-list-notice = An add-on accessed the classic add-on list. Anki switched to that list for this window to keep the add-on working. Sorting and the description preview are unavailable in this view.
+addons-version-hint = Version declared by the installed add-on. A dash means the author did not provide a version number.

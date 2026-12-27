@@ -794,3 +794,112 @@ def test_click_switching_to_classic_targets_clicked_addon(
         if mode == "already_selected":
             QTest.mouseRelease(dialog, Qt.MouseButton.LeftButton)
         dialog.reject()
+
+
+def test_first_open_fetches_missing_dates_without_prompt(browser_manager, monkeypatch):
+    mgr = browser_manager
+    mgr.mw.pm.check_for_addon_updates.return_value = True
+    fetch = MagicMock(return_value=[AddonInfo(id=1542952656, modified=1710000000)])
+    monkeypatch.setattr(aqt.addons, "_fetch_update_info_batch", fetch)
+    dialog = aqt.addons.AddonsDialog(mgr)
+    monkeypatch.setattr(aqt.dialogs, "getInstance", lambda key: dialog)
+    try:
+        table = dialog.form.addonTable
+        table.sortItems(1, Qt.SortOrder.DescendingOrder)
+        table.selectRow(0)
+        selected = dialog.selectedAddons()
+        work, receive = mgr.mw.taskman.run_in_background.call_args.args
+        result = Future()
+        result.set_result(work())
+        receive(result)
+        fetch.assert_called_once_with([1542952656])
+        assert table.item(0, 1).text() != "—"
+        assert table.item(0, 2).text() == "Update available"
+        assert dialog.selectedAddons() == selected
+        assert table.item(1, 2).text() == "Installed"
+        assert not mgr._update_check_in_progress
+    finally:
+        dialog.reject()
+    reopened = aqt.addons.AddonsDialog(mgr)
+    try:
+        mgr.mw.taskman.run_in_background.assert_called_once()
+    finally:
+        reopened.reject()
+
+
+@pytest.mark.parametrize("reason", ["disabled", "in_progress", "cached"])
+def test_open_skips_unnecessary_checks(browser_manager, reason):
+    mgr = browser_manager
+    mgr.mw.pm.check_for_addon_updates.return_value = reason != "disabled"
+    mgr._update_check_in_progress = reason == "in_progress"
+    if reason == "cached":
+        mgr.web_dates["1542952656"] = 1700000000
+    dialog = aqt.addons.AddonsDialog(mgr)
+    try:
+        mgr.mw.taskman.run_in_background.assert_not_called()
+    finally:
+        dialog.reject()
+
+
+def test_version_and_column_order(browser_manager, tmp_path):
+    folder = tmp_path / "1542952656"
+    (folder / "meta.json").write_text('{"name":"Zulu","human_version":"0.1.0"}')
+    manifest = folder / "manifest.json"
+    manifest.write_text('{"version":"0.2.0"}')
+    dialog = aqt.addons.AddonsDialog(browser_manager)
+    try:
+        table = dialog.form.addonTable
+        assert table.horizontalHeader().logicalIndex(0) == 4
+        assert not table.isColumnHidden(4)
+        assert table.horizontalHeader().logicalIndex(1) == 0
+        assert table.item(1, 3).text() == "0.2.0"
+        assert table.item(0, 3).text() == "—"
+        manifest.write_text("invalid")
+        dialog.redrawAddons()
+        assert table.item(1, 3).text() == "0.1.0"
+        table.hideColumn(4)
+    finally:
+        dialog.reject()
+    reopened = aqt.addons.AddonsDialog(browser_manager)
+    try:
+        assert reopened.form.addonTable.isColumnHidden(4)
+    finally:
+        reopened.reject()
+
+
+def test_markdown_heading_uses_palette_accent(app, tmp_path):
+    from aqt.qt import QColor, QPalette
+
+    (tmp_path / "README.md").write_text("# Title\n\nBody\n\n## Section\n\nMore text")
+    preview = Description()
+    palette = preview.palette()
+    accent = QColor("#cc5500")
+    palette.setColor(QPalette.ColorRole.Link, accent)
+    preview.setPalette(palette)
+    preview.show_help(tmp_path, "")
+    doc = preview.document()
+    assert doc.find("Title").charFormat().foreground().color() == accent
+    assert doc.find("Section").charFormat().foreground().color() == accent
+    assert doc.find("Body").charFormat().foreground().color() != accent
+
+
+def test_silent_date_check_retries_after_failure_but_not_empty_response(
+    browser_manager,
+):
+    mgr = browser_manager
+    mgr.mw.pm.check_for_addon_updates.return_value = True
+    addons = list(mgr.all_addon_meta())
+    mgr.fetch_missing_dates(addons)
+    mgr.fetch_missing_dates(addons)
+    run = mgr.mw.taskman.run_in_background
+    run.assert_called_once()
+    failed = Future()
+    failed.set_exception(OSError("offline"))
+    run.call_args.args[1](failed)
+    mgr.fetch_missing_dates(addons)
+    assert run.call_count == 2
+    empty = Future()
+    empty.set_result([])
+    run.call_args.args[1](empty)
+    mgr.fetch_missing_dates(addons)
+    assert run.call_count == 2
