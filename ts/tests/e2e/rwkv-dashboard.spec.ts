@@ -922,6 +922,113 @@ test("Setup keeps long lists compact and targets only presets in use by default"
     await expect(page.getByLabel("Maximum reviews/day")).toHaveValue("101");
 });
 
+test("Setup filters saved differences without hiding drafts or changing the selection", async ({ page }, testInfo) => {
+    const setup = setupFixture();
+    Object.assign(setup.settings, { machineLearning: true, skip: true, ahead: 0, intervals: false, ignoreNew: true });
+    for (const preset of setup.settings.presets) {
+        Object.assign(preset, {
+            instant: true,
+            precompute: true,
+            order: 7,
+            learning: [],
+            relearning: [],
+            ignoreRepeats: true,
+            approximate: true,
+        });
+    }
+    const first = setup.settings.presets[0];
+    Object.assign(first, { precompute: false, reviews: 0, seconds: 0, approximate: false, refresh: 4 });
+    await send(page, { showSetup: true });
+    await send(page, { setup });
+    const filter = page.getByRole("checkbox", { name: /Show only settings diverging/ });
+    const scope = page.getByRole("combobox");
+    const retention = page.getByLabel(/Desired retention/);
+    await expect(filter).not.toBeChecked();
+    await retention.fill("85");
+    await filter.check();
+    await expect(scope).toHaveValue("all");
+    await expect(retention).toHaveValue("85");
+    await page.getByRole("button", { name: "Discard edit" }).click();
+    await expect(retention).toBeHidden();
+    await expect(page.getByRole("img", { name: "Matches recommendation" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Set Precompute/ })).toBeVisible();
+    await expect(page.getByLabel(/Minimum seconds/)).toBeVisible();
+    await expect(page.getByText(/checking fewer cards/)).toBeVisible();
+    const refresh = page.getByLabel(/Update the RWKV queue every/);
+    await expect(refresh).toHaveAttribute("placeholder", "Mixed");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({ fullPage: true, path: testInfo.outputPath("setup-filtered.png") });
+    await page.getByRole("button", { name: "Show limits by preset" }).click();
+    const table = page.getByRole("table");
+    await expect(table.getByRole("button", { name: "Default" })).toBeVisible();
+    await expect(table.getByRole("button", { name: "French" })).toBeHidden();
+    await scope.selectOption("2");
+    await expect(page.getByText(/All available recommendations match/)).toBeVisible();
+    await expect(page.getByRole("spinbutton")).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 3 })).toHaveCount(0);
+    await scope.selectOption("1");
+    await expect(refresh).toHaveValue("4");
+    await page.getByRole("button", { name: /Apply suggestion/ }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"1\",\"suggestions\",[]]");
+    Object.assign(first, { maximum: 171, minimum: 86 });
+    await send(page, { setup: { ...setup, undo: { id: "latest", scope: "1", action: "suggestions" } } });
+    await expect(filter).toBeChecked();
+    await expect(page.getByLabel("Maximum reviews/day")).toBeHidden();
+    await expect(page.getByRole("button", { name: /Undo last change/ })).toBeVisible();
+    await page.getByRole("button", { name: "Daily recall" }).click();
+    await page.getByRole("button", { name: "Setup", exact: true }).click();
+    await send(page, { setup });
+    await expect(filter).toBeChecked();
+    await filter.uncheck();
+    await expect(table.getByRole("button", { name: "French" })).toBeVisible();
+    await expect(page.getByLabel("Maximum reviews/day")).toHaveValue("171");
+    await expect(retention).toHaveValue("90");
+});
+
+test("Setup shows outstanding collection settings and preferences even for a single preset", async ({ page }) => {
+    const setup = setupFixture();
+    await send(page, { showSetup: true });
+    await send(page, { setup });
+    await page.getByRole("combobox").selectOption("2");
+    await page.getByRole("checkbox", { name: /Show only settings diverging/ }).check();
+    await expect(page.getByRole("button", { name: "Set Learn ahead limit" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Set Skip learning/ })).toBeVisible();
+    await expect(page.getByText("Review scheduler", { exact: true })).toBeHidden();
+    await expect(page.getByText(/Allow same-day reviews for learning/)).toBeHidden();
+    await expect(page.getByRole("heading", { name: "Daily Limits" })).toBeHidden();
+    await expect(page.getByRole("spinbutton")).toHaveCount(0);
+    await page.getByRole("button", { name: "Set Learn ahead limit" }).click();
+    await expect.poll(() => calls(page)).toContain("rwkv:apply:[\"2\",\"ahead\",[]]");
+    setup.settings.ahead = 0;
+    await send(page, { setup });
+    await expect(page.getByText("Learn ahead limit", { exact: true })).toBeHidden();
+    await expect(page.getByRole("button", { name: /Set Show next review/ })).toBeVisible();
+});
+
+test("Setup keeps units next to the values on wide and narrow screens", async ({ page }, testInfo) => {
+    const setup = setupFixture();
+    Object.assign(setup.settings.presets[0], { reviews: 3, seconds: 90 });
+    await send(page, { showSetup: true });
+    await send(page, { setup });
+    await page.getByRole("combobox").selectOption("1");
+    await page.getByText("Optional settings", { exact: true }).click();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const seconds = page.getByRole("spinbutton", { name: /Minimum seconds/ });
+    await expect(seconds).toHaveValue("90");
+    await expect(seconds.locator("..")).toHaveText("seconds");
+    await expect(page.getByLabel(/Minimum other reviews/).locator("..")).toHaveText("other reviews");
+    await expect(page.getByLabel(/Update the RWKV queue every/).locator("..")).toContainText("answer");
+    for (const width of [1720, 620]) {
+        await page.setViewportSize({ width, height: 900 });
+        for (const input of await page.getByRole("spinbutton").all()) {
+            const label = (await input.locator("..").boundingBox())!;
+            expect(label.width).toBeLessThan(350);
+        }
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        await page.screenshot({ fullPage: true, path: testInfo.outputPath(`setup-units-${width}.png`) });
+    }
+});
+
 test("Setup explains invalid numeric edits before Set", async ({ page }) => {
     await send(page, { showSetup: true });
     await send(page, { setup: setupFixture() });

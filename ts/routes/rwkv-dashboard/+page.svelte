@@ -56,6 +56,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     let setupFailed = false;
     let scope = "";
     let showUnused = false;
+    let differencesOnly = false;
     let showLimits = false;
     let showOptional = false;
     const drafts: SetupDrafts = new Map();
@@ -210,7 +211,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             </div>
         {/if}
         {#if tab === "setup"}
-            <section>
+            <section class="setup-panel">
                 {#if setupFailed}
                     <button on:click={() => selectTab("setup")}>
                         {tr.statisticsRwkvSetupRetry()}
@@ -221,6 +222,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                             data={setup}
                             bind:scope
                             bind:showUnused
+                            bind:differencesOnly
                             bind:showLimits
                             bind:showOptional
                             {drafts}
@@ -416,6 +418,17 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     .setup {
         max-width: 52ch;
         white-space: pre-line;
+    }
+    .setup-panel {
+        box-sizing: border-box;
+        width: min(100%, 74rem);
+        margin-inline: auto;
+        --setup-muted: color-mix(in srgb, var(--fg) 72%, var(--canvas));
+    }
+    :global(html:not(.night-mode)) .setup-panel {
+        --rwkv-gold: #884b00;
+        --rwkv-blue: #115caa;
+        --rwkv-positive: #056d4d;
     }
     table {
         width: 100%;

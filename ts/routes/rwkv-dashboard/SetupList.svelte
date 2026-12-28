@@ -49,7 +49,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 <style>
     div {
         margin-top: 0.4rem;
-        color: var(--fg-subtle);
+        color: var(--setup-muted);
         line-height: 1.45;
         font-size: 0.9rem;
         overflow-wrap: anywhere;

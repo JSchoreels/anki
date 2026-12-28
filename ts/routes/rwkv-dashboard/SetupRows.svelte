@@ -63,7 +63,8 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     }
     small {
         display: block;
-        color: var(--fg-subtle);
+        color: var(--setup-muted);
+        line-height: 1.45;
     }
     span {
         color: var(--rwkv-positive);
