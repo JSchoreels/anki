@@ -90,9 +90,11 @@ impl crate::services::DeckConfigService for Collection {
 
     fn update_deck_configs(
         &mut self,
-        input: anki_proto::deck_config::UpdateDeckConfigsRequest,
+        mut input: anki_proto::deck_config::UpdateDeckConfigsRequest,
     ) -> Result<anki_proto::collection::OpChanges> {
-        self.update_deck_configs(input.into()).map(Into::into)
+        let preferences = input.rwkv_setup_preferences.take();
+        self.update_deck_configs_with_preferences(input.into(), preferences)
+            .map(Into::into)
     }
 
     fn get_ignored_before_count(

@@ -303,12 +303,8 @@ statistics-title = Statistics
 
 statistics-rwkv-ready = Context loaded
 statistics-rwkv-disabled = RWKV is disabled in all presets.
-statistics-rwkv-setup =
-    Reviewing cards won’t turn on RWKV automatically.
-
-    On the Decks screen, click the gear next to your deck and choose Options. Under Review scheduler, select RWKV-Instant (recommended) or RWKV-Curve, then click Save.
-
-    This applies to all decks using that preset. Repeat for other presets as needed.
+statistics-rwkv-setup = Open Setup to enable RWKV-Instant for one or more presets. You can also choose RWKV-Instant or RWKV-Curve in Deck Options.
+statistics-rwkv-setup-open = Open Setup
 statistics-rwkv-loading = Preparing RWKV state…
 statistics-rwkv-missing = State files are missing or unreadable.
 statistics-rwkv-declined = The state build was postponed.
@@ -412,30 +408,76 @@ statistics-average-difficulty = Average difficulty
 
 statistics-rwkv-setup-tab = Setup
 statistics-rwkv-setup-title = Set up RWKV-Instant
-statistics-rwkv-setup-guide = Instant picks cards by predicted recall. Your due count can change as you study. Set a daily limit if you want a stopping point.
+statistics-rwkv-setup-differences = Show only settings diverging from their recommended values
+statistics-rwkv-setup-no-differences = All available recommendations match your selection.
+statistics-rwkv-setup-show-all = Show all settings
+statistics-rwkv-setup-current-values = Current values by preset
+statistics-rwkv-setup-filtered = Clear the filter to see all settings and restore options.
+statistics-rwkv-setup-guide = Choose your presets, then apply the recommendations or adjust individual settings.
+statistics-rwkv-setup-preset-settings = Preset settings
 statistics-rwkv-setup-scope = Preset
 statistics-rwkv-setup-all = All presets
+statistics-rwkv-setup-used = All presets in use
+statistics-rwkv-setup-unused = Presets without decks
+statistics-rwkv-setup-show-unused = Show presets without decks
+statistics-rwkv-setup-edited-count = { $count } changed
+statistics-rwkv-setup-hidden = hidden
 statistics-rwkv-setup-global = These settings affect the entire collection, including presets outside your selection.
-statistics-rwkv-setup-multiple = This changes multiple presets and all decks that use them.
-statistics-rwkv-setup-decks = Changes apply to decks using this preset. Deck-specific overrides stay in place.
-statistics-rwkv-setup-apply = Review recommended deck settings
+statistics-rwkv-setup-multiple = Set changes multiple presets. Deck overrides stay in place.
+statistics-rwkv-setup-decks = Changes apply to decks using this preset. Deck overrides stay in place.
+statistics-rwkv-setup-apply = Apply recommended deck settings
 statistics-rwkv-setup-set = Set
-statistics-rwkv-setup-confirm = Confirm changes
+statistics-rwkv-setup-undo = Undo last change
+statistics-rwkv-setup-revert = Revert
+statistics-rwkv-setup-saved = Saved
+statistics-rwkv-setup-saving = Saving…
+statistics-rwkv-setup-auto = Set and Apply save immediately.
+statistics-rwkv-setup-bulk = These recommendations also change collection settings
+statistics-rwkv-setup-instant = Selecting RWKV-Instant also enables machine learning for the entire collection.
+statistics-rwkv-setup-show-limits = Show limits by preset
+statistics-rwkv-setup-hide-limits = Hide limits by preset
+statistics-rwkv-setup-current-limits = Current max / min
+statistics-rwkv-setup-suggested = Suggested max / min
+statistics-rwkv-setup-missing-history = No history
+statistics-rwkv-setup-suggestion-count = Updates { $count } of { $total } presets
+statistics-rwkv-setup-common-limits = Set applies these limits to all { $count } selected presets.
+statistics-rwkv-setup-limits-match = All available suggestions match your limits.
+statistics-rwkv-setup-deck-count = Decks
+statistics-rwkv-setup-apply-limits = Apply each preset’s suggestion
+statistics-rwkv-setup-skip-empty = Presets without history keep their limits.
+statistics-rwkv-setup-info = Optional recommendation
+statistics-rwkv-setup-repeats = Let repeats through so the daily limit counts distinct review cards.
+statistics-rwkv-setup-new = Keep introducing new cards after reaching your review limit.
+statistics-rwkv-setup-approximate = With precomputation on, checking fewer cards speeds up large queues at the cost of precision.
 statistics-rwkv-setup-match = Matches recommendation
 statistics-rwkv-setup-warning = Differs from recommendation
 statistics-rwkv-setup-changed = Settings changed. Check the updated values and try again.
 statistics-rwkv-setup-loading = Loading presets…
-statistics-rwkv-setup-limits = Choose a maximum you can manage and a minimum for days when Instant offers too few cards. Use 9999 if you prefer to stop manually.
-statistics-rwkv-setup-history = Suggested maximum based on the 90th percentile of daily answers on study days in the last 60 complete days. The minimum is half that amount.
+statistics-rwkv-setup-limits = The maximum is your stopping point. The minimum prevents RWKV from stopping too early.
+statistics-rwkv-setup-per-deck = Shared presets combine review history across decks. Each deck inherits the full suggested limits unless overridden.
+statistics-rwkv-setup-unsaved = Unsaved
+statistics-rwkv-setup-history = The maximum is based on your busiest study days (90th percentile over the last 60 complete days). The minimum is half.
+statistics-rwkv-setup-max-min = { $maximum } max / { $minimum } min
 statistics-rwkv-setup-no-history = No answers in the last 60 complete days. Keep your limits or enter your own.
-statistics-rwkv-setup-use = Use suggestion
+statistics-rwkv-setup-use = Apply suggestion
 statistics-rwkv-setup-retention = Keep your own recall target. Instant uses it to decide when to show cards.
-statistics-rwkv-setup-spacing = Keep at least one gap above zero. Try 60 seconds if cards repeat too quickly.
-statistics-rwkv-setup-steps = Clearing steps removes fixed delays for learning or relearning cards.
-statistics-rwkv-setup-personal = Select one preset to edit its limits, retention, repeat spacing and queue updates.
+statistics-rwkv-setup-spacing = Before repeating a card, RWKV waits for both minimums. Set either to 0 to disable it.
+statistics-rwkv-setup-no-gap = Applying recommendations sets a 60-second gap where both values are zero.
+statistics-rwkv-setup-other-reviews =
+    { $count ->
+        [one] other review
+       *[other] other reviews
+    }
+statistics-rwkv-setup-answers =
+    { $count ->
+        [one] answer
+       *[other] answers
+    }
+statistics-rwkv-setup-steps = Clearing the steps removes fixed delays for learning and relearning cards.
+statistics-rwkv-setup-personal = Mixed means the selected presets have different values.
 statistics-rwkv-setup-optional = Optional settings
-statistics-rwkv-setup-speed = If grading feels slow, try updating less often or use approximate updates.
-statistics-rwkv-setup-counts = Hide the remaining count if you find the changes distracting.
+statistics-rwkv-setup-speed = Use 1 for fresh estimates after every answer, or a higher value to reduce work between cards.
+statistics-rwkv-setup-counts = Show the remaining count to see how your workload changes as you study.
 statistics-rwkv-setup-shared = Collection settings
 statistics-rwkv-setup-preferences = Anki preferences
 statistics-rwkv-setup-on = On
@@ -445,3 +487,42 @@ statistics-rwkv-setup-invalid = Check the values. The minimum cannot exceed the 
 statistics-rwkv-setup-other = Other
 statistics-rwkv-setup-mixed = Mixed
 statistics-rwkv-setup-retry = Retry
+statistics-rwkv-setup-restore = Restore original settings
+statistics-rwkv-setup-restore-action = Restore
+statistics-rwkv-setup-include = Include changes shared by the entire collection
+statistics-rwkv-setup-revert-to = Revert to { $value }
+statistics-rwkv-setup-revert-each = Revert to each original
+statistics-rwkv-setup-reverted = Reverted
+statistics-rwkv-setup-restored = Restored
+statistics-rwkv-setup-undone = Undone
+statistics-rwkv-setup-undo-revert = Undo revert
+statistics-rwkv-setup-undo-restore = Undo restore
+statistics-rwkv-setup-last = Last change
+statistics-rwkv-setup-discard = Discard edit
+statistics-rwkv-setup-drafts = Use Set to save. Closing the dashboard discards drafts.
+statistics-rwkv-setup-excludes = Keeps your daily limits, retention, preferences and optional settings.
+statistics-rwkv-setup-complete = Recommended deck settings applied
+statistics-rwkv-setup-preferences-left = Optional preferences to review
+statistics-rwkv-setup-dependency = Machine learning stays on while a preset uses RWKV.
+statistics-rwkv-setup-back = Machine learning is still on. Turning it off changes only the scheduler for the entire collection.
+statistics-rwkv-setup-sm2 = Turn off machine learning (SM-2)
+statistics-rwkv-setup-overrides = Decks with their own maximum
+statistics-rwkv-setup-shared-presets = Presets used by several decks
+statistics-rwkv-setup-shared-decks = { $count } decks
+statistics-rwkv-setup-why-instant = Chooses the next card from your predicted recall instead of a fixed due date.
+statistics-rwkv-setup-why-order = Shows the cards you’re most likely to forget first.
+statistics-rwkv-setup-why-learning = Lets RWKV decide when to repeat a new card.
+statistics-rwkv-setup-why-relearning = Lets RWKV decide when to repeat a missed card.
+statistics-rwkv-setup-why-precompute = Prepares the next card while you answer to reduce waiting after grading.
+statistics-rwkv-setup-why-machine = Enables prediction-based scheduling across the collection.
+statistics-rwkv-setup-why-skip = Keeps learning cards in the same queue as other reviews.
+statistics-rwkv-setup-why-same-day = Allows cards with steps to return later today.
+statistics-rwkv-setup-why-ahead = Prevents Anki from showing learning cards early when the queue is empty.
+statistics-rwkv-setup-why-intervals = Hides intervals that don’t determine when Instant will show a card.
+statistics-rwkv-setup-switches = Enabling machine learning also switches these presets
+statistics-rwkv-setup-original-sm2 = Originally SM-2. Reverting Instant alone keeps machine learning on.
+statistics-rwkv-setup-still-changed = Use Restore for other changes, including
+statistics-rwkv-setup-affected = Affected presets
+statistics-rwkv-setup-both = Enter both values before choosing Set.
+statistics-rwkv-setup-whole = Enter a whole number from { $low } to { $high }.
+statistics-rwkv-setup-external = Excluded from Restore because they changed outside Setup

@@ -9,7 +9,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     import type { ChartKind } from "./chart";
     import type { Comparison, Day } from "./metrics";
     import Metrics from "./Metrics.svelte";
-    import Setup, { type SetupData } from "./Setup.svelte";
+    import Setup, {
+        reconcileDrafts,
+        type SetupData,
+        type SetupDrafts,
+    } from "./Setup.svelte";
+    import type { ListState } from "./SetupList.svelte";
     import type { WorkloadUpdate } from "./workload";
     import Workload from "./Workload.svelte";
 
@@ -50,6 +55,13 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     let setup: SetupData | undefined;
     let setupFailed = false;
     let scope = "";
+    let showUnused = false;
+    let differencesOnly = false;
+    let showLimits = false;
+    let showOptional = false;
+    const drafts: SetupDrafts = new Map();
+    const lists = new Map<string, ListState>();
+    const restoreShared = new Map<string, boolean>();
     function selectTab(next: Tab): void {
         tab = next;
         if (next === "setup") {
@@ -105,6 +117,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             selectTab("setup");
         }
         if (update.setup || update.setupFailed) {
+            if (update.setup) {
+                reconcileDrafts(drafts, update.setup);
+            }
             setup = update.setup;
             setupFailed = !!update.setupFailed;
         }
@@ -196,14 +211,24 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             </div>
         {/if}
         {#if tab === "setup"}
-            <section>
+            <section class="setup-panel">
                 {#if setupFailed}
                     <button on:click={() => selectTab("setup")}>
                         {tr.statisticsRwkvSetupRetry()}
                     </button>
                 {:else if setup}
                     {#key setup}
-                        <Setup data={setup} bind:scope />
+                        <Setup
+                            data={setup}
+                            bind:scope
+                            bind:showUnused
+                            bind:differencesOnly
+                            bind:showLimits
+                            bind:showOptional
+                            {drafts}
+                            {lists}
+                            {restoreShared}
+                        />
                     {/key}
                 {:else}
                     {tr.statisticsRwkvSetupLoading()}
@@ -240,6 +265,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             <section class="notice" role="status">
                 {#if status?.state === "disabled"}
                     <span class="setup">{tr.statisticsRwkvSetup()}</span>
+                    <button on:click={() => selectTab("setup")}>
+                        {tr.statisticsRwkvSetupOpen()}
+                    </button>
                 {:else if phase === "unavailable"}
                     {status?.message}
                 {:else if phase === "failed"}
@@ -390,6 +418,17 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     .setup {
         max-width: 52ch;
         white-space: pre-line;
+    }
+    .setup-panel {
+        box-sizing: border-box;
+        width: min(100%, 74rem);
+        margin-inline: auto;
+        --setup-muted: color-mix(in srgb, var(--fg) 72%, var(--canvas));
+    }
+    :global(html:not(.night-mode)) .setup-panel {
+        --rwkv-gold: #884b00;
+        --rwkv-blue: #115caa;
+        --rwkv-positive: #056d4d;
     }
     table {
         width: 100%;

@@ -11,6 +11,7 @@ use anki_proto::deck_config::deck_configs_for_update::current_deck::Limits;
 use anki_proto::deck_config::deck_configs_for_update::ConfigWithExtra;
 use anki_proto::deck_config::deck_configs_for_update::CurrentDeck;
 use anki_proto::deck_config::RwkvReviewMinimum;
+use anki_proto::deck_config::RwkvSetupPreferences;
 use anki_proto::deck_config::UpdateDeckConfigsMode;
 use anki_proto::decks::deck::normal::DayLimit;
 use fsrs::ComputeParametersVersion;
@@ -147,8 +148,28 @@ impl Collection {
 
     /// Information required for the deck options screen.
     pub fn update_deck_configs(&mut self, input: UpdateDeckConfigsRequest) -> Result<OpOutput<()>> {
+        self.update_deck_configs_with_preferences(input, None)
+    }
+
+    pub(super) fn update_deck_configs_with_preferences(
+        &mut self,
+        input: UpdateDeckConfigsRequest,
+        preferences: Option<RwkvSetupPreferences>,
+    ) -> Result<OpOutput<()>> {
         self.transact(Op::UpdateDeckConfig, |col| {
-            col.update_deck_configs_inner(input)
+            col.update_deck_configs_inner(input)?;
+            if let Some(prefs) = preferences {
+                if let Some(seconds) = prefs.learn_ahead_secs {
+                    col.set_learn_ahead_secs(seconds)?;
+                }
+                if let Some(show) = prefs.show_intervals_on_buttons {
+                    col.set_config_bool_inner(BoolKey::ShowIntervalsAboveAnswerButtons, show)?;
+                }
+                if let Some(show) = prefs.show_remaining_due_counts {
+                    col.set_config_bool_inner(BoolKey::ShowRemainingDueCountsInStudy, show)?;
+                }
+            }
+            Ok(())
         })
     }
 }
