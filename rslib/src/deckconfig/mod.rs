@@ -191,10 +191,6 @@ impl DeckConfig {
         }
     }
 
-    fn params_usable_in_current_fsrs(params: &[f32]) -> bool {
-        matches!(params.len(), 17 | 19 | 21 | 34) && params.iter().all(|w| w.is_finite())
-    }
-
     pub(crate) fn set_modified(&mut self, usn: Usn) {
         self.mtime_secs = TimestampSecs::now();
         self.usn = usn;
@@ -214,24 +210,26 @@ impl DeckConfig {
     /// the legacy stored-parameter fallback behavior.
     pub fn fsrs_params(&self) -> &[f32] {
         let version = FsrsVersion::try_from(self.inner.fsrs_version).unwrap_or(FsrsVersion::Seven);
-        if version == FsrsVersion::Seven
-            && (self.inner.fsrs_params_7.len() != fsrs::DEFAULT_PARAMETERS.len()
-                || !self.inner.fsrs_params_7.iter().all(|w| w.is_finite()))
-        {
-            &fsrs::DEFAULT_PARAMETERS
-        } else if Self::params_usable_in_current_fsrs(self.selected_fsrs_params()) {
-            self.selected_fsrs_params()
-        } else if Self::params_usable_in_current_fsrs(&self.inner.fsrs_params_7) {
-            &self.inner.fsrs_params_7
-        } else if Self::params_usable_in_current_fsrs(&self.inner.fsrs_params_6) {
-            &self.inner.fsrs_params_6
-        } else if Self::params_usable_in_current_fsrs(&self.inner.fsrs_params_5) {
-            &self.inner.fsrs_params_5
-        } else if Self::params_usable_in_current_fsrs(&self.inner.fsrs_params_4) {
-            &self.inner.fsrs_params_4
-        } else {
-            &fsrs::FSRS6_DEFAULT_PARAMETERS
+        let selected = self.selected_fsrs_params();
+        if version == FsrsVersion::Seven {
+            return if selected.len() == fsrs::DEFAULT_PARAMETERS.len()
+                && selected.iter().all(|w| w.is_finite())
+            {
+                selected
+            } else {
+                &fsrs::DEFAULT_PARAMETERS
+            };
         }
+
+        [
+            selected,
+            &self.inner.fsrs_params_6,
+            &self.inner.fsrs_params_5,
+            &self.inner.fsrs_params_4,
+        ]
+        .into_iter()
+        .find(|params| matches!(params.len(), 17 | 19 | 21) && params.iter().all(|w| w.is_finite()))
+        .unwrap_or(&fsrs::FSRS6_DEFAULT_PARAMETERS)
     }
 
     /// Clear the FSRS 6.0 params, along with the 5.0 and 4.x fallbacks.
@@ -527,6 +525,34 @@ mod tests {
             assert_eq!(config.intraday_learning_mix(), expected, "{metadata}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn legacy_versions_ignore_fsrs7_weights_even_in_legacy_slots() {
+        for version in [FsrsVersion::Six, FsrsVersion::Five, FsrsVersion::Four] {
+            let mut config = DeckConfig::default();
+            config.inner.fsrs_version = version as i32;
+            config.inner.fsrs_params_7 = fsrs::DEFAULT_PARAMETERS.to_vec();
+            config.inner.fsrs_params_6 = config.inner.fsrs_params_7.clone();
+            config.inner.fsrs_params_5 = vec![f32::NAN; 19];
+            assert_eq!(config.fsrs_params(), fsrs::FSRS6_DEFAULT_PARAMETERS);
+
+            config.inner.fsrs_params_4 = vec![0.5; 17];
+            assert_eq!(config.fsrs_params(), &[0.5; 17]);
+        }
+    }
+
+    #[test]
+    fn fsrs6_prefers_legacy_weights_when_its_own_are_unusable() {
+        let mut config = DeckConfig::default();
+        config.inner.fsrs_version = FsrsVersion::Six as i32;
+        config.inner.fsrs_params_7 = fsrs::DEFAULT_PARAMETERS.to_vec();
+        config.inner.fsrs_params_5 = vec![0.5; 19];
+        config.inner.fsrs_params_4 = vec![0.4; 17];
+        for weights in [vec![], vec![1.0; 20], vec![f32::NAN; 21]] {
+            config.inner.fsrs_params_6 = weights;
+            assert_eq!(config.fsrs_params(), &[0.5; 19]);
+        }
     }
 
     #[test]

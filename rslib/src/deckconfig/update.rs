@@ -1444,7 +1444,9 @@ mod test {
     }
 
     #[test]
-    fn valid_35_param_fsrs7_is_preferred_on_update() -> Result<()> {
+    fn switching_to_fsrs6_and_clearing_weights_preserves_fsrs7_for_later() -> Result<()> {
+        use crate::scheduler::fsrs::preset::FsrsPreset;
+
         let mut col = Collection::new();
         let output = col.get_deck_configs_for_update(DeckId(1))?;
         let mut input = UpdateDeckConfigsRequest {
@@ -1471,10 +1473,23 @@ mod test {
         let expected: Vec<f32> = (0..34).map(|i| 0.1 + i as f32 * 0.01).collect();
         input.configs[0].inner.fsrs_params_6 = vec![1.0; 21];
         input.configs[0].inner.fsrs_params_7 = expected.clone();
-        col.update_deck_configs(input)?;
-
+        col.update_deck_configs(input.clone())?;
         let stored = col.get_deck_config(DeckConfigId(1), true)?.unwrap();
         assert_eq!(stored.fsrs_params(), &expected);
+
+        input.configs[0].inner.fsrs_version = FsrsVersion::Six as i32;
+        input.configs[0].inner.fsrs_params_6.clear();
+        col.update_deck_configs(input)?;
+        let mut stored = col.get_deck_config(DeckConfigId(1), true)?.unwrap();
+        let preset = FsrsPreset::from_deck_config(&stored, None)?;
+        assert_eq!(preset.fsrs_version, FsrsVersion::Six);
+        assert_eq!(preset.fsrs()?.version(), fsrs::ModelVersion::Fsrs6);
+        assert_eq!(preset.params, fsrs::FSRS6_DEFAULT_PARAMETERS);
+
+        stored.inner.fsrs_version = FsrsVersion::Seven as i32;
+        assert_eq!(stored.fsrs_params(), &expected);
+        let preset = FsrsPreset::from_deck_config(&stored, None)?;
+        assert_eq!(preset.fsrs()?.version(), fsrs::ModelVersion::Fsrs7);
         Ok(())
     }
 

@@ -22,8 +22,10 @@ bundled FSRS-7 defaults. The post-optimization comparison evaluates those defaul
 and the optimized parameters with the same selected same-day review setting;
 evaluating defaults does not fill or save the parameter field.
 
-FSRS-6 and older presets with no usable stored parameters resolve to explicit
-FSRS-6 defaults. Add-on presets with empty parameters resolve defaults for their
+FSRS-6 and older presets use only legacy parameter sets (17, 19 or 21 weights)
+and fall back to FSRS-6 defaults if none are usable. Saved FSRS-7 parameters
+remain available when switching back to FSRS-7.
+Add-on presets with empty parameters resolve defaults for their
 selected model family. Legacy parameter-only evaluation, memory-state, and
 simulation helpers retain their empty-array convention of FSRS-6 defaults; they
 do not inherit the upstream library's FSRS-7 empty-array default.

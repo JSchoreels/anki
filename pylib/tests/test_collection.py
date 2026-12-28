@@ -10,23 +10,15 @@ from typing import Any, cast
 
 import anki.collection as collection
 from anki.cards import CardId
+from anki.cards_pb2 import FsrsMemoryState
 from anki.collection import AddonFsrsPreset, FsrsPresetOverlay, FsrsPresetRule
 from anki.collection import Collection as aopen
 from anki.dbproxy import emulate_named_args
 from anki.lang import TR, without_unicode_isolation
+from anki.scheduler_pb2 import ComputeMemoryStateResponse
 from anki.stdmodels import _legacy_add_basic_model, get_stock_notetypes
 from anki.utils import is_win
 from tests.shared import assertException, getEmptyCol
-
-
-class FakeProto:
-    def __init__(self, **fields: Any) -> None:
-        self._fields = set(fields)
-        for key, value in fields.items():
-            setattr(self, key, value)
-
-    def HasField(self, field: str) -> bool:
-        return field in self._fields
 
 
 def test_create_open():
@@ -136,52 +128,56 @@ def test_fsrs_preset_overlay_helper_validates_rule_preset_ids():
     assertException(Exception, lambda: col.set_fsrs_preset_overlay(overlay))
 
 
-def test_compute_memory_state_exposes_internal_stability():
+def _compute_memory_state(
+    response: ComputeMemoryStateResponse,
+) -> collection.ComputedMemoryState:
     col = object.__new__(collection.Collection)
     col._backend = cast(
-        Any,
-        types.SimpleNamespace(
-            compute_memory_state=lambda _card_id: FakeProto(
-                desired_retention=0.9,
-                decay=0.047,
-                state=FakeProto(
-                    stability=164.3861,
-                    stability_internal=139.0,
-                    difficulty=3.189,
-                ),
-            )
+        Any, types.SimpleNamespace(compute_memory_state=lambda _card_id: response)
+    )
+    return col.compute_memory_state(CardId(123))
+
+
+def test_compute_memory_state_preserves_all_three_stabilities():
+    response = ComputeMemoryStateResponse(
+        desired_retention=0.9,
+        decay=0.047,
+        state=FsrsMemoryState(
+            stability=164.5,
+            stability_internal=139.0,
+            stability_fast=12.5,
+            difficulty=3.25,
         ),
     )
 
-    memory_state = col.compute_memory_state(CardId(123))
+    memory_state = _compute_memory_state(response)
 
-    assert memory_state.stability == 164.3861
+    assert memory_state.stability == 164.5
     assert memory_state.stability_internal == 139.0
-    assert memory_state.difficulty == 3.189
-    assert memory_state.desired_retention == 0.9
-    assert memory_state.decay == 0.047
+    assert memory_state.stability_fast == 12.5
+    assert memory_state.difficulty == 3.25
+    assert memory_state.desired_retention == response.desired_retention
+    assert memory_state.decay == response.decay
 
 
 def test_compute_memory_state_internal_stability_defaults_to_stability():
-    col = object.__new__(collection.Collection)
-    col._backend = cast(
-        Any,
-        types.SimpleNamespace(
-            compute_memory_state=lambda _card_id: FakeProto(
-                desired_retention=0.9,
-                decay=0.047,
-                state=FakeProto(
-                    stability=164.3861,
-                    difficulty=3.189,
-                ),
-            )
-        ),
+    response = ComputeMemoryStateResponse(
+        desired_retention=0.9,
+        decay=0.047,
+        state=FsrsMemoryState(stability=164.5, difficulty=3.25),
     )
 
-    memory_state = col.compute_memory_state(CardId(123))
+    assert _compute_memory_state(response) == collection.ComputedMemoryState(
+        response.desired_retention, 164.5, 164.5, 3.25, response.decay
+    )
 
-    assert memory_state.stability == 164.3861
-    assert memory_state.stability_internal == 164.3861
+
+def test_compute_memory_state_without_state_leaves_stabilities_unset():
+    response = ComputeMemoryStateResponse(desired_retention=0.9, decay=0.047)
+
+    assert _compute_memory_state(response) == collection.ComputedMemoryState(
+        response.desired_retention, decay=response.decay
+    )
 
 
 def test_noteAddDelete():

@@ -130,6 +130,7 @@ class ComputedMemoryState:
     stability_internal: float | None = None
     difficulty: float | None = None
     decay: float | None = None
+    stability_fast: float | None = None
 
 
 @dataclass
@@ -1489,6 +1490,11 @@ class Collection(DeprecatedNamesMixin):
                 desired_retention=resp.desired_retention,
                 stability=resp.state.stability,
                 stability_internal=stability_internal,
+                stability_fast=(
+                    resp.state.stability_fast
+                    if resp.state.HasField("stability_fast")
+                    else None
+                ),
                 difficulty=resp.state.difficulty,
                 decay=resp.decay,
             )

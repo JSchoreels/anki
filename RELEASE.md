@@ -50,6 +50,8 @@ repeated here unless they materially affect a fork feature.
 
 #### Fixes
 
+- **Deck Options.** Switching back to FSRS-6 or clearing its parameters now keeps scheduling on FSRS-6. Your saved FSRS-7 parameters remain available if you switch back.
+- **Add-ons.** `Collection.compute_memory_state()` now returns `stability_fast` when available, alongside S90 and internal stability.
 - **Grade Now with RWKV.** Grading cards from the browser no longer causes outsized changes to other cards’ predicted recall and due counts. It now affects them about as much as a normal answer.
 - **RWKV → Daily recall.** **Per day** and **Last N reviews** now compare actual and predicted recall on the same reviews and show how many matched. Thanks to [@fuyumatsuri](https://github.com/fuyumatsuri) for reporting that new cards and same-day repeats could skew the gap.
 - **RWKV dashboard.** The dashboard no longer reopens as a tiny window. The recall, calibration and UM+ graphs now respect history resets from importing cards without scheduling, and hovering over an FSRS calibration point shows the correct group's results.
