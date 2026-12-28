@@ -73,7 +73,9 @@ Setup initially selects all presets used by decks. **Show presets without decks*
 
 Check **Show only settings diverging from their recommended values** to focus on what remains to review. A row stays visible if any selected preset differs. Optional suggestions expand automatically. Daily limits appear when a preset has a different suggestion based on its history. Personal choices without a recommendation, such as desired retention, are hidden unless you have an unsaved edit. The filter keeps your preset selection and stays on until you clear it or close the dashboard. Clear it to see matching rows and **Restore original settings** at the bottom. You can still undo the last change while filtering.
 
-**Set**, **Apply suggestion** and **Apply recommended deck settings** save immediately. Each suggestion changes the limits only. Mixed numeric fields stay blank until you enter a common value. The recommended deck settings select Instant, keep the existing due-date calculator, sort by ascending retrievability, clear learning and relearning steps and enable precomputation. Presets with both repeat guards at zero get a 60-second gap. Machine learning, skipping learning queues and allowing same-day steps apply to the entire collection. The guide identifies which other presets will switch from SM-2 to FSRS when machine learning turns on. Learn ahead and answer interval display are separate Preferences actions.
+**Mixed** means the selected presets have different saved values. Expand **Affected presets** on a recommendation to see which presets would change and their current values. For repeat spacing, retention and optional settings, expand **Current values by preset**. Mixed numeric fields stay blank until you enter a common value.
+
+**Set**, **Apply suggestion** and **Apply recommended deck settings** save immediately. Each suggestion changes the limits only. The recommended deck settings select Instant, keep the existing due-date calculator, sort by ascending retrievability, clear learning and relearning steps and enable precomputation. Presets with both repeat guards at zero get a 60-second gap. Machine learning, skipping learning queues and allowing same-day steps apply to the entire collection. The guide identifies which other presets will switch from SM-2 to FSRS when machine learning turns on. Learn ahead and answer interval display are separate Preferences actions.
 
 **Minimum spacing between repeats** groups two controls. For example, with **3 other reviews** and **90 seconds**, RWKV normally waits for both conditions before repeating the card. Set either value to zero to disable that minimum.
 
@@ -81,7 +83,9 @@ Daily limits, desired retention, optional settings and existing nonzero spacing 
 
 For a shared preset, the calculation combines answers across its decks. Each deck inherits the full suggested limits unless overridden. Studying those decks separately can therefore give you more reviews than the suggested maximum for one deck. Saving preserves active deck and today overrides without reactivating expired ones. Expand **Decks with their own maximum** to see each override, including today-only limits.
 
-Unsaved fields are marked beside **Set** and in the footer. **Discard edit** reloads the saved value. Drafts are kept by preset until you close the dashboard. **Show limits by preset** compares saved limits with suggestions in a scrollable table. Select a preset name to edit it. With **All presets**, use **Set** for one common pair or **Apply each preset’s suggestion** to use individual values and skip presets without history.
+**Show limits by preset** compares the current and suggested maximum and minimum side by side. A check mark means both limits already match. An arrow marks a proposed change. Select a preset name to edit it. For a group, **Set** applies one pair to every selected preset. **Apply each preset’s suggestion** shows how many would change and leaves presets without history alone.
+
+Unsaved fields are marked beside **Set** and in the footer. **Discard edit** reloads the saved value. Drafts are kept by preset until you close the dashboard.
 
 Blue hints explain optional settings. For example, approximate updates can reduce the time spent updating large queues when precomputation is enabled. These options stay separate from the recommended settings button.
 

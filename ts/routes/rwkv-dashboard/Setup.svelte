@@ -284,13 +284,17 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         return edits;
     }
     $: edits = remember(scope, values, current);
-    $: rows = choices.map(({ key, label, target, read, reason }) => ({
-        reason,
-        key,
-        label,
-        target,
-        current: common(selected, read) ?? tr.statisticsRwkvSetupMixed(),
-    }));
+    const mixed = tr.statisticsRwkvSetupMixed();
+    $: rows = choices.map(({ read, ...row }) => {
+        const values = selected.map(read);
+        if (values.every((value) => value === values[0])) {
+            return { ...row, current: values[0] };
+        }
+        const items = values.flatMap((value, index) =>
+            value === row.target ? [] : [selected[index].name + " · " + value],
+        );
+        return { ...row, current: mixed, affected: { state: list(row.key), items } };
+    });
     $: noGap = selected.some((p) => !p.reviews && !p.seconds);
     const differs = (row: { current: string; target: string }) =>
         row.current !== row.target;
@@ -331,12 +335,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         value !== undefined && Number.isInteger(value) && value >= min && value <= max;
     const wholeNumberHint = (low: number, high: number) =>
         tr.statisticsRwkvSetupWhole({ low: String(low), high: String(high) });
-    const mixed = tr.statisticsRwkvSetupMixed();
     const matches = (p: Preset) =>
         p.maximum === data.suggestions[p.id] &&
         p.minimum === Math.round(data.suggestions[p.id] / 2);
     const differentLimits = (p: Preset) => data.suggestions[p.id] && !matches(p);
-    $: canSuggest = selected.some(differentLimits);
+    $: limitChanges = selected.filter(differentLimits);
+    $: canSuggest = limitChanges.length > 0;
     $: comparedPresets =
         differencesOnly && canSuggest ? visible.filter(differentLimits) : visible;
     let saving = false;
@@ -415,11 +419,8 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             .filter(Boolean)
             .join(" · ");
     }
-    function originalValue(row: string, p: Preset) {
-        const old = originalPreset.get(p.id) ?? p;
+    function presetValue(row: string, old: Preset) {
         switch (row) {
-            case "instant":
-                return old.instant ? "RWKV-Instant" : p.scheduler;
             case "spacing":
                 return [
                     old.reviews +
@@ -443,14 +444,31 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 return toggle(old.ignoreRepeats);
             case "approximate":
                 return toggle(old.approximate);
-            case "ahead":
-                return original.ahead / 60 + " min";
+        }
+    }
+    function originalValue(row: string, p: Preset) {
+        const old = originalPreset.get(p.id) ?? p;
+        if (row === "instant") {
+            return old.instant ? "RWKV-Instant" : p.scheduler;
+        }
+        if (row === "ahead") {
+            return original.ahead / 60 + " min";
         }
         const choice = choices.find((c) => c.key === row);
         if (choice) {
             return choice.read(old);
         }
-        return toggle(Boolean(original[row as keyof typeof original]));
+        return (
+            presetValue(row, old) ??
+            toggle(Boolean(original[row as keyof typeof original]))
+        );
+    }
+    function currentValues(row: string, selection: Preset[]) {
+        return {
+            state: list(row),
+            label: tr.statisticsRwkvSetupCurrentValues(),
+            items: selection.map((p) => p.name + " · " + presetValue(row, p)),
+        };
     }
     function rowReverts(selection: Preset[]) {
         const reverts: Reverts = new Map();
@@ -521,7 +539,15 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         (row) => !sharedKeys.includes(row),
     );
     $: sharedPresets = selected.filter((p) => p.decks > 1);
-    $: sharedSuggestion = sharedPresets.some((p) => data.suggestions[p.id]);
+    $: sharedSuggestion = canSuggest
+        ? limitChanges.some((p) => p.decks > 1)
+        : sharedPresets.some((p) => data.suggestions[p.id]);
+    $: suggestionDescription = [
+        sharedSuggestion && "shared-limits",
+        !preset && "suggestion-count",
+    ]
+        .filter(Boolean)
+        .join(" ");
     $: overrides = selected.flatMap((p) => data.overrides?.[p.id] ?? []);
     function dirtyGroups(draft: Draft) {
         return Object.keys(numericGroups).filter((key) =>
@@ -539,6 +565,15 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     $: showDaily = !differencesOnly || canSuggest || dirty.includes("limits");
     $: showRetention = !differencesOnly || dirty.includes("retention");
     $: showOptions = visibleOptions.length > 0 || showRefresh;
+    $: hasMixed =
+        rows.some((row) => row.current === mixed) ||
+        visibleOptions.some((option) => option.value === undefined) ||
+        (showSpacing &&
+            (current.reviews === undefined || current.seconds === undefined)) ||
+        (showDaily &&
+            (current.maximum === undefined || current.minimum === undefined)) ||
+        (showRefresh && current.refresh === undefined) ||
+        (showRetention && current.retention === undefined);
     $: noDifferences =
         differencesOnly &&
         !changes.length &&
@@ -585,6 +620,28 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     }
 </script>
 
+{#snippet fieldActions(row: string, isValid: boolean)}
+    <button
+        disabled={!isValid || !dirty.includes(row)}
+        on:click={() =>
+            apply(
+                row,
+                numericGroups[row].map((field) => values[field]),
+            )}
+    >
+        {tr.statisticsRwkvSetupSet()}
+    </button>
+    <RevertButton {reverts} name={row} label={labelByRow[row]} />
+    {#if dirty.includes(row)}
+        <span class="draft-actions">
+            <small class="warning">{tr.statisticsRwkvSetupUnsaved()}</small>
+            <button on:click={() => discard(row)}>
+                {tr.statisticsRwkvSetupDiscard()}
+            </button>
+        </span>
+    {/if}
+{/snippet}
+
 <div class="bar">
     <h2>{tr.statisticsRwkvSetupTitle()}</h2>
     <label class="filter">
@@ -625,7 +682,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 {/if}
             </label>
         {/if}
-        {#if selected.length > 1}
+        {#if selected.length > 1 && !noDifferences}
             <small class="warning">⚠ {tr.statisticsRwkvSetupMultiple()}</small>
         {:else if visible.length > 1 && scope !== group}
             <button on:click={() => (scope = group)}>
@@ -633,13 +690,20 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             </button>
         {/if}
     </div>
-    {#if !noDifferences}
+    {#if !noDifferences && (preset || hasMixed)}
         <small>
             {preset ? tr.statisticsRwkvSetupDecks() : tr.statisticsRwkvSetupPersonal()}
         </small>
     {/if}
     {#if noDifferences}
-        <p class="ok" role="status">✓ {tr.statisticsRwkvSetupNoDifferences()}</p>
+        <div class="bar recommend">
+            <strong class="ok" role="status">
+                ✓ {tr.statisticsRwkvSetupNoDifferences()}
+            </strong>
+            <button on:click={() => (differencesOnly = false)}>
+                {tr.statisticsRwkvSetupShowAll()}
+            </button>
+        </div>
     {:else if !differencesOnly || changes.length || noGap}
         <div class="recommend">
             <div class="bar">
@@ -718,6 +782,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             <div>
                 {tr.deckConfigRwkvRepeatSpacingTitle()}
                 <small>{tr.statisticsRwkvSetupSpacing()}</small>
+                {#if current.reviews === undefined || current.seconds === undefined}
+                    <SetupList {...currentValues("spacing", selected)} />
+                {/if}
                 {#if noGap}<small class="info">
                         {tr.statisticsRwkvSetupNoGap()}
                     </small>{/if}
@@ -746,25 +813,10 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 />
                 {tr.deckConfigRwkvRepeatSecondsUnit({ count: seconds ?? 0 })}
             </label>
-            {#if dirty.includes("spacing")}
-                <small class="warning">{tr.statisticsRwkvSetupUnsaved()}</small>
-                <button on:click={() => discard("spacing")}>
-                    {tr.statisticsRwkvSetupDiscard()}
-                </button>
-            {/if}
-            <button
-                disabled={!valid(reviews, 0, 10000) ||
-                    !valid(seconds, 0, 86400) ||
-                    !("reviews" in edits || "seconds" in edits)}
-                on:click={() => apply("spacing", [reviews, seconds])}
-            >
-                {tr.statisticsRwkvSetupSet()}
-            </button>
-            <RevertButton
-                {reverts}
-                name="spacing"
-                label={tr.deckConfigRwkvRepeatSpacingTitle()}
-            />
+            {@render fieldActions(
+                "spacing",
+                valid(reviews, 0, 10000) && valid(seconds, 0, 86400),
+            )}
         </div>
 
         {#if dirty.includes("spacing") && (reviews == null || seconds == null)}
@@ -828,8 +880,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                         <tr>
                             <th>{tr.statisticsRwkvSetupScope()}</th>
                             <th>{tr.statisticsRwkvSetupDeckCount()}</th>
-                            <th>{tr.schedulingMaximumReviewsday()}</th>
-                            <th>{tr.deckConfigRwkvReviewMinimumReviewsPerDay()}</th>
+                            <th>{tr.statisticsRwkvSetupCurrentLimits()}</th>
                             <th>{tr.statisticsRwkvSetupSuggested()}</th>
                         </tr>
                     </thead>
@@ -861,9 +912,27 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                                         </span>
                                     {/if}
                                 </td>
-                                <td>{p.maximum}</td>
-                                <td>{p.minimum}</td>
-                                <td>{max ? max + " / " + Math.round(max / 2) : "—"}</td>
+                                <td>{p.maximum} / {p.minimum}</td>
+                                <td class:info={!!differentLimits(p)}>
+                                    {#if max}
+                                        {#if matches(p)}
+                                            <span
+                                                class="ok"
+                                                role="img"
+                                                aria-label={tr.statisticsRwkvSetupMatch()}
+                                            >
+                                                ✓
+                                            </span>
+                                        {:else}
+                                            <span aria-hidden="true">→</span>
+                                        {/if}
+                                        {max} / {Math.round(max / 2)}
+                                    {:else}
+                                        <small>
+                                            {tr.statisticsRwkvSetupMissingHistory()}
+                                        </small>
+                                    {/if}
+                                </td>
                             </tr>
                         {/each}
                     </tbody>
@@ -916,21 +985,10 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     bind:value={minimum}
                 />
             </label>
-            {#if dirty.includes("limits")}
-                <small class="warning">{tr.statisticsRwkvSetupUnsaved()}</small>
-                <button on:click={() => discard("limits")}>
-                    {tr.statisticsRwkvSetupDiscard()}
-                </button>
-            {/if}
-            <button
-                disabled={!valid(maximum, 0, 9999) ||
-                    !valid(minimum, 0, maximum ?? 9999) ||
-                    !("minimum" in edits || "maximum" in edits)}
-                on:click={() => apply("limits", [maximum, minimum])}
-            >
-                {tr.statisticsRwkvSetupSet()}
-            </button>
-            <RevertButton {reverts} name="limits" label={tr.deckConfigDailyLimits()} />
+            {@render fieldActions(
+                "limits",
+                valid(maximum, 0, 9999) && valid(minimum, 0, maximum ?? 9999),
+            )}
         </div>
         {#if dirty.includes("limits") && (maximum == null || minimum == null)}
             <small class="warning">{tr.statisticsRwkvSetupBoth()}</small>
@@ -940,6 +998,10 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             </small>
         {:else if minimum != null && maximum != null && minimum > maximum}
             <small class="warning">{tr.statisticsRwkvSetupInvalid()}</small>
+        {:else if dirty.includes("limits") && selected.length > 1}
+            <small class="warning">
+                {tr.statisticsRwkvSetupCommonLimits({ count: selected.length })}
+            </small>
         {/if}
         {#if suggestion || (!preset && selected.some((p) => data.suggestions[p.id]))}
             <div class="bar hint">
@@ -957,27 +1019,43 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 {/if}
                 <span>
                     {tr.statisticsRwkvSetupHistory()}
-                    {#if !preset}{tr.statisticsRwkvSetupSkipEmpty()}{/if}
+                    {#if !preset && selected.some((p) => !data.suggestions[p.id])}{tr.statisticsRwkvSetupSkipEmpty()}{/if}
                     {#if sharedSuggestion}
                         <small id="shared-limits" class:warning={canSuggest}>
                             {canSuggest ? "⚠ " : ""}{tr.statisticsRwkvSetupPerDeck()}
                         </small>
                     {/if}
                 </span>
-                <button
-                    disabled={!canSuggest}
-                    aria-describedby={sharedSuggestion ? "shared-limits" : undefined}
-                    on:click={() => apply("suggestions")}
-                >
-                    {#if suggestion}
-                        {tr.statisticsRwkvSetupUse()} · {tr.statisticsRwkvSetupMaxMin({
-                            maximum: String(suggestion),
-                            minimum: String(Math.round(suggestion / 2)),
-                        })}
-                    {:else}
-                        {tr.statisticsRwkvSetupApplyLimits()}
-                    {/if}
-                </button>
+                {#if canSuggest || preset}
+                    <div class="suggestion">
+                        {#if !preset}
+                            <small id="suggestion-count">
+                                {tr.statisticsRwkvSetupSuggestionCount({
+                                    count: limitChanges.length,
+                                    total: selected.length,
+                                })}
+                            </small>
+                        {/if}
+                        <button
+                            disabled={!canSuggest}
+                            aria-describedby={suggestionDescription || undefined}
+                            on:click={() => apply("suggestions")}
+                        >
+                            {#if suggestion}
+                                {tr.statisticsRwkvSetupUse()} · {tr.statisticsRwkvSetupMaxMin(
+                                    {
+                                        maximum: String(suggestion),
+                                        minimum: String(Math.round(suggestion / 2)),
+                                    },
+                                )}
+                            {:else}
+                                {tr.statisticsRwkvSetupApplyLimits()}
+                            {/if}
+                        </button>
+                    </div>
+                {:else}
+                    <strong class="ok">✓ {tr.statisticsRwkvSetupLimitsMatch()}</strong>
+                {/if}
             </div>
         {:else}
             <p>{tr.statisticsRwkvSetupNoHistory()}</p>
@@ -996,23 +1074,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 />
                 %
             </label>
-            {#if dirty.includes("retention")}
-                <small class="warning">{tr.statisticsRwkvSetupUnsaved()}</small>
-                <button on:click={() => discard("retention")}>
-                    {tr.statisticsRwkvSetupDiscard()}
-                </button>
-            {/if}
-            <button
-                disabled={!valid(retention, 10, 99) || !("retention" in edits)}
-                on:click={() => apply("retention", [retention])}
-            >
-                {tr.statisticsRwkvSetupSet()}
-            </button>
-            <RevertButton
-                {reverts}
-                name="retention"
-                label={tr.deckConfigDesiredRetention()}
-            />
+            {@render fieldActions("retention", valid(retention, 10, 99))}
         </div>
         {#if dirty.includes("retention") && !valid(retention, 10, 99)}
             <small class="warning">
@@ -1020,6 +1082,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
             </small>
         {/if}
         <small>{tr.statisticsRwkvSetupRetention()}</small>
+        {#if current.retention === undefined}
+            <SetupList {...currentValues("retention", selected)} />
+        {/if}
     {/if}
     {#if visiblePreferences.length}
         <h3>{tr.statisticsRwkvSetupPreferences()}</h3>
@@ -1036,7 +1101,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         >
             <summary>{tr.statisticsRwkvSetupOptional()}</summary>
             {#each visibleOptions as option}
-                <div class="row">
+                <div class="row" class:expandable={option.value === undefined}>
                     <span
                         class="mark"
                         class:info={!option.value}
@@ -1049,6 +1114,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                     </span>
                     <div>
                         {option.label}
+                        {#if option.value === undefined}
+                            <SetupList {...currentValues(option.key, selected)} />
+                        {/if}
                         <small>
                             {option.value === undefined ? mixed : toggle(option.value)}
                             {#if !option.value}
@@ -1098,23 +1166,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                         />
                         {tr.statisticsRwkvSetupAnswers({ count: refresh ?? 0 })}
                     </label>
-                    {#if dirty.includes("refresh")}
-                        <small class="warning">{tr.statisticsRwkvSetupUnsaved()}</small>
-                        <button on:click={() => discard("refresh")}>
-                            {tr.statisticsRwkvSetupDiscard()}
-                        </button>
-                    {/if}
-                    <button
-                        disabled={!valid(refresh, 1, 10000) || !("refresh" in edits)}
-                        on:click={() => apply("refresh", [refresh])}
-                    >
-                        {tr.statisticsRwkvSetupSet()}
-                    </button>
-                    <RevertButton
-                        {reverts}
-                        name="refresh"
-                        label={tr.deckConfigRwkvReviewRefreshInterval()}
-                    />
+                    {@render fieldActions("refresh", valid(refresh, 1, 10000))}
                 </div>
                 {#if dirty.includes("refresh") && !valid(refresh, 1, 10000)}
                     <small class="warning">
@@ -1124,6 +1176,9 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
                 <small class:info={current.refresh !== 1}>
                     {tr.statisticsRwkvSetupSpeed()}
                 </small>
+                {#if current.refresh === undefined}
+                    <SetupList {...currentValues("refresh", selected)} />
+                {/if}
             {/if}
         </details>
     {/if}
@@ -1265,6 +1320,18 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     .hint span:not(.mark) {
         flex: 1;
     }
+    .row.expandable {
+        align-items: flex-start;
+    }
+    .row div {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+    .draft-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.6rem;
+    }
     .hint {
         padding: 0.7rem 0;
         font-size: 0.9rem;
@@ -1272,6 +1339,13 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     .hint small {
         font-size: inherit;
         margin-top: 0.25rem;
+    }
+    .suggestion {
+        text-align: center;
+    }
+    .suggestion small {
+        color: var(--fg);
+        margin: 0 0 0.25rem;
     }
     .hint span:not(.mark) {
         min-width: min(100%, 26rem);
@@ -1381,7 +1455,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         scroll-margin-block: 7rem;
         overflow: auto;
         max-height: min(17rem, 35vh);
-        margin-top: 0.5rem;
+        margin-block: 0.5rem 0.8rem;
         border: 1px solid var(--border-subtle);
         border-radius: 0.4rem;
     }
@@ -1411,9 +1485,12 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         border-bottom: 1px solid var(--border-subtle);
     }
     th:first-child {
-        width: 29%;
+        width: 36%;
         text-align: start;
         overflow-wrap: anywhere;
+    }
+    th:nth-child(2) {
+        width: 14%;
     }
     .selected,
     button[aria-pressed="true"] {

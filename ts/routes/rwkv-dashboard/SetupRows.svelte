@@ -6,6 +6,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     import * as tr from "@generated/ftl";
 
     import RevertButton, { type Reverts } from "./RevertButton.svelte";
+    import SetupList, { type ListState } from "./SetupList.svelte";
 
     export let reverts: Reverts;
     export let optional = false;
@@ -15,6 +16,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         current: string;
         target: string;
         reason: string;
+        affected?: { state: ListState; items: string[] };
     }[];
     export let apply: (key: string) => void;
     $: indicator = optional ? "ⓘ" : "→";
@@ -25,7 +27,7 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
 {#each rows as row}
     {@const match = row.current === row.target}
-    <div class="setting">
+    <div class="setting" class:expandable={row.affected}>
         <span
             class:info={!match}
             role="img"
@@ -35,7 +37,18 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
         </span>
         <div>
             {row.label}
-            <small>{row.current}{match ? "" : " → " + row.target}</small>
+            {#if row.affected}
+                <SetupList
+                    {...row.affected}
+                    label={row.current +
+                        " → " +
+                        row.target +
+                        " · " +
+                        tr.statisticsRwkvSetupAffected()}
+                />
+            {:else}
+                <small>{row.current}{match ? "" : " → " + row.target}</small>
+            {/if}
             {#if !match}<small class:info={optional}>{row.reason}</small>{/if}
         </div>
         {#if !match}
@@ -60,6 +73,11 @@ License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
     }
     .setting div {
         flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+    .expandable {
+        align-items: flex-start;
     }
     small {
         display: block;
