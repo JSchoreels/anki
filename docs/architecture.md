@@ -58,9 +58,9 @@ Search parsing and SQL generation live in `rslib/src/search/`. Arbitrary named
 field searches resolve field names against each notetype, so they read from
 `notes.flds` by field ordinal instead of relying on `notes.sfld`.
 
-When the Qt browser opens without a configured default search, it searches and
-shows `deck:current`, so additional typed terms remain scoped to the currently
-selected deck unless the user edits that scope.
+Without a configured default search, the Qt browser opens on the current deck
+with an empty search field. A new search replaces that initial filter.
+Setting the default to `deck:current` keeps the filter visible and editable.
 
 Numeric field comparisons such as `Frequency>500 Frequency<1500` use the same
 per-notetype field-name resolution. The generated SQL reads the matching field

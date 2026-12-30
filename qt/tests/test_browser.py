@@ -35,7 +35,7 @@ class Col:
         return "deck:current"
 
 
-def test_default_browser_search_shows_current_deck_scope() -> None:
+def test_default_browser_search_filters_current_deck_with_empty_prompt() -> None:
     browser = cast(Any, Browser.__new__(Browser))
     browser.col = Col(default_search="")
     search_for = SearchRecorder()
@@ -44,19 +44,20 @@ def test_default_browser_search_shows_current_deck_scope() -> None:
     browser._default_search()
 
     assert search_for.search == "deck:current"
-    assert search_for.prompt == "deck:current"
+    assert search_for.prompt == ""
 
 
-def test_configured_default_browser_search_is_shown_unchanged() -> None:
+@pytest.mark.parametrize("default", ["deck:current", "is:due"])
+def test_configured_default_browser_search_is_shown_unchanged(default: str) -> None:
     browser = cast(Any, Browser.__new__(Browser))
-    browser.col = Col(default_search="is:due")
+    browser.col = Col(default_search=default)
     search_for = SearchRecorder()
     browser.search_for = search_for
 
     browser._default_search()
 
-    assert search_for.search == "is:due"
-    assert search_for.prompt == "is:due"
+    assert search_for.search == default
+    assert search_for.prompt == default
 
 
 class TableSearchRecorder:
