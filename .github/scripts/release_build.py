@@ -29,18 +29,31 @@ def check_build_tag(tag: str, base: str, number: int | None = None) -> None:
         raise ValueError(f"Unexpected build tag {tag!r} for {base!r}")
 
 
-def draft_source(draft: dict[str, Any], head: str) -> tuple[str, str, str]:
+def draft_source(
+    draft: dict[str, Any], head: str, *, intel_only: bool = False
+) -> tuple[str, str, str]:
     sha = draft["target_commitish"]
     tag = draft["tag_name"]
-    if draft["draft"] is not True or draft["published_at"] is not None:
+    published = draft["draft"] is False and draft["published_at"] is not None
+    if not (intel_only and published) and (
+        draft["draft"] is not True or draft["published_at"] is not None
+    ):
         raise ValueError("Only an unpublished draft can be rebuilt")
     if not re.fullmatch("[0-9a-f]{40}", sha):
         raise ValueError("The draft must target a full commit SHA")
     subprocess.run(["git", "merge-base", "--is-ancestor", sha, head], check=True)
     base = output("git", "show", f"{sha}:.version")
     check_build_tag(tag, base)
-    if output("git", "tag", "--list", tag):
+    if published:
+        if output("git", "rev-parse", f"refs/tags/{tag}^{{commit}}") != sha:
+            raise ValueError("Release tag does not match the pinned commit")
+    elif output("git", "tag", "--list", tag):
         raise ValueError(f"Tag {tag} already exists")
+    if intel_only and any(
+        asset["name"].endswith(("-mac-intel.zip", "-mac-intel.dmg"))
+        for asset in draft["assets"]
+    ):
+        raise ValueError("Release already has Mac Intel assets")
     return sha, base, tag
 
 
@@ -64,8 +77,13 @@ def main() -> None:
     unsigned = not any(
         env[key] == "true" for key in ("SIGN", "PUBLISH_PYPI", "PUBLISH_TESTPYPI")
     )
-    rebuild = env["REBUILD_DRAFT_ID"]
+    intel = env.get("INTEL_RELEASE_ID", "")
+    rebuild = intel or env["REBUILD_DRAFT_ID"]
     local_mac = env["LOCAL_MACOS"] == "true"
+    if intel and (env["REBUILD_DRAFT_ID"] or local_mac):
+        raise ValueError(
+            "Mac Intel completion cannot be combined with another build mode"
+        )
     if (rebuild or local_mac) and (not unsigned or draft or env["SKIP_CI"] == "true"):
         raise ValueError(
             "Draft repair and local macOS require an unsigned build-only run"
@@ -79,7 +97,7 @@ def main() -> None:
             raise ValueError("Expected a numeric draft ID")
         repo = env["GITHUB_REPOSITORY"]
         data = json.loads(output("gh", "api", f"repos/{repo}/releases/{rebuild}"))
-        source, base, tag = draft_source(data, source)
+        source, base, tag = draft_source(data, source, intel_only=bool(intel))
     elif (
         env["SIGN"] != "true"
         and env["PUBLISH_PYPI"] != "true"

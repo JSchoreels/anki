@@ -84,7 +84,9 @@ def test_rerun_skips_taken_builds():
     assert release_build.build_tag(BASE, 125, 2, {TAG, f"{TAG}.2"}) == f"{TAG}.3"
 
 
-@pytest.mark.parametrize("mode", ["LOCAL_MACOS", "REBUILD_DRAFT_ID"])
+@pytest.mark.parametrize(
+    "mode", ["LOCAL_MACOS", "REBUILD_DRAFT_ID", "INTEL_RELEASE_ID"]
+)
 @pytest.mark.parametrize("flag", RELEASE_FLAGS)
 def test_build_only_options_reject_release_flags(prepare, mode, flag):
     with pytest.raises(ValueError, match="build-only"):
@@ -107,6 +109,58 @@ def test_rebuild_uses_original_commit_and_number(prepare, monkeypatch, mocker):
     assert result["source_sha"] == SOURCE
     assert result["pep440_version"] == TAG
     assert result["public_release"] == "false"
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_missing_intel_build_keeps_original_commit_and_tag(
+    prepare, monkeypatch, mocker, published
+):
+    release = DRAFT | dict(assets=[])
+    if published:
+        release.update(draft=False, published_at="2026-12-11")
+    commands = {
+        ("gh", "api", "repos/owner/repo/releases/8"): json.dumps(release),
+        ("git", "show", f"{SOURCE}:.version"): BASE,
+        ("git", "tag", "--list", TAG): "",
+        ("git", "rev-parse", f"refs/tags/{TAG}^{{commit}}"): SOURCE,
+        ("python3", "tools/validate_version.py", TAG, "0.0"): "true",
+    }
+    monkeypatch.setattr(release_build, "output", lambda *args: commands[args])
+    mocker.patch("release_build.subprocess.run")
+    result = prepare(INTEL_RELEASE_ID="8", GITHUB_RUN_NUMBER="126")
+    assert result["source_sha"] == SOURCE
+    assert result["pep440_version"] == TAG
+    assert result["public_release"] == "false"
+    assert not Path("macos-build.json").exists()
+
+
+def test_intel_completion_rejects_moved_tag_and_existing_assets(mocker):
+    release = DRAFT | dict(
+        draft=False,
+        published_at="2026-12-11",
+        assets=[dict(name=f"anki-{TAG}-mac-intel.dmg")],
+    )
+    mocker.patch("release_build.subprocess.run")
+    mocker.patch("release_build.output", side_effect=[BASE, HEAD, BASE, SOURCE])
+    with pytest.raises(ValueError, match="pinned commit"):
+        release_build.draft_source(release, HEAD, intel_only=True)
+    with pytest.raises(ValueError, match="already has"):
+        release_build.draft_source(release, HEAD, intel_only=True)
+
+
+def test_deferred_intel_build_requires_strict_ci_on_the_original_source():
+    path = Path(__file__).parents[1] / "workflows/release.yml"
+    jobs = yaml.safe_load(path.read_text(encoding="utf8"))["jobs"]
+    check = next(step for step in jobs["prepare"]["steps"] if step.get("id") == "ci")
+    assert check["env"]["COMMIT_SHA"] == "${{ steps.validate.outputs.source_sha }}"
+    assert '&& [ -z "$INTEL_RELEASE_ID" ]' in check["run"]
+    for name, job in jobs.items():
+        if job.get("needs") == "prepare" and name != "build-and-sign-mac-intel":
+            assert "inputs['intel-release-id'] == ''" in job["if"]
+    assert (
+        "needs.build-and-sign-mac-intel.result == 'success'"
+        in jobs["publish-testpypi"]["if"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -181,15 +235,22 @@ def test_local_draft_needs_full_matrix_on_exact_commit(mocker):
     gh = mocker.patch("local_draft.output")
     with pytest.raises(ValueError, match="full CI matrix"):
         local_draft.create_draft("main", 987)
-    ci.assert_called_once_with(local_draft.REPO, "ci.yml", HEAD, 0, 0, full_matrix=True)
+    ci.assert_called_once_with(
+        local_draft.REPO, "ci.yml", HEAD, 0, 0, full_matrix=True, allow_intel_infra=True
+    )
     gh.assert_not_called()
 
 
 @pytest.mark.parametrize("optional", ["", "experimental-linux-arm-flatpak"])
-def test_local_draft_attaches_both_editions_for_each_platform(mocker, optional):
+@pytest.mark.parametrize("deferred", [False, True])
+def test_local_draft_attaches_both_editions_for_each_platform(
+    mocker, optional, deferred
+):
     mocker.patch("local_draft.load_run", return_value=("arm64", HEAD, TAG))
     mocker.patch("local_draft.resolve_commit", return_value=HEAD)
-    mocker.patch("local_draft.wait_for_ci", return_value=True)
+    mocker.patch(
+        "local_draft.wait_for_ci", return_value="defer-intel" if deferred else "passed"
+    )
     mocker.patch("local_draft.check_checkout")
     jobs = [
         dict(name=name, conclusion=status) for name, status in completed_jobs().items()
@@ -228,14 +289,16 @@ def test_local_draft_attaches_both_editions_for_each_platform(mocker, optional):
     assert "--generate-notes" not in command
     assert create.call_args.kwargs["input"] == "Pinned notes"
     names = {path.name for path in command if isinstance(path, Path)}
-    assert len(names) == 12 + bool(optional)
+    assert len(names) == 12 - 2 * deferred + bool(optional)
+    assert any("mac-intel" in name for name in names) != deferred
     assert (f"anki-{TAG}-linux-aarch64.flatpak" in names) == bool(optional)
     notes.assert_called_once_with(
         local_draft.REPO,
         TAG,
         HEAD,
-        {name for name in names if "-mac-apple." not in name},
+        names,
+        defer_intel=deferred,
     )
     assert all(name.startswith(f"anki-{TAG}-") for name in names)
-    assert sum("-portable-" in name for name in names) == 6
+    assert sum("-portable-" in name for name in names) == 6 - deferred
     assert f"anki-{TAG}-win-arm64.msi" in names

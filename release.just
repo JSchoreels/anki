@@ -10,7 +10,7 @@ notes version output draft-sha="":
 
 [private]
 check-draft-ci ref:
-    {{ python }} .github/scripts/wait_for_ci.py --repo JSchoreels/anki --commit "{{ ref }}" --full-matrix
+    {{ python }} .github/scripts/wait_for_ci.py --repo JSchoreels/anki --commit "{{ ref }}" --full-matrix --allow-intel-infra
 
 # Prepare a release: validate version, check CI, and update .version on the branch
 [arg("version", long)]
@@ -42,6 +42,14 @@ rebuild-draft draft-id ref="main" local-macos="false":
         -f version="{{ version }}" \
         -f rebuild-draft-id={{ quote(draft-id) }} \
         -f local-macos={{ local-macos }}
+
+# Build the missing Intel pair for a draft or release without changing it
+[arg("ref", long)]
+[arg("release-id", long)]
+build-intel release-id ref="main":
+    gh workflow run release.yml --repo JSchoreels/anki --ref {{ quote(ref) }} \
+        -f version="{{ version }}" \
+        -f intel-release-id={{ quote(release-id) }}
 
 # Build and verify the Mac packages for a numbered unsigned release workflow run
 [arg("run-id", long)]

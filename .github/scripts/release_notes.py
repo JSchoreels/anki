@@ -44,14 +44,25 @@ def latest_stable_tag(repo: str) -> str | None:
     return tag
 
 
-def downloads(root: str, tag: str, assets: set[str]) -> str:
+def downloads(
+    root: str, tag: str, assets: set[str] | None, *, defer_intel: bool = False
+) -> str:
     base = f"{root}/releases/download/{quote(tag, safe='')}"
     rows = [
         "| Platform | Processor | Installer (recommended) | Portable |",
         "| --- | --- | --- | --- |",
     ]
-    for platform in PLATFORMS.values():
+    for key, platform in PLATFORMS.items():
         installer, portable = platform.filenames(tag)
+        if key == "macos-intel" and defer_intel:
+            if assets and any(
+                name.endswith(("-mac-intel.zip", "-mac-intel.dmg")) for name in assets
+            ):
+                raise ValueError("Unexpected Mac Intel files in a deferred build")
+            rows.append("| macOS | Intel | Pending | Pending |")
+            continue
+        if assets is not None and not {installer, portable} <= assets:
+            raise ValueError(f"Missing installer or portable package for {key}")
         rows.append(
             f"| {platform.system} | {platform.processor} "
             f"| [Download `.{platform.installer}`]({base}/{quote(installer, safe='')}) "
@@ -61,7 +72,7 @@ def downloads(root: str, tag: str, assets: set[str]) -> str:
     bundles = [
         f"[{bundle.label}]({base}/{quote(bundle.filename, safe='')})"
         for bundle in linux_bundles(tag)
-        if bundle.filename in assets
+        if assets and bundle.filename in assets
     ]
     if bundles:
         table += "\n\n**Experimental Linux downloads** · " + " · ".join(bundles)
@@ -81,7 +92,12 @@ def downloads(root: str, tag: str, assets: set[str]) -> str:
 
 
 def draft_release_notes(
-    repo: str, tag: str, source: str, assets: set[str] | None = None
+    repo: str,
+    tag: str,
+    source: str,
+    assets: set[str] | None = None,
+    *,
+    defer_intel: bool = False,
 ) -> str:
     if not FULL_COMMIT_SHA.fullmatch(source):
         raise ValueError("Draft notes require the full build commit SHA")
@@ -116,7 +132,7 @@ def draft_release_notes(
     body = re.sub(
         r"(?m)^\*\*Full Changelog\*\*[: ].*$", "", f"{curated}\n{generated}"
     ).strip()
-    links = downloads(root, tag, assets or set())
+    links = downloads(root, tag, assets, defer_intel=defer_intel)
     return "\n\n".join(filter(None, (header, links, body, footer)))
 
 
@@ -126,16 +142,23 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--draft", nargs=2, metavar=("REPO", "SOURCE_SHA"))
     parser.add_argument("--assets", type=Path)
+    parser.add_argument("--defer-intel", action="store_true")
     args = parser.parse_args()
     try:
         if args.draft:
             repo, source = args.draft
             assets = (
-                {p.name for p in args.assets.iterdir() if p.is_file()}
+                {
+                    p.name
+                    for p in args.assets.iterdir()
+                    if p.is_file() and p.stat().st_size
+                }
                 if args.assets
-                else set()
+                else None
             )
-            notes = draft_release_notes(repo, args.version, source, assets)
+            notes = draft_release_notes(
+                repo, args.version, source, assets, defer_intel=args.defer_intel
+            )
         else:
             notes = extract_release_notes(
                 Path("RELEASE.md").read_text(encoding="utf-8"), args.version

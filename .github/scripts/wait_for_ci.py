@@ -7,13 +7,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
+
+from mac_intel import INTEL_CHECK, intel_outage
 
 RELEVANT_EVENTS = {"push", "workflow_dispatch"}
 FULL_COMMIT_SHA = re.compile(r"[0-9a-fA-F]{40}")
@@ -21,9 +24,15 @@ PLATFORM_CHECKS = {
     "check (linux)",
     "check (linux-arm)",
     "check (macos)",
-    "check (macos-intel)",
+    INTEL_CHECK,
     "check (windows)",
     "check (windows-arm)",
+}
+RELEASE_CHECKS = PLATFORM_CHECKS | {
+    "format",
+    "minilints",
+    "RWKV numerical regressions (ubuntu-24.04)",
+    "RWKV numerical regressions (macos-15)",
 }
 
 
@@ -60,7 +69,7 @@ def select_ci_run(
         if full_matrix and run_has_passed(run):
             jobs = fetch_ci_jobs(repo, run["databaseId"])
             passed = {job["name"] for job in jobs if job.get("conclusion") == "success"}
-            if not PLATFORM_CHECKS <= passed:
+            if not RELEASE_CHECKS <= passed:
                 continue
         return run
 
@@ -127,6 +136,21 @@ def describe_run(run: dict[str, Any] | None) -> str:
     return f"CI run {run.get('databaseId')} is {status}/{conclusion}: {url}"
 
 
+def only_intel_unavailable(repo: str, run_id: int) -> bool:
+    jobs = fetch_ci_jobs(repo, run_id)
+    passed = {job["name"] for job in jobs if job["conclusion"] == "success"}
+    if not RELEASE_CHECKS - {INTEL_CHECK} <= passed:
+        return False
+    unsuccessful = [
+        job for job in jobs if job["conclusion"] not in ("success", "skipped")
+    ]
+    return (
+        len(unsuccessful) == 1
+        and unsuccessful[0]["name"] == INTEL_CHECK
+        and intel_outage(repo, unsuccessful[0])
+    )
+
+
 def wait_for_ci(
     repo: str | None,
     workflow: str,
@@ -135,7 +159,8 @@ def wait_for_ci(
     poll_seconds: int,
     *,
     full_matrix: bool = False,
-) -> bool:
+    allow_intel_infra: bool = False,
+) -> Literal["passed", "defer-intel"] | None:
     deadline = time.monotonic() + timeout_seconds
     while True:
         runs = fetch_ci_runs(repo, workflow, commit)
@@ -147,15 +172,26 @@ def wait_for_ci(
                 "Dispatch the CI workflow for the release ref and try again.",
                 file=sys.stderr,
             )
-            return False
+            return None
 
         if run_has_passed(run):
             print(f"::notice::{describe_run(run)}")
-            return True
+            return "passed"
 
         if run_has_failed(run):
+            if (
+                allow_intel_infra
+                and full_matrix
+                and repo
+                and run["conclusion"] == "failure"
+                and only_intel_unavailable(repo, run["databaseId"])
+            ):
+                print(
+                    f"::warning::Mac Intel deferred due to infrastructure. {describe_run(run)}"
+                )
+                return "defer-intel"
             print(f"::error::{describe_run(run)}", file=sys.stderr)
-            return False
+            return None
 
         if time.monotonic() >= deadline:
             print(
@@ -163,7 +199,7 @@ def wait_for_ci(
                 f"{describe_run(run)}",
                 file=sys.stderr,
             )
-            return False
+            return None
 
         print(f"::notice::{describe_run(run)}; waiting {poll_seconds}s")
         time.sleep(poll_seconds)
@@ -175,20 +211,26 @@ def main() -> None:
     parser.add_argument("--workflow", default="ci.yml")
     parser.add_argument("--repo")
     parser.add_argument("--full-matrix", action="store_true")
+    parser.add_argument("--allow-intel-infra", action="store_true")
     parser.add_argument("--timeout-seconds", type=int, default=5400)
     parser.add_argument("--poll-seconds", type=int, default=30)
     args = parser.parse_args()
     commit = resolve_commit(args.repo, args.commit)
 
-    if not wait_for_ci(
+    result = wait_for_ci(
         repo=args.repo,
         workflow=args.workflow,
         commit=commit,
         timeout_seconds=args.timeout_seconds,
         poll_seconds=args.poll_seconds,
         full_matrix=args.full_matrix,
-    ):
+        allow_intel_infra=args.allow_intel_infra,
+    )
+    if not result:
         sys.exit(1)
+    if result == "defer-intel" and "GITHUB_OUTPUT" in os.environ:
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
+            print("defer_intel=true", file=out)
 
 
 if __name__ == "__main__":

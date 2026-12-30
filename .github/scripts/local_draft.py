@@ -13,17 +13,22 @@ from pathlib import Path
 from urllib.parse import quote
 
 from local_mac import REPO, check_checkout, load_run, verify_packages
+from mac_intel import defer_intel_build
 from release_assets import PLATFORMS, linux_bundles
 from release_build import output
 from release_notes import draft_release_notes
 from wait_for_ci import resolve_commit, wait_for_ci
 
 
-def remote_packages(arch: str, tag: str, jobs: dict[str, str]) -> dict[str, str]:
+def remote_packages(
+    arch: str, tag: str, jobs: dict[str, str], *, defer_intel: bool = False
+) -> dict[str, str]:
     local = "macos" if arch == "arm64" else "macos-intel"
     assets = {}
     for key, platform in PLATFORMS.items():
         job = platform.job
+        if key == "macos-intel" and defer_intel:
+            continue
         if key == local:
             if jobs.get(job) not in ("skipped", "cancelled"):
                 raise ValueError(f"{job} must have been skipped or cancelled")
@@ -48,9 +53,12 @@ def download_packages(run_id: int, assets: dict[str, str], work: Path) -> list[P
 
 def create_draft(ref: str, run_id: int) -> None:
     arch, head, tag = load_run(run_id)
-    if resolve_commit(REPO, ref) != head or not wait_for_ci(
-        REPO, "ci.yml", head, 0, 0, full_matrix=True
-    ):
+    if resolve_commit(REPO, ref) != head:
+        raise ValueError("Release ref does not match the build commit")
+    ci = wait_for_ci(
+        REPO, "ci.yml", head, 0, 0, full_matrix=True, allow_intel_infra=arch == "arm64"
+    )
+    if not ci:
         raise ValueError("The exact release commit needs a successful full CI matrix")
     run = json.loads(
         output(
@@ -60,7 +68,10 @@ def create_draft(ref: str, run_id: int) -> None:
     if run["status"] != "completed":
         raise ValueError("Wait for the release run to finish")
     jobs = {job["name"]: job["conclusion"] for job in run["jobs"]}
-    assets = remote_packages(arch, tag, jobs)
+    defer_intel = arch == "arm64" and (
+        defer_intel_build(REPO, run["jobs"]) or ci == "defer-intel"
+    )
+    assets = remote_packages(arch, tag, jobs, defer_intel=defer_intel)
     available = output(
         "gh",
         "api",
@@ -73,7 +84,8 @@ def create_draft(ref: str, run_id: int) -> None:
         if bundle.artifact in available:
             assets[bundle.artifact] = bundle.filename
     local = verify_packages(arch, tag)
-    notes = draft_release_notes(REPO, tag, head, set(assets.values()))
+    names = set(assets.values()).union(path.name for path in local)
+    notes = draft_release_notes(REPO, tag, head, names, defer_intel=defer_intel)
     with tempfile.TemporaryDirectory() as work:
         paths = download_packages(run_id, assets, Path(work))
         check_checkout(head)

@@ -54,11 +54,11 @@ unreleased section so the release notes remain current throughout development.
 ## Releases
 
 Run `just check` before preparing a draft or public release. Push the exact
-release commit and wait for all six platform checks in its CI matrix to pass.
-On `main`, use `just ci --branch main` to run the full matrix. Draft releases
-require a passing full matrix even when dispatched directly from GitHub. Use
-`just release::draft` for drafts so it can enforce this requirement before
-dispatch. If CI fails, fix the failure and rerun validation on the new commit.
+release commit and run the full CI matrix (`just ci --branch main` on main).
+Use `just release::draft`. Only unsigned desktop drafts may defer the Mac Intel
+pair when the release checks confirm a hosted runner outage. Require all other
+checks including both RWKV jobs. Build and test failures still block release.
+See `docs/releasing.md` for the exact conditions and Intel completion procedure.
 
 ## Quick iteration
 

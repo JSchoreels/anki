@@ -454,7 +454,8 @@ directly.
    test execution to two jobs each.
 3. **Before pushing or updating the installed app.** Run `just check` on the
    commit you will push or install. It includes the installer tests. For a
-   draft release, also require all six CI platform checks to pass on that commit.
+   draft release, run the full matrix on that commit. Only confirmed Mac Intel
+   infrastructure outages can defer Intel downloads in unsigned desktop drafts.
 
 ```sh
 just test-rust  # Rust

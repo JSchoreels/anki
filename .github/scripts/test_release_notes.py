@@ -4,7 +4,8 @@
 import re
 
 import pytest
-from release_notes import draft_release_notes, extract_release_notes
+from release_assets import PLATFORMS
+from release_notes import downloads, draft_release_notes, extract_release_notes
 
 
 def test_draft_notes_exclude_maintenance_and_older_releases() -> None:
@@ -66,6 +67,27 @@ BASE = "b" * 40
 HEAD = "a" * 40
 LINK = f"https://github.com/{REPO}/compare/{BASE}...{HEAD}"
 CHANGELOG = "## Unreleased\n\n- Review minimum for today."
+DESKTOP = {name for platform in PLATFORMS.values() for name in platform.filenames(TAG)}
+
+
+def test_pending_intel_has_no_dead_links():
+    installer, portable = PLATFORMS["macos-intel"].filenames(TAG)
+    assets = DESKTOP - {installer, portable}
+    notes = downloads("root", TAG, assets, defer_intel=True)
+    assert "mac-intel" not in notes
+    assert "| macOS | Intel | Pending | Pending |" in notes
+    assert notes.count("[Download") == 10
+    with pytest.raises(ValueError, match="macos-intel"):
+        downloads("root", TAG, assets)
+    with pytest.raises(ValueError, match="Unexpected Mac Intel"):
+        downloads("root", TAG, assets | {installer}, defer_intel=True)
+    with pytest.raises(ValueError, match="macos"):
+        downloads(
+            "root",
+            TAG,
+            assets - set(PLATFORMS["macos"].filenames(TAG)),
+            defer_intel=True,
+        )
 
 
 def test_draft_links_both_editions_for_each_processor_before_changes(mocker):
@@ -107,7 +129,7 @@ def test_draft_links_only_linux_bundles_available_for_this_build(mocker):
         f"anki-{PREVIOUS}-linux-x86_64.flatpak",
     }
 
-    notes = draft_release_notes(REPO, TAG, HEAD, assets)
+    notes = draft_release_notes(REPO, TAG, HEAD, DESKTOP | assets)
 
     assert "[AppImage (x86_64)]" in notes
     assert "[Flatpak (aarch64)]" in notes
