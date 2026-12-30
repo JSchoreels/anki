@@ -1624,6 +1624,31 @@ def test_invitation_actions_stay_accessible(invitation_mw, monkeypatch, height, 
             assert mw.pm.profile[campaign.REMINDER] > 0
 
 
+@pytest.mark.parametrize("height", [672, 1008])
+def test_invitation_fits_a_wide_campaign_id(invitation_mw, monkeypatch, height):
+    from aqt.qt import QRect, QToolButton
+
+    app, mw = invitation_mw
+    mw.col.set_config(campaign.COLLECTION_ID, CAMPAIGN_ID)
+    # Model a wider system font without depending on the host's font metrics.
+    mw.setStyleSheet("QWidget#campaignId { min-width: 710px; }")
+    avail = QRect(0, 0, 1280, height)
+    monkeypatch.setattr(
+        campaign.CampaignDialog, "_available_geometry", lambda self: avail
+    )
+
+    def inspect(dialog):
+        area = dialog.scroll_area
+        for expanded in (False, True):
+            dialog.findChild(QToolButton).setChecked(expanded)
+            app.processEvents()
+            assert avail.contains(dialog.frameGeometry())
+            assert area.viewport().width() >= 710
+            assert area.horizontalScrollBar().maximum() == 0
+
+    show_invitation(app, mw, inspect)
+
+
 def test_invitation_has_no_scrollbar_on_tall_screen(invitation_mw, monkeypatch):
     from aqt.qt import QRect, QToolButton
 

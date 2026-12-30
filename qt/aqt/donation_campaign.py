@@ -399,6 +399,8 @@ class CampaignDialog(QDialog):
         natural_w = max(
             self.minimumWidth(),
             self._footer.sizeHint().width(),
+            # The campaign ID and Copy button share a non-wrapping row.
+            self._body.minimumSizeHint().width(),
             min(self._body.sizeHint().width(), 540),
         )
         width = min(natural_w, max_client_w)
@@ -408,7 +410,7 @@ class CampaignDialog(QDialog):
         needs_scroll = body_h + footer_h > max_client_h
         self._divider.setVisible(needs_scroll)
         if needs_scroll:
-            sb_w = style.pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, self)
+            sb_w = self.scroll_area.verticalScrollBar().sizeHint().width()
             width = min(width + sb_w, max_client_w)
             target_h = max_client_h
         else:
