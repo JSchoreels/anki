@@ -414,7 +414,16 @@ class CampaignDialog(QDialog):
         else:
             target_h = body_h + footer_h
 
+        # A visible scrollbar can force an extra line of wrapping and keep
+        # itself visible. Let Qt lay out the text at full width first.
+        if not needs_scroll:
+            self.scroll_area.setVerticalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            )
         self.resize(width, target_h)
+        self.scroll_area.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
         total_w = width + frame_w
         total_h = target_h + frame_h
         if center:

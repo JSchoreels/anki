@@ -1239,16 +1239,29 @@ def test_upload_request_carries_the_public_sharing_header(
 CAMPAIGN_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 
 
-def show_invitation(app, mw, inspect):
-    "Opens the invitation, runs `inspect(dialog)`, then closes with Later."
+def show_invitation(app, mw, inspect, role=QDialogButtonBox.ButtonRole.RejectRole):
+    from PyQt6.QtTest import QTest
+
+    # Propagate failures to pytest outside the Qt callback, after closing the modal.
+    result = Future()
 
     def answer():
         dialog = app.activeModalWidget()
-        inspect(dialog)
-        next(b for b in dialog.buttons.buttons() if b.text() == "Later").click()
+        try:
+            inspect(dialog)
+            buttons = dialog.buttons
+            button = next(b for b in buttons.buttons() if buttons.buttonRole(b) == role)
+            QTest.mouseClick(button, campaign.Qt.MouseButton.LeftButton)
+            assert not dialog.isVisible()
+        except Exception as error:
+            dialog.reject()
+            result.set_exception(error)
+        else:
+            result.set_result(None)
 
     QTimer.singleShot(0, answer)
     campaign._invite(mw, campaign.Campaign(REQUEST_URL, None))
+    result.result(timeout=0)
 
 
 @pytest.fixture
@@ -1545,49 +1558,70 @@ def test_campaign_requests_ignore_netrc_logins_after_redirects(
     ]
 
 
-def test_invitation_fits_and_scrolls_on_short_screen(invitation_mw, monkeypatch):
-    from aqt.qt import QRect, Qt, QToolButton
+@pytest.mark.parametrize("height", [672, 1008])
+@pytest.mark.parametrize(
+    "role",
+    [
+        QDialogButtonBox.ButtonRole.AcceptRole,
+        QDialogButtonBox.ButtonRole.ActionRole,
+        QDialogButtonBox.ButtonRole.RejectRole,
+    ],
+)
+def test_invitation_actions_stay_accessible(invitation_mw, monkeypatch, height, role):
+    from aqt.qt import QRect, QToolButton
 
     app, mw = invitation_mw
     mw.col.set_config(campaign.COLLECTION_ID, CAMPAIGN_ID)
-    # Typical 1920x1080 display at 150% DPI scaling with a 48px taskbar.
-    avail = QRect(0, 0, 1280, 672)
+    prepare = Mock()
+    monkeypatch.setattr(transfer, "prepare", prepare)
+    # 1920x1080 with the taskbar excluded, at 150% and 100% scaling.
+    avail = QRect(0, 0, 1280 if height == 672 else 1920, height)
     monkeypatch.setattr(
         campaign.CampaignDialog, "_available_geometry", lambda self: avail
     )
 
     def inspect(dialog):
         app.processEvents()
-        frame = dialog.frameGeometry()
-        assert avail.contains(frame)
-        assert (
-            dialog.scroll_area.horizontalScrollBarPolicy()
-            == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
-        scrollbar = dialog.scroll_area.verticalScrollBar()
-        assert scrollbar.maximum() > 0
-        assert not dialog.scroll_area.isAncestorOf(dialog.buttons)
-        assert dialog.buttons.isVisible()
-        buttons_rect = dialog.buttons.geometry()
-        buttons_top_left = dialog.buttons.parentWidget().mapTo(
-            dialog, buttons_rect.topLeft()
-        )
-        buttons_bottom_right = dialog.buttons.parentWidget().mapTo(
-            dialog, buttons_rect.bottomRight()
-        )
-        assert dialog.rect().contains(buttons_top_left)
-        assert dialog.rect().contains(buttons_bottom_right)
-
-        # Expanding "How uploads work" must keep the dialog inside the screen.
+        assert avail.contains(dialog.frameGeometry())
+        area = dialog.scroll_area
+        scrollbar = area.verticalScrollBar()
         collapsed_max = scrollbar.maximum()
-        toggle = dialog.findChild(QToolButton)
-        assert toggle is not None
-        toggle.click()
+        assert not area.isAncestorOf(dialog.buttons)
+        dialog.findChild(QToolButton).click()
         app.processEvents()
         assert avail.contains(dialog.frameGeometry())
-        assert scrollbar.maximum() > collapsed_max
+        if height == 672:
+            assert collapsed_max > 0
+            assert scrollbar.maximum() > collapsed_max
+        assert area.horizontalScrollBar().maximum() == 0
+        buttons = dialog.buttons.buttons()
+        assert len(buttons) == 3
+        positions = [b.mapToGlobal(b.rect().topLeft()) for b in buttons]
+        scrollbar.setValue(scrollbar.maximum())
+        app.processEvents()
+        row = dialog.findChild(QWidget, "campaignId")
+        assert (
+            area.viewport()
+            .rect()
+            .contains(row.mapTo(area.viewport(), row.rect().bottomLeft()))
+        )
+        for button, pos in zip(buttons, positions, strict=True):
+            assert button.mapToGlobal(button.rect().topLeft()) == pos
+            assert avail.contains(QRect(pos, button.size()))
+            assert button.isVisible() and button.isEnabled()
+            assert (
+                dialog.childAt(button.mapTo(dialog, button.rect().center())) is button
+            )
 
-    show_invitation(app, mw, inspect)
+    show_invitation(app, mw, inspect, role)
+    if role == QDialogButtonBox.ButtonRole.AcceptRole:
+        prepare.assert_called_once_with(mw, automatic=False)
+    else:
+        prepare.assert_not_called()
+        if role == QDialogButtonBox.ButtonRole.ActionRole:
+            assert mw.pm.profile[campaign.REMINDER] is None
+        else:
+            assert mw.pm.profile[campaign.REMINDER] > 0
 
 
 def test_invitation_has_no_scrollbar_on_tall_screen(invitation_mw, monkeypatch):

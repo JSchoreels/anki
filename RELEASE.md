@@ -50,6 +50,7 @@ repeated here unless they materially affect a fork feature.
 
 #### Fixes
 
+- **Anki-RWKV data campaign.** On smaller screens or at high display scaling, you can now scroll through the invitation while all three actions stay visible. Thanks to [@AkihaZhang](https://github.com/AkihaZhang) for the fix in [#49](https://github.com/JSchoreels/anki/pull/49).
 - **Browser.** Leave **Preferences → Editing → Default search text** blank to open the current deck with an empty search field. Set it to `deck:current` to keep the deck filter visible as you type.
 - **RWKV-Instant.** With **New/review order** set to **Show after reviews**, new cards now wait until you finish all reviews, including those added to meet the daily minimum. The deck list also counts those reviews correctly after you study new cards.
 - **Deck Options.** Switching back to FSRS-6 or clearing its parameters now keeps scheduling on FSRS-6. Your saved FSRS-7 parameters remain available if you switch back.
