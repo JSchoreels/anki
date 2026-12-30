@@ -1543,3 +1543,99 @@ def test_campaign_requests_ignore_netrc_logins_after_redirects(
         # Requests still strips credentials sent to another host.
         None,
     ]
+
+
+def test_invitation_fits_and_scrolls_on_short_screen(invitation_mw, monkeypatch):
+    from aqt.qt import QRect, Qt, QToolButton
+
+    app, mw = invitation_mw
+    mw.col.set_config(campaign.COLLECTION_ID, CAMPAIGN_ID)
+    # Typical 1920x1080 display at 150% DPI scaling with a 48px taskbar.
+    avail = QRect(0, 0, 1280, 672)
+    monkeypatch.setattr(
+        campaign.CampaignDialog, "_available_geometry", lambda self: avail
+    )
+
+    def inspect(dialog):
+        app.processEvents()
+        frame = dialog.frameGeometry()
+        assert avail.contains(frame)
+        assert (
+            dialog.scroll_area.horizontalScrollBarPolicy()
+            == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        scrollbar = dialog.scroll_area.verticalScrollBar()
+        assert scrollbar.maximum() > 0
+        assert not dialog.scroll_area.isAncestorOf(dialog.buttons)
+        assert dialog.buttons.isVisible()
+        buttons_rect = dialog.buttons.geometry()
+        buttons_top_left = dialog.buttons.parentWidget().mapTo(
+            dialog, buttons_rect.topLeft()
+        )
+        buttons_bottom_right = dialog.buttons.parentWidget().mapTo(
+            dialog, buttons_rect.bottomRight()
+        )
+        assert dialog.rect().contains(buttons_top_left)
+        assert dialog.rect().contains(buttons_bottom_right)
+
+        # Expanding "How uploads work" must keep the dialog inside the screen.
+        collapsed_max = scrollbar.maximum()
+        toggle = dialog.findChild(QToolButton)
+        assert toggle is not None
+        toggle.click()
+        app.processEvents()
+        assert avail.contains(dialog.frameGeometry())
+        assert scrollbar.maximum() > collapsed_max
+
+    show_invitation(app, mw, inspect)
+
+
+def test_invitation_has_no_scrollbar_on_tall_screen(invitation_mw, monkeypatch):
+    from aqt.qt import QRect, QToolButton
+
+    app, mw = invitation_mw
+    avail = QRect(0, 0, 1920, 1400)
+    monkeypatch.setattr(
+        campaign.CampaignDialog, "_available_geometry", lambda self: avail
+    )
+
+    def inspect(dialog):
+        app.processEvents()
+        assert avail.contains(dialog.frameGeometry())
+        scrollbar = dialog.scroll_area.verticalScrollBar()
+        assert scrollbar.maximum() == 0
+        collapsed_height = dialog.height()
+
+        toggle = dialog.findChild(QToolButton)
+        assert toggle is not None
+        toggle.click()
+        app.processEvents()
+        assert avail.contains(dialog.frameGeometry())
+        assert dialog.height() > collapsed_height
+        assert scrollbar.maximum() == 0
+
+    show_invitation(app, mw, inspect)
+
+
+def test_short_campaign_dialog_stays_compact(invitation_mw, monkeypatch):
+    from aqt.qt import QRect
+
+    app, mw = invitation_mw
+    avail = QRect(0, 0, 1280, 672)
+    monkeypatch.setattr(
+        campaign.CampaignDialog, "_available_geometry", lambda self: avail
+    )
+
+    dialog = campaign.CampaignDialog(
+        mw,
+        mw.col.tr.qt_misc_campaign_large_monthly_consent(),
+        mw.col.tr.qt_misc_campaign_upload(),
+    )
+    try:
+        dialog.show()
+        app.processEvents()
+        assert avail.contains(dialog.frameGeometry())
+        assert dialog.height() < 350
+        assert dialog.scroll_area.verticalScrollBar().maximum() == 0
+    finally:
+        dialog.close()

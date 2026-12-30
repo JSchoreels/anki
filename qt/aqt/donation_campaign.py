@@ -28,6 +28,10 @@ from aqt.qt import (
     QLabel,
     QLocale,
     QPushButton,
+    QRect,
+    QScrollArea,
+    QShowEvent,
+    QStyle,
     Qt,
     QToolButton,
     QVBoxLayout,
@@ -286,25 +290,156 @@ class CampaignDialog(QDialog):
     def __init__(self, mw: AnkiQt, body: str, action: str) -> None:
         super().__init__(mw)
         self.mw = mw
+        self._fitted_on_show = False
         self.setWindowTitle(tr.qt_misc_campaign_title())
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.content = QVBoxLayout(self)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(0)
+        self.scroll_area = QScrollArea(self)
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.scroll_area.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        if (viewport := self.scroll_area.viewport()) is not None:
+            viewport.setAutoFillBackground(False)
+        self._body = QWidget(self.scroll_area)
+        self._body.setAutoFillBackground(False)
+        self.content = QVBoxLayout(self._body)
         self.instructions = QLabel(body)
         self.instructions.setWordWrap(True)
         self.instructions.setOpenExternalLinks(True)
         self.content.addWidget(self.instructions)
-        self.buttons = QDialogButtonBox(self)
+        self.scroll_area.setWidget(self._body)
+        self._layout.addWidget(self.scroll_area, 1)
+        self._divider = QFrame(self)
+        self._divider.setFrameShape(QFrame.Shape.HLine)
+        self._divider.setFrameShadow(QFrame.Shadow.Sunken)
+        self._divider.hide()
+        self._layout.addWidget(self._divider)
+        self._footer = QWidget(self)
+        self._footer_layout = QVBoxLayout(self._footer)
+        self.buttons = QDialogButtonBox(self._footer)
         role = QDialogButtonBox.ButtonRole
         self.proceed = self.buttons.addButton(action, role.AcceptRole)
         stop = self.buttons.addButton(tr.qt_misc_campaign_stop(), role.ActionRole)
         later = self.buttons.addButton(tr.qt_misc_campaign_later(), role.RejectRole)
         later.setDefault(True)
+        self._footer_layout.addWidget(self.buttons)
+        self._layout.addWidget(self._footer)
         qconnect(self.buttons.accepted, self.accept)
         qconnect(self.buttons.rejected, self.reject)
         qconnect(stop.clicked, lambda: self.done(self.STOP_REMINDERS))
 
+    def _body_height_for_width(self, width: int) -> int:
+        if self._body.hasHeightForWidth():
+            return max(0, self._body.heightForWidth(width))
+        return self._body.sizeHint().height()
+
+    def _available_geometry(self) -> QRect | None:
+        screen = self.screen()
+        if screen is None and isinstance(self.mw, QWidget):
+            screen = self.mw.screen()
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        return screen.availableGeometry() if screen is not None else None
+
+    def fit_to_screen(self, *, center: bool = False) -> None:
+        margins = self.content.contentsMargins()
+        self._footer_layout.setContentsMargins(
+            margins.left(), 12, margins.right(), margins.bottom()
+        )
+        self.content.invalidate()
+        self.content.activate()
+        self._footer_layout.invalidate()
+        self._footer_layout.activate()
+
+        avail = self._available_geometry()
+        if avail is None:
+            self.adjustSize()
+            return
+
+        style = self.style()
+        if (
+            self.isVisible()
+            and self.frameGeometry().height() > self.geometry().height()
+        ):
+            frame_w = max(0, self.frameGeometry().width() - self.geometry().width())
+            frame_h = max(0, self.frameGeometry().height() - self.geometry().height())
+        else:
+            frame_w = max(
+                0,
+                2
+                * style.pixelMetric(
+                    QStyle.PixelMetric.PM_DefaultFrameWidth, None, self
+                ),
+            )
+            frame_h = max(
+                40,
+                style.pixelMetric(QStyle.PixelMetric.PM_TitleBarHeight, None, self)
+                + 2
+                * style.pixelMetric(
+                    QStyle.PixelMetric.PM_DefaultFrameWidth, None, self
+                ),
+            )
+
+        margin = 16
+        max_client_w = max(200, avail.width() - frame_w - margin)
+        raw_max_h = avail.height() - frame_h
+        max_client_h = (
+            max(200, raw_max_h - margin) if raw_max_h >= 200 else max(100, raw_max_h)
+        )
+
+        if self.minimumWidth() > max_client_w:
+            self.setMinimumWidth(max_client_w)
+        natural_w = max(
+            self.minimumWidth(),
+            self._footer.sizeHint().width(),
+            min(self._body.sizeHint().width(), 540),
+        )
+        width = min(natural_w, max_client_w)
+
+        body_h = self._body_height_for_width(width)
+        footer_h = self._footer.sizeHint().height()
+        needs_scroll = body_h + footer_h > max_client_h
+        self._divider.setVisible(needs_scroll)
+        if needs_scroll:
+            sb_w = style.pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, self)
+            width = min(width + sb_w, max_client_w)
+            target_h = max_client_h
+        else:
+            target_h = body_h + footer_h
+
+        self.resize(width, target_h)
+        total_w = width + frame_w
+        total_h = target_h + frame_h
+        if center:
+            anchor = (
+                self.mw.frameGeometry()
+                if isinstance(self.mw, QWidget) and self.mw.isVisible()
+                else avail
+            )
+            x = anchor.x() + (anchor.width() - total_w) // 2
+            y = anchor.y() + (anchor.height() - total_h) // 2
+        else:
+            pos = self.frameGeometry().topLeft()
+            x, y = pos.x(), pos.y()
+        x = max(avail.left(), min(x, avail.right() - total_w + 1))
+        y = max(avail.top(), min(y, avail.bottom() - total_h + 1))
+        self.move(x, y)
+
+    def showEvent(self, event: QShowEvent | None) -> None:
+        super().showEvent(event)
+        if not self._fitted_on_show:
+            self._fitted_on_show = True
+            self.fit_to_screen(center=True)
+
     def ask(self) -> bool:
-        self.content.addWidget(self.buttons)
+        self.fit_to_screen(center=True)
         profile = self.mw.pm.profile
         result = self.exec()
         if self.mw.pm.profile is not profile:
@@ -400,7 +535,7 @@ def _invite(mw: AnkiQt, campaign: Campaign) -> None:
             Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
         )
         disclosure.setVisible(expanded)
-        dialog.adjustSize()
+        dialog.fit_to_screen()
 
     qconnect(transfer.toggled, toggle_transfer)
     details.addWidget(disclosure)
