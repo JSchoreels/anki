@@ -823,11 +823,8 @@ impl RwkvInference {
                     "forecast study deck has no preset",
                 )
             })?;
-        // Mirrors QueueSortOptions::new_cards_ignore_minimum_reviews.
-        let new_cards_ignore_minimum_reviews = study_preset.inner.rwkv_review_instant_order_enabled
-            && study_preset
-                .inner
-                .rwkv_review_new_cards_ignore_minimum_reviews;
+        let reserve_new_before_minimum =
+            study_preset.reserve_new_before_minimum(config.new_cards_ignore_review_limit);
         let score_new = matches!(
             study_preset.inner.new_card_gather_priority(),
             NewCardGatherPriority::AscendingRetrievability
@@ -944,7 +941,7 @@ impl RwkvInference {
             let mut new_order: Option<Vec<usize>> = None;
             let policy_at = |answers: u32| InstantReviewPolicy {
                 study_deck_id: DeckId(config.study_deck_id),
-                new_cards_ignore_minimum_reviews,
+                reserve_new_before_minimum,
                 min_intervening: config.min_intervening_reviews,
                 min_elapsed_seconds: config.min_elapsed_secs,
                 order: config.review_order,
@@ -1171,11 +1168,6 @@ impl RwkvInference {
                     .into_iter()
                     .map(|index| reviews[index])
                     .collect::<Vec<_>>();
-                let minimum_queue = queues
-                    .minimum_review
-                    .into_iter()
-                    .map(|index| reviews[index])
-                    .collect::<Vec<_>>();
                 let new_queue = queues
                     .new
                     .into_iter()
@@ -1183,8 +1175,7 @@ impl RwkvInference {
                     .collect::<Vec<_>>();
                 let main = main_queue(
                     MainQueueParts {
-                        due: review_queue,
-                        minimum: minimum_queue,
+                        reviews: review_queue,
                         day_learning: day_queue,
                         new: new_queue,
                     },
@@ -1607,18 +1598,13 @@ fn queue_slot(queue: i32) -> Option<usize> {
 
 /// Queue entries before the intraday-learning mix.
 struct MainQueueParts {
-    /// Due reviews, plus minimum reviews unless new cards ignore the minimum.
-    due: Vec<usize>,
-    /// Reviews pulled only to reach the daily minimum when new cards ignore it.
-    minimum: Vec<usize>,
+    reviews: Vec<usize>,
     day_learning: Vec<usize>,
     new: Vec<usize>,
 }
 
-/// Mirrors the live builder: interday learning mixed into due reviews, new
-/// cards mixed into that (resuming the session's mix progress), then the
-/// reviews pulled only for the daily minimum. Mix progress counts every
-/// answered review and interday-learning card, as the live queue does.
+/// Mix interday learning into all selected reviews, then mix in new cards
+/// using the session's progress, just like the live queue.
 fn main_queue(
     parts: MainQueueParts,
     interday_mix: ReviewMix,
@@ -1626,10 +1612,8 @@ fn main_queue(
     main_answered: usize,
     new_answered: usize,
 ) -> Vec<usize> {
-    let main = mix_queues(parts.due, parts.day_learning, interday_mix, 0, 0);
-    let mut main = mix_queues(main, parts.new, new_mix, main_answered, new_answered);
-    main.extend(parts.minimum);
-    main
+    let main = mix_queues(parts.reviews, parts.day_learning, interday_mix, 0, 0);
+    mix_queues(main, parts.new, new_mix, main_answered, new_answered)
 }
 
 fn mix_queues(
@@ -1873,14 +1857,11 @@ mod tests {
     }
 
     #[test]
-    fn minimum_reviews_follow_new_cards_whatever_the_new_mix() {
-        // 1, 2 = due reviews; 10 = interday learning; 20, 21 = new cards;
-        // 30, 31 = reviews pulled only for the daily minimum.
+    fn new_card_order_applies_to_every_review_and_interday_learning() {
         let queue = |new_mix| {
             main_queue(
                 MainQueueParts {
-                    due: vec![1, 2],
-                    minimum: vec![30, 31],
+                    reviews: vec![1, 2, 30, 31],
                     day_learning: vec![10],
                     new: vec![20, 21],
                 },
@@ -1892,54 +1873,34 @@ mod tests {
         };
         assert_eq!(
             queue(ReviewMix::BeforeReviews),
-            vec![20, 21, 1, 2, 10, 30, 31]
+            vec![20, 21, 1, 2, 30, 31, 10]
         );
         assert_eq!(
             queue(ReviewMix::AfterReviews),
-            vec![1, 2, 10, 20, 21, 30, 31]
+            vec![1, 2, 30, 31, 10, 20, 21]
         );
-        // New cards spread over due reviews and interday learning only.
-        let mixed = queue(ReviewMix::MixWithReviews);
         assert_eq!(
-            mixed,
-            Intersperser::new(vec![1, 2, 10].into_iter(), vec![20, 21].into_iter())
-                .chain([30, 31])
-                .collect::<Vec<_>>()
+            queue(ReviewMix::MixWithReviews),
+            vec![1, 2, 20, 30, 31, 21, 10]
         );
-        assert_eq!(&mixed[5..], &[30, 31]);
     }
 
     #[test]
-    fn main_queue_without_minimum_reviews_matches_the_previous_mix() {
-        for new_mix in [
-            ReviewMix::BeforeReviews,
-            ReviewMix::AfterReviews,
-            ReviewMix::MixWithReviews,
-        ] {
-            let parts = || MainQueueParts {
-                due: vec![1, 2, 3, 4],
-                minimum: Vec::new(),
-                day_learning: vec![10],
-                new: vec![20, 21],
-            };
-            let previous = mix_queues(
-                mix_queues(
-                    parts().due,
-                    parts().day_learning,
-                    ReviewMix::MixWithReviews,
-                    0,
-                    0,
-                ),
-                parts().new,
-                new_mix,
+    fn main_queue_resumes_the_new_card_mix_after_a_refresh() {
+        assert_eq!(
+            main_queue(
+                MainQueueParts {
+                    reviews: vec![1, 2, 3, 4],
+                    day_learning: vec![10],
+                    new: vec![20, 21],
+                },
+                ReviewMix::MixWithReviews,
+                ReviewMix::MixWithReviews,
                 2,
                 1,
-            );
-            assert_eq!(
-                main_queue(parts(), ReviewMix::MixWithReviews, new_mix, 2, 1),
-                previous
-            );
-        }
+            ),
+            vec![1, 2, 20, 10, 3, 21, 4]
+        );
     }
 
     #[test]

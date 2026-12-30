@@ -68,14 +68,11 @@ impl QueueBuilder {
             } else {
                 None
             };
-            // With the option on, new cards take their share of the daily
-            // limits before reviews pulled only to reach the minimum.
-            let new_first = self.context.sort_options.new_cards_ignore_minimum_reviews();
-            if new_first {
+            if self.reserve_new_before_minimum {
                 self.gather_new_cards(col)?;
             }
             self.finish_rwkv_review_gather(col, tail)?;
-            if !new_first {
+            if !self.reserve_new_before_minimum {
                 self.gather_new_cards(col)?;
             }
             return Ok(());
@@ -549,7 +546,9 @@ impl QueueBuilder {
 
     fn add_minimum_review(&mut self, card: DueCard) -> Result<()> {
         if self.add_rwkv_review_card(card)? {
-            self.minimum_review_ids.insert(card.id);
+            if let Some(trace) = &mut self.preview {
+                trace.minimum_review_ids.insert(card.id);
+            }
         }
         Ok(())
     }
@@ -895,7 +894,7 @@ impl QueueBuilder {
             }
             return Ok(false);
         }
-        if self.context.sort_options.new_cards_ignore_minimum_reviews() {
+        if self.reserve_new_before_minimum {
             // Minimum pulls are gathered after new cards, so they must only use
             // the review capacity that new cards leave.
             self.limits.reserve_new_card(deck)?;

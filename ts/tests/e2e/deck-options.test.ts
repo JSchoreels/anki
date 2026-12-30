@@ -93,6 +93,13 @@ test("Daily Limits holds the RWKV-Instant minimum and saves new cards ignoring i
     await expect(ignore).toBeEnabled();
     await expect(ignore).not.toBeChecked();
     await ignore.check();
+    const ignoreLimit = limits.getByRole("checkbox", { name: "New cards ignore review limit" });
+    await ignoreLimit.check();
+    await expect(ignore).toBeDisabled();
+    await expect(ignore).toBeChecked();
+    await ignoreLimit.uncheck();
+    await expect(ignore).toBeEnabled();
+    await expect(ignore).toBeChecked();
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(() => saved?.rwkvReviewNewCardsIgnoreMinimumReviews).toBe(true);
     expect(saved?.rwkvReviewMinimumReviewsPerDay).toBe(30);

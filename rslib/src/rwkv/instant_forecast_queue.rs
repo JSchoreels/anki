@@ -39,10 +39,7 @@ pub(super) struct InstantCandidate {
 #[derive(Clone, Copy)]
 pub(super) struct InstantReviewPolicy {
     pub study_deck_id: DeckId,
-    /// The study preset's "New cards ignore minimum reviews" with Instant on:
-    /// new cards are selected before minimum reviews, which are returned
-    /// separately.
-    pub new_cards_ignore_minimum_reviews: bool,
+    pub reserve_new_before_minimum: bool,
     pub min_intervening: u32,
     pub min_elapsed_seconds: u32,
     pub order: ReviewCardOrder,
@@ -52,11 +49,8 @@ pub(super) struct InstantReviewPolicy {
 
 pub(super) struct InstantStudyCandidates {
     pub learning: Vec<usize>,
-    /// Due reviews, plus minimum reviews unless new cards ignore the minimum.
+    /// Due and minimum reviews together, sorted in review order.
     pub review: Vec<usize>,
-    /// Reviews pulled only to reach the daily minimum when new cards ignore
-    /// it, in review order; empty otherwise.
-    pub minimum_review: Vec<usize>,
     pub new: Vec<usize>,
     pub precomputed_allowed: bool,
 }
@@ -92,17 +86,18 @@ pub(super) fn instant_review_candidates(
     new_cards_ignore_review_limit: bool,
     policy: InstantReviewPolicy,
 ) -> io::Result<Vec<usize>> {
-    if decks.is_empty() {
-        return Err(invalid("Instant forecast has no study deck"));
-    }
-    let mut limits = LimitTreeMap::build(
+    Ok(instant_study_candidates(
+        cards,
+        &[],
+        &[],
+        None,
         decks,
         configs,
         today,
         new_cards_ignore_review_limit,
-        policy.study_deck_id,
-    );
-    select_reviews(cards, decks, configs, &mut limits, policy)
+        policy,
+    )?
+    .review)
 }
 
 /// Build the queues in the same limit-reservation order as Anki: interday
@@ -170,27 +165,21 @@ pub(super) fn instant_study_candidates(
     let order = ReviewOrder::new(reviews, decks, policy);
     let (eligible, above_target) = classify_reviews(reviews, policy);
     let mut review = reserve_due_reviews(reviews, eligible, &order, decks, configs, &mut limits)?;
-    let new;
-    let mut minimum_review = Vec::new();
-    if policy.new_cards_ignore_minimum_reviews {
-        // Like the live queue: new cards take their share of the daily limits
-        // before reviews pulled only to reach the minimum, and those minimum
-        // reviews are returned separately so they can be queued last.
+    let mut new = Vec::new();
+    if policy.reserve_new_before_minimum {
         new = select_new_cards(new_decks, &mut limits)?;
-        minimum_review = pull_minimum_reviews(reviews, above_target, decks, configs, &mut limits)?;
-        minimum_review.sort_by(|left, right| order.cmp(left, right));
-    } else {
-        let pulled = pull_minimum_reviews(reviews, above_target, decks, configs, &mut limits)?;
-        if !pulled.is_empty() {
-            review.extend(pulled);
-            review.sort_by(|left, right| order.cmp(left, right));
-        }
+    }
+    let pulled = pull_minimum_reviews(reviews, above_target, decks, configs, &mut limits)?;
+    if !pulled.is_empty() {
+        review.extend(pulled);
+        review.sort_by(|left, right| order.cmp(left, right));
+    }
+    if !policy.reserve_new_before_minimum {
         new = select_new_cards(new_decks, &mut limits)?;
     }
     Ok(InstantStudyCandidates {
         learning,
         review,
-        minimum_review,
         new,
         precomputed_allowed,
     })
@@ -214,29 +203,6 @@ fn select_new_cards(new_decks: &[i64], limits: &mut LimitTreeMap) -> io::Result<
         }
     }
     Ok(new)
-}
-
-/// Due and minimum reviews together, sorted in review order.
-#[cfg(test)]
-fn select_reviews(
-    cards: &[InstantCandidate],
-    decks: &[Deck],
-    configs: &HashMap<DeckConfigId, DeckConfig>,
-    limits: &mut LimitTreeMap,
-    policy: InstantReviewPolicy,
-) -> io::Result<Vec<usize>> {
-    let order = ReviewOrder::new(cards, decks, policy);
-    let (eligible, above_target) = classify_reviews(cards, policy);
-    let mut selected = reserve_due_reviews(cards, eligible, &order, decks, configs, limits)?;
-    selected.extend(pull_minimum_reviews(
-        cards,
-        above_target,
-        decks,
-        configs,
-        limits,
-    )?);
-    selected.sort_by(|left, right| order.cmp(left, right));
-    Ok(selected)
 }
 
 /// Splits reviews into those RWKV considers due and those only blocked by
@@ -505,7 +471,7 @@ mod tests {
     fn policy() -> InstantReviewPolicy {
         InstantReviewPolicy {
             study_deck_id: DeckId(1),
-            new_cards_ignore_minimum_reviews: false,
+            reserve_new_before_minimum: false,
             min_intervening: 5,
             min_elapsed_seconds: 30,
             order: ReviewCardOrder::RetrievabilityAscending,
@@ -926,33 +892,31 @@ mod tests {
             card(5, 1, 0.94),
         ];
         let mut ignore = policy();
-        ignore.new_cards_ignore_minimum_reviews = true;
+        ignore.reserve_new_before_minimum = true;
 
         // Off: the minimum fills the review limit, leaving nothing for new
         // cards.
         let off = study(&reviews, &[1, 1], &configs, false, policy());
         assert_eq!(off.review, vec![0, 1, 2, 3]);
-        assert!(off.minimum_review.is_empty());
         assert!(off.new.is_empty());
 
         // On: new cards take their share first; the minimum fills only the
         // one slot left.
         let on = study(&reviews, &[1, 1], &configs, false, ignore);
-        assert_eq!(on.review, vec![0]);
+        assert_eq!(on.review, vec![0, 1]);
         assert_eq!(on.new, vec![0, 1]);
-        assert_eq!(on.minimum_review, vec![1]);
 
         // With three new cards no capacity remains for the minimum.
         let on = study(&reviews, &[1, 1, 1], &configs, false, ignore);
         assert_eq!(on.review, vec![0]);
         assert_eq!(on.new, vec![0, 1, 2]);
-        assert!(on.minimum_review.is_empty());
     }
 
     #[test]
-    fn minimum_reviews_are_returned_separately_when_new_cards_ignore_it() {
+    fn minimum_reviews_share_the_configured_order_with_due_reviews() {
         let mut preset = config(1, 4, 20);
         preset.inner.new_per_day = 3;
+        preset.inner.rwkv_review_new_cards_ignore_minimum_reviews = true;
         let configs = HashMap::from([(DeckConfigId(1), preset)]);
         let reviews = [
             card(1, 1, 0.70),
@@ -961,46 +925,20 @@ mod tests {
             card(4, 1, 0.93),
             card(5, 1, 0.92),
         ];
-        for order in [
-            ReviewCardOrder::RetrievabilityAscending,
-            ReviewCardOrder::RetrievabilityDescending,
-            ReviewCardOrder::Day,
+        // The two lowest above-target cards (3, 4) join the due reviews (0, 2).
+        for (order, expected) in [
+            (ReviewCardOrder::RetrievabilityAscending, [2, 0, 4, 3]),
+            (ReviewCardOrder::RetrievabilityDescending, [3, 4, 0, 2]),
+            (ReviewCardOrder::Day, [0, 2, 3, 4]),
         ] {
-            for new_cards_ignore_review_limit in [false, true] {
-                let mut off_policy = policy();
-                off_policy.order = order;
-                let mut on_policy = off_policy;
-                on_policy.new_cards_ignore_minimum_reviews = true;
-                let off = study(
-                    &reviews,
-                    &[1, 1, 1],
-                    &configs,
-                    new_cards_ignore_review_limit,
-                    off_policy,
-                );
-                let on = study(
-                    &reviews,
-                    &[1, 1, 1],
-                    &configs,
-                    new_cards_ignore_review_limit,
-                    on_policy,
-                );
-                let order = ReviewOrder::new(&reviews, &[deck(1, "Parent", 1)], off_policy);
-                let mut due = vec![0, 2];
-                due.sort_by(|a, b| order.cmp(a, b));
-                // The two lowest above-target cards fill the minimum; new
-                // cards never count toward it.
-                let mut minimum = vec![3, 4];
-                minimum.sort_by(|a, b| order.cmp(a, b));
-                assert_eq!(on.review, due);
-                assert_eq!(on.minimum_review, minimum);
-                assert_eq!(on.new, vec![0, 1, 2]);
-                assert_eq!(off.new, on.new);
-                assert!(off.minimum_review.is_empty());
-                let mut combined = due.clone();
-                combined.extend(&minimum);
-                combined.sort_by(|a, b| order.cmp(a, b));
-                assert_eq!(off.review, combined);
+            for ignore_limit in [false, true] {
+                let mut policy = policy();
+                policy.order = order;
+                policy.reserve_new_before_minimum =
+                    configs[&DeckConfigId(1)].reserve_new_before_minimum(ignore_limit);
+                let queue = study(&reviews, &[1, 1, 1], &configs, ignore_limit, policy);
+                assert_eq!(queue.review, expected);
+                assert_eq!(queue.new, vec![0, 1, 2]);
             }
         }
     }

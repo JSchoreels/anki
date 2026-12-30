@@ -210,7 +210,7 @@
             $config.rwkvReviewInstantOrderEnabled || !rwkvSettingKeys.includes(key),
     );
     $: helpSections = settingKeys.map((key) => settings[key]) as HelpItem[];
-    $: minimumIsZero = !minimumValue;
+    $: ignoreMinimumDisabled = !minimumValue || $newCardsIgnoreReviewLimit;
 
     let modal: Modal;
     let carousel: Carousel;
@@ -288,10 +288,13 @@
                         {settings.newCardsIgnoreReviewLimit.title}
                     </label>
                     {#if $config.rwkvReviewInstantOrderEnabled}
-                        <label title={settings.rwkvNewCardsIgnoreMinimumReviews.help}>
+                        <label
+                            class:inactive={ignoreMinimumDisabled}
+                            title={settings.rwkvNewCardsIgnoreMinimumReviews.help}
+                        >
                             <input
                                 type="checkbox"
-                                disabled={minimumIsZero}
+                                disabled={ignoreMinimumDisabled}
                                 bind:checked={
                                     $config.rwkvReviewNewCardsIgnoreMinimumReviews
                                 }
@@ -386,7 +389,7 @@
                     <SwitchRow
                         bind:value={$config.rwkvReviewNewCardsIgnoreMinimumReviews}
                         defaultValue={defaults.rwkvReviewNewCardsIgnoreMinimumReviews}
-                        disabled={minimumIsZero}
+                        disabled={ignoreMinimumDisabled}
                     >
                         <SettingTitle
                             on:click={() =>
@@ -396,7 +399,9 @@
                                     ),
                                 )}
                         >
-                            {settings.rwkvNewCardsIgnoreMinimumReviews.title}
+                            <span class:inactive={ignoreMinimumDisabled}>
+                                {settings.rwkvNewCardsIgnoreMinimumReviews.title}
+                            </span>
                         </SettingTitle>
                     </SwitchRow>
                 </Item>
@@ -500,3 +505,10 @@
         {/if}
     </DynamicallySlottable>
 </TitledContainer>
+
+<style>
+    .inactive {
+        color: var(--fg-disabled);
+        cursor: help;
+    }
+</style>

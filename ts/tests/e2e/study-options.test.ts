@@ -174,8 +174,12 @@ test("RWKV-Instant study layout saves new cards ignoring the minimum from Daily 
     await expect(ignore).toBeEnabled();
     await expect(ignore).not.toBeChecked();
     await ignore.check();
+    await limits.getByRole("checkbox", { name: "New cards ignore review limit" }).check();
+    await expect(ignore).toBeDisabled();
+    await expect(ignore).toBeChecked();
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(() => saved?.configs.at(-1)?.config?.rwkvReviewNewCardsIgnoreMinimumReviews).toBe(true);
+    expect(saved?.newCardsIgnoreReviewLimit).toBe(true);
     expect(saved?.limits?.rwkvReviewMinimum?.deckOverride).toBe(5);
     expect(saved?.configs.at(-1)?.config?.rwkvReviewMinimumReviewsPerDay).toBe(0);
 });

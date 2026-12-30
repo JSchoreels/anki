@@ -753,8 +753,9 @@ override the shared target or **Today only** to change it until the next Anki
 study day. **Today only** preserves the saved deck and preset values. Select
 **This deck** to end the temporary change early or **Preset** to clear both
 overrides. A value of 0 disables the minimum for the selected scope.
-**New cards ignore minimum reviews** is greyed out while the effective minimum
-is 0 and keeps its saved value. Their help entries appear in the Daily
+**New cards ignore minimum reviews** is greyed out when the effective minimum
+is 0 or **New cards ignore review limit** is on. It keeps its saved value.
+The help entries for these options appear in the Daily
 Limits help only while Instant is enabled. The RWKV card keeps repeat spacing,
 Curve intervals and maintenance actions visible. Its initially collapsed **Advanced** section contains
 the profile-wide model switch and **Compare RWKV with FSRS**. With Instant enabled,
@@ -1391,27 +1392,25 @@ repeats may bypass the maximum, but do not satisfy the minimum.
 Reviews pulled forward only to reach the minimum normally use the review limit
 before new cards are gathered. When the review limit also applies to new cards
 (**New cards ignore review limit** off), a minimum as large as the maximum can
-therefore leave no new cards. `rwkv_review_new_cards_ignore_minimum_reviews`
-(**New cards ignore minimum reviews**, off by default) reverses this for the
-selected deck's preset: new cards are gathered right after the reviews RWKV
-considers due, so they take their share of the daily limits first, and the
-minimum only fills the review capacity left after them. In the main queue those
-minimum reviews follow the new cards and the merged due reviews and interday
-learning, whichever new-card mix is selected; with **Mix with reviews**, new
-cards are spread only across the due reviews. New cards never count toward the
-minimum, and maximum limits still take precedence. Review counts in the
-reviewer still include the minimum reviews. Deck browser counts follow the
-same order: interday learning, due reviews, new cards, then minimum reviews in
-the review capacity that remains. The deck-options session preview uses the
-same queue builder. Instant workload forecasts follow the same rule: they select
-due reviews, then new cards, then minimum reviews, and queue the minimum reviews
-after the new-card mix. With **Show new cards before reviews**, the main queue is
-new cards, due reviews merged with interday learning, then minimum reviews.
-The split is recalculated at every queue rebuild. Reviews that become due during
-the session are due reviews, so they are placed before the remaining new cards
-when new cards are shown after reviews, and when the review limit also applies
-to new cards they can reduce the number of new cards. They never make the result
-worse than with the option off.
+therefore leave no room for new cards. Enable **New cards ignore minimum reviews**
+(`rwkv_review_new_cards_ignore_minimum_reviews`, off by default) to reserve
+space for new cards after due reviews and interday learning. RWKV-Instant can
+then pull reviews forward within the remaining capacity. New cards never count
+toward the minimum. The scheduler recalculates the available space whenever it
+rebuilds the queue.
+
+For example, suppose the minimum and maximum are both 100, with 40 reviews
+due, 10 new cards available and enough other reviews to reach the minimum.
+With both options off, you get 100 reviews. With **New cards ignore minimum
+reviews** on, you get 90 reviews and 10 new cards. With **New cards ignore
+review limit** on, you get 100 reviews and 10 new cards regardless of the
+saved minimum preference.
+
+**New/review order** applies to all selected reviews, including those pulled
+forward. With **Show after reviews**, all 90 reviews in the second
+example appear before the 10 new cards. **Mix with reviews** spreads the new
+cards across the full review queue. The session preview and workload forecast
+use the same ordering rules.
 
 The deck-specific **Also honor subdeck minimums** option is off by default.
 When enabled, the selected deck also enforces the minimum of each direct
@@ -2150,10 +2149,10 @@ including future-due cards and the daily minimum's pull-forward rule; the
 untrained Instant-only curve head is not used. The selected study deck's review
 minimum, its recursively enabled subdeck minimums, each deck's maximum, today's
 counts, and the new-card limit and **New cards ignore review limit** setting
-are applied through Anki's limit tree. When the study preset enables **New cards
-ignore minimum reviews**, new cards reserve their limits before the daily-minimum
-pass and the minimum reviews are queued after the new-card mix, as in the live
-queue. A selected deck's ancestor maximums
+are applied through Anki's limit tree. When new cards share the review limit,
+**New cards ignore minimum reviews** reserves space for them before the
+daily-minimum pass. The forecast mixes new cards with all selected reviews
+according to **New/review order**. A selected deck's ancestor maximums
 participate when **Limits start from top** is enabled. A search spanning
 independent deck trees applies each tree's maximums separately. Cards in
 non-Instant trees retain normal due-date eligibility. For a search spanning

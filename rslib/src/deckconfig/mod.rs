@@ -166,6 +166,12 @@ impl Default for DeckConfig {
 }
 
 impl DeckConfig {
+    pub(crate) fn reserve_new_before_minimum(&self, new_cards_ignore_review_limit: bool) -> bool {
+        !new_cards_ignore_review_limit
+            && self.inner.rwkv_review_instant_order_enabled
+            && self.inner.rwkv_review_new_cards_ignore_minimum_reviews
+    }
+
     pub(crate) fn intraday_learning_mix(&self) -> ReviewMix {
         let Ok(other) = serde_json::from_slice::<serde_json::Value>(&self.inner.other) else {
             return ReviewMix::MixWithReviews;

@@ -50,6 +50,7 @@ repeated here unless they materially affect a fork feature.
 
 #### Fixes
 
+- **RWKV-Instant.** With **New/review order** set to **Show after reviews**, new cards now wait until you finish all reviews, including those added to meet the daily minimum. The deck list also counts those reviews correctly after you study new cards.
 - **Deck Options.** Switching back to FSRS-6 or clearing its parameters now keeps scheduling on FSRS-6. Your saved FSRS-7 parameters remain available if you switch back.
 - **Add-ons.** `Collection.compute_memory_state()` now returns `stability_fast` when available, alongside S90 and internal stability.
 - **Grade Now with RWKV.** Grading cards from the browser no longer causes outsized changes to other cards’ predicted recall and due counts. It now affects them about as much as a normal answer.
@@ -64,6 +65,7 @@ repeated here unless they materially affect a fork feature.
 <details>
 <summary><strong>Technical details</strong></summary>
 
+- **New cards ignore minimum reviews** reserves space for new cards within the review limit. Deck Options disables it and keeps its saved value while **New cards ignore review limit** is on. The reviewer, session preview and workload forecast now sort and mix all selected reviews together.
 - Small's Instant-Only model is now `sm242io` (SM242) in place of `sm113`. It has the same 92 inputs, architecture and size, and uses no session inputs. Training gives the choice between passing grades 20% of its usual weight in the loss. Against `sm113`, Instant LogLoss is 0.152% lower [0.138, 0.167] when a card is shown and 0.104% lower [0.093, 0.116] at the previous answer, which sets the due queue (723 public users). On 761 other users it is 0.141% lower [0.129, 0.153] when a card is shown. A second training seed gave 0.145% and 0.102%. Four-grade loss is 0.09% higher than with `sm113`. Its answer-time head was refitted (SM245). `sm113` stays bundled.
 - Tiny's Instant-Only model is now `sm243io` (SM243) in place of `sm130io`, trained the same way. Tiny still blends it with `sm130th`, now at a weight of 0.74 instead of 0.69. Against the previous pair, Instant LogLoss is 0.123% lower [0.112, 0.135] when a card is shown (723 public users), and 0.119% with a second training seed. In the same comparison it is 0.115% lower [0.104, 0.127] at the previous answer. On 761 other users it is 0.116% lower [0.106, 0.126] when a card is shown. Its answer-time head was refitted (SM245): its loss is 0.108% higher than the previous one's [-0.031, +0.214]. After ten answers in a row, 1.5% more of the cards change between due and not due [0.3, 2.9]. `sm130io` stays bundled.
 - RWKV now treats logged answer times of 0 ms or less as unknown, in live updates and history replay. Grade Now logs 0 ms, which the models previously read as about 6 standard deviations below the mean. Other untimed answers in the review history are treated the same way. The replay semantics version is now 8, which invalidates existing RWKV state caches once. Review logs are unchanged.

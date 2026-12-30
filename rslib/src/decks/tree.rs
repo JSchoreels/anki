@@ -406,8 +406,13 @@ impl Collection {
                     count.interday_learning_limit_exempt = 0;
                 }
             }
-            let scoped_counts =
-                self.rwkv_review_queue_counts(&counts, &decks_map, &dconf, timing_at_stamp)?;
+            let scoped_counts = self.rwkv_review_queue_counts(
+                &counts,
+                &decks_map,
+                &dconf,
+                timing_at_stamp,
+                new_cards_ignore_review_limit,
+            )?;
             let rwkv_instant_scopes: HashSet<DeckId> = scoped_counts
                 .keys()
                 .copied()
@@ -942,10 +947,16 @@ mod test {
     #[test]
     fn rwkv_deck_tree_minimum_leaves_review_limit_to_new_cards_when_new_cards_ignore_minimum(
     ) -> Result<()> {
-        // (option, new count, review count): three blocked reviews, a minimum
-        // of 2, a limit of 3 reviews, and 2 new cards counted toward it
-        for (ignore, expected_new, expected_review) in [(false, 1, 2), (true, 2, 1)] {
+        // Two new cards already studied, two left and three reviews above target.
+        // With a shared limit, only three of the original five slots remain.
+        for (ignore_limit, ignore, maximum, expected_new, expected_review) in [
+            (false, false, 5, 1, 2),
+            (false, true, 5, 2, 1),
+            (true, false, 3, 2, 2),
+            (true, true, 3, 2, 2),
+        ] {
             let mut col = Collection::new();
+            col.set_config_bool(BoolKey::NewCardsIgnoreReviewLimit, ignore_limit, false)?;
             let mut deck = col.get_or_create_normal_deck("Default")?;
             enable_rwkv_review_counts(&mut col, &mut deck, false)?;
             let mut config = col
@@ -953,10 +964,13 @@ mod test {
                 .unwrap();
             config.inner.rwkv_review_minimum_reviews_per_day = 2;
             config.inner.rwkv_review_new_cards_ignore_minimum_reviews = ignore;
-            config.inner.reviews_per_day = 3;
-            config.inner.new_per_day = 2;
+            config.inner.reviews_per_day = maximum;
+            config.inner.new_per_day = 4;
             col.add_or_update_deck_config(&mut config)?;
             let timing = col.timing_today()?;
+            deck.common.last_day_studied = timing.days_elapsed;
+            deck.common.new_studied = 2;
+            col.add_or_update_deck(&mut deck)?;
             let mut scores = HashMap::new();
             for score in [0.80, 0.90, 0.95] {
                 let card_id = add_review_card(
@@ -980,14 +994,14 @@ mod test {
             assert_eq!(
                 (node.new_count, node.review_count, node.review_uncapped),
                 (expected_new, expected_review, 2),
-                "ignore {ignore}"
+                "ignore limit {ignore_limit}, ignore minimum {ignore}"
             );
             col.set_rwkv_review_queue_scores(deck.id, scores)?;
             let counts = col.build_queues(deck.id)?.counts();
             assert_eq!(
                 (counts.new, counts.review),
                 (expected_new as usize, expected_review as usize),
-                "queue, ignore {ignore}"
+                "queue, ignore limit {ignore_limit}, ignore minimum {ignore}"
             );
         }
         Ok(())

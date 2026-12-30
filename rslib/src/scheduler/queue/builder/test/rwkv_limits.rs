@@ -896,7 +896,7 @@ fn rwkv_minimum_leaves_review_limit_to_new_cards_when_new_cards_ignore_minimum()
             // On: new cards take their share first; the minimum only
             // fills the capacity that remains.
             (3, true, "DNN"),
-            (4, true, "DNNM"),
+            (4, true, "DMNN"),
         ] {
             let (queue, counts) = MinimumAndNewCards {
                 review_order,
@@ -920,30 +920,31 @@ fn rwkv_minimum_leaves_review_limit_to_new_cards_when_new_cards_ignore_minimum()
 }
 
 #[test]
-fn rwkv_minimum_reviews_follow_mixed_new_cards_when_new_cards_ignore_minimum() -> Result<()> {
+fn rwkv_minimum_reviews_follow_the_configured_new_review_order() -> Result<()> {
     for review_order in [
         ReviewCardOrder::RetrievabilityAscending,
         ReviewCardOrder::Day,
     ] {
-        for ignore in [false, true] {
-            let (queue, counts) = MinimumAndNewCards {
-                review_order,
-                new_mix: ReviewMix::MixWithReviews,
-                reviews_per_day: 100,
-                minimum: 8,
-                due_reviews: 4,
-                blocked_reviews: 4,
-                new_cards: 2,
-                new_cards_ignore_minimum_reviews: ignore,
-            }
-            .queue()?;
-            let case = format!("{review_order:?} ignore {ignore}: {queue}");
-            assert_eq!(counts, [2, 0, 8], "{case}");
-            let last_new = queue.rfind('N').unwrap();
-            let first_minimum = queue.find('M').unwrap();
-            assert_eq!(first_minimum > last_new, ignore, "{case}");
-            if ignore {
-                assert!(queue.ends_with("MMMM"), "{case}");
+        for (new_mix, expected) in [
+            (ReviewMix::AfterReviews, "DDDDMMMMNN"),
+            (ReviewMix::BeforeReviews, "NNDDDDMMMM"),
+            (ReviewMix::MixWithReviews, "DDDNDMMNMM"),
+        ] {
+            for ignore in [false, true] {
+                let (queue, counts) = MinimumAndNewCards {
+                    review_order,
+                    new_mix,
+                    reviews_per_day: 100,
+                    minimum: 8,
+                    due_reviews: 4,
+                    blocked_reviews: 4,
+                    new_cards: 2,
+                    new_cards_ignore_minimum_reviews: ignore,
+                }
+                .queue()?;
+                let case = format!("{review_order:?} {new_mix:?} ignore {ignore}");
+                assert_eq!(counts, [2, 0, 8], "{case}");
+                assert_eq!(queue, expected, "{case}");
             }
         }
     }
@@ -951,26 +952,20 @@ fn rwkv_minimum_reviews_follow_mixed_new_cards_when_new_cards_ignore_minimum() -
 }
 
 #[test]
-fn rwkv_minimum_reviews_follow_new_cards_shown_before_reviews_when_new_cards_ignore_minimum(
-) -> Result<()> {
-    for review_order in [
-        ReviewCardOrder::RetrievabilityAscending,
-        ReviewCardOrder::Day,
-    ] {
-        let (queue, counts) = MinimumAndNewCards {
-            review_order,
-            new_mix: ReviewMix::BeforeReviews,
-            reviews_per_day: 100,
-            minimum: 8,
-            due_reviews: 4,
-            blocked_reviews: 4,
-            new_cards: 2,
-            new_cards_ignore_minimum_reviews: true,
-        }
-        .queue()?;
-        assert_eq!(queue, "NNDDDDMMMM", "{review_order:?}");
-        assert_eq!(counts, [2, 0, 8], "{review_order:?}");
+fn rwkv_minimum_reviews_precede_new_cards_even_when_no_reviews_are_due() -> Result<()> {
+    let (queue, counts) = MinimumAndNewCards {
+        review_order: ReviewCardOrder::RetrievabilityAscending,
+        new_mix: ReviewMix::AfterReviews,
+        reviews_per_day: 100,
+        minimum: 6,
+        due_reviews: 0,
+        blocked_reviews: 8,
+        new_cards: 5,
+        new_cards_ignore_minimum_reviews: true,
     }
+    .queue()?;
+    assert_eq!(queue, "MMMMMMNNNNN");
+    assert_eq!(counts, [5, 0, 6]);
     Ok(())
 }
 

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 use anki_proto::deck_config::preview_study_session_request::Source;
 use anki_proto::deck_config::study_session_preview::Card as PreviewCard;
@@ -35,6 +36,7 @@ use crate::text::strip_html;
 
 #[derive(Debug, Default)]
 pub(super) struct PreviewTrace {
+    pub(super) minimum_review_ids: HashSet<CardId>,
     pub(super) new_limit_card: Option<(CardId, LimitKind)>,
     pub(super) review_limit_card: Option<CardId>,
     pub(super) sibling: Option<CardId>,
@@ -118,7 +120,6 @@ impl Collection {
             .update_active_decks(&builder.context.root_deck)?;
         builder.gather_cards(self)?;
         let trace = builder.preview.take().unwrap_or_default();
-        let minimum_reviews = builder.minimum_review_ids.clone();
         let timing = builder.context.timing;
         let field = builder.context.sort_options.new_gather_field.clone();
         let scores = builder.context.rwkv_review_queue_scores.clone();
@@ -158,7 +159,7 @@ impl Collection {
         let mut sampled = Vec::with_capacity(indices.len() + 1);
         for i in indices {
             let id = entries[i].card_id();
-            let reason = if minimum_reviews.contains(&id) {
+            let reason = if trace.minimum_review_ids.contains(&id) {
                 Reason::Minimum
             } else {
                 Reason::Scheduled
@@ -590,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_puts_minimum_reviews_after_new_cards_when_new_cards_ignore_minimum() -> Result<()> {
+    fn preview_and_reviewer_keep_minimum_reviews_in_the_review_queue() -> Result<()> {
         let mut col = Collection::new();
         let due = CardAdder::new().due_dates(["0"]).add(&mut col)[0].id;
         let minimum = CardAdder::new().due_dates(["5"]).add(&mut col)[0].id;
@@ -625,8 +626,8 @@ mod tests {
             shown,
             [
                 (1, due.0, Reason::Scheduled),
-                (2, new.0, Reason::Scheduled),
-                (3, minimum.0, Reason::Minimum)
+                (2, minimum.0, Reason::Minimum),
+                (3, new.0, Reason::Scheduled)
             ]
         );
         col.set_rwkv_review_queue_scores(DeckId(1), scores)?;
@@ -636,7 +637,7 @@ mod tests {
             .iter()
             .map(|card| card.card.id)
             .collect();
-        assert_eq!(reviewer, [due, new, minimum]);
+        assert_eq!(reviewer, [due, minimum, new]);
         Ok(())
     }
 

@@ -468,10 +468,12 @@ deck-config-rwkv-review-minimum-reviews-per-day-tooltip =
     study day. Set it to 0 to disable the minimum.
 deck-config-rwkv-review-new-cards-ignore-minimum-reviews = New cards ignore minimum reviews
 deck-config-rwkv-review-new-cards-ignore-minimum-reviews-tooltip =
-    Only applies with RWKV-Instant. When the only reviews left are ones pulled
-    forward to reach the minimum reviews per day, still introduce new cards
-    first. New cards take their share of the daily limits before those reviews,
-    are shown before them, and do not count toward the minimum.
+    After counting due reviews, reserve space for new cards within the daily
+    review limit. RWKV-Instant uses any remaining space to pull reviews forward
+    to reach the minimum. New cards never count toward the minimum.
+
+    `New/review order` controls when new cards appear. This option is disabled
+    when the minimum is 0 or `New cards ignore review limit` is on.
 deck-config-rwkv-review-respect-subdeck-minimums = Also honor subdeck minimums
 deck-config-rwkv-apply-respect-subdeck-minimums-to-children = Apply this setting to all subdecks on save
 deck-config-rwkv-review-respect-subdeck-minimums-tooltip =

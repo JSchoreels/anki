@@ -41,6 +41,7 @@ struct RwkvReviewCountContext<'a> {
     decks: &'a HashMap<DeckId, Deck>,
     configs: &'a HashMap<DeckConfigId, DeckConfig>,
     timing: SchedTimingToday,
+    new_cards_ignore_review_limit: bool,
     filtered_review_counts: &'a [(DeckId, u32)],
 }
 
@@ -78,6 +79,7 @@ impl Collection {
         decks: &HashMap<DeckId, Deck>,
         configs: &HashMap<DeckConfigId, DeckConfig>,
         timing: SchedTimingToday,
+        new_cards_ignore_review_limit: bool,
     ) -> Result<ScopedDueCounts> {
         let deck_count_scores = self.take_rwkv_deck_count_scores_for_day(timing.days_elapsed);
         if !deck_count_scores.is_empty() {
@@ -86,6 +88,7 @@ impl Collection {
                 decks,
                 configs,
                 timing,
+                new_cards_ignore_review_limit,
                 filtered_review_counts: &filtered_review_counts,
             };
             // Child deck scopes repeat their parent's cards, so card metadata is
@@ -127,6 +130,7 @@ impl Collection {
                 decks,
                 configs,
                 timing,
+                new_cards_ignore_review_limit,
                 filtered_review_counts: &filtered_review_counts,
             };
             let metadata = if rwkv_scope_order_settings(&context, score_deck_id).is_some() {
@@ -164,7 +168,7 @@ impl Collection {
         let Some(RwkvScopeOrderSettings {
             min_intervening_reviews,
             min_elapsed_secs,
-            new_cards_ignore_minimum_reviews,
+            reserve_new_before_minimum,
         }) = rwkv_scope_order_settings(context, score_deck_id)
         else {
             return Ok(counts);
@@ -245,7 +249,7 @@ impl Collection {
             &decks,
             context.configs,
             context.timing.days_elapsed,
-            false,
+            context.new_cards_ignore_review_limit,
             score_deck_id,
         );
         for &(original_deck_id, count) in context.filtered_review_counts {
@@ -286,7 +290,7 @@ impl Collection {
                     if minimums.reserve_counted_rwkv_reviews(deck_id, 1)? == 0 {
                         continue;
                     }
-                    if new_cards_ignore_minimum_reviews {
+                    if reserve_new_before_minimum {
                         counts.rwkv_minimum_review = counts.rwkv_minimum_review.saturating_add(1);
                     } else {
                         counts.review = counts.review.saturating_add(1);
@@ -316,7 +320,7 @@ impl Collection {
 struct RwkvScopeOrderSettings {
     min_intervening_reviews: u32,
     min_elapsed_secs: u32,
-    new_cards_ignore_minimum_reviews: bool,
+    reserve_new_before_minimum: bool,
 }
 
 /// The scope deck's RWKV ordering settings, or None when instant RWKV
@@ -334,8 +338,7 @@ fn rwkv_scope_order_settings(
         .map(|config| RwkvScopeOrderSettings {
             min_intervening_reviews: config.inner.rwkv_review_min_intervening_reviews,
             min_elapsed_secs: config.inner.rwkv_review_min_elapsed_secs,
-            new_cards_ignore_minimum_reviews: config
-                .inner
-                .rwkv_review_new_cards_ignore_minimum_reviews,
+            reserve_new_before_minimum: config
+                .reserve_new_before_minimum(context.new_cards_ignore_review_limit),
         })
 }

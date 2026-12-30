@@ -174,7 +174,6 @@ pub(super) struct QueueSortOptions {
     pub(super) rwkv_review_instant_order_enabled: bool,
     pub(super) rwkv_review_min_intervening_reviews: u32,
     pub(super) rwkv_review_min_elapsed_secs: u32,
-    pub(super) rwkv_review_new_cards_ignore_minimum_reviews: bool,
 }
 
 #[derive(Debug)]
@@ -187,8 +186,9 @@ pub(super) struct QueueBuilder {
     r_sorted_intraday_learning: Vec<DueCard>,
     pinned_card_id: Option<CardId>,
     deferred_rwkv_reviews: HashMap<CardId, DeferredRwkvReview>,
-    /// Reviews queued only to reach the RWKV-Instant daily minimum.
-    minimum_review_ids: HashSet<CardId>,
+    /// Reserve shared review slots for new cards before filling the daily
+    /// minimum.
+    reserve_new_before_minimum: bool,
     new_review_mix_progress: NewReviewMixProgress,
     limits: LimitTreeMap,
     load_balancer: Option<LoadBalancer>,
@@ -263,7 +263,10 @@ impl QueueBuilder {
         for (original_deck_id, count) in col.storage.filtered_review_counts_by_original_deck()? {
             limits.reserve_rwkv_reviews_if_present(original_deck_id, count);
         }
-        let sort_options = sort_options(&root_deck, &config_map);
+        let preset = root_deck.config_id().and_then(|id| config_map.get(&id));
+        let sort_options = sort_options(preset);
+        let reserve_new_before_minimum = preset
+            .is_some_and(|config| config.reserve_new_before_minimum(new_cards_ignore_review_limit));
         let new_review_mix_progress = col
             .state
             .card_queues
@@ -334,7 +337,7 @@ impl QueueBuilder {
             r_sorted_intraday_learning: Vec::new(),
             pinned_card_id: None,
             deferred_rwkv_reviews: HashMap::new(),
-            minimum_review_ids: HashSet::new(),
+            reserve_new_before_minimum,
             new_review_mix_progress,
             limits,
             load_balancer,
@@ -493,7 +496,7 @@ impl QueueBuilder {
         // When new cards ignore minimum reviews, gathering reserves a review
         // slot for every new card, so they are already subtracted.
         let new_cards_using_review_slots = if self.limits.new_cards_count_toward_review_limit()
-            && !self.context.sort_options.new_cards_ignore_minimum_reviews()
+            && !self.reserve_new_before_minimum
         {
             self.new
                 .iter()
@@ -553,18 +556,8 @@ impl QueueBuilder {
         };
         let new_count = self.new.len();
 
-        // Reviews pulled only to reach the daily minimum follow the new cards
-        // when new cards ignore the minimum.
-        let (reviews, minimum_reviews): (Vec<_>, Vec<_>) =
-            if self.context.sort_options.new_cards_ignore_minimum_reviews() {
-                self.review
-                    .into_iter()
-                    .partition(|card| !self.minimum_review_ids.contains(&card.id))
-            } else {
-                (self.review, Vec::new())
-            };
-
-        // merge due non-new and new cards into main
+        // All selected reviews participate in the configured mix, including
+        // those pulled forward to meet the daily minimum.
         let with_interday_learn = if shared_r_sort {
             merge_day_learning(
                 self.r_sorted_non_new,
@@ -573,7 +566,7 @@ impl QueueBuilder {
             )
         } else {
             merge_day_learning(
-                reviews,
+                self.review,
                 self.day_learning,
                 self.context.sort_options.day_learn_mix,
             )
@@ -587,9 +580,6 @@ impl QueueBuilder {
             self.new,
             self.context.sort_options.new_review_mix,
             self.new_review_mix_progress,
-        );
-        let main_iter: Box<dyn ExactSizeIterator<Item = MainQueueEntry>> = Box::new(
-            SizedChain::new(main_iter, minimum_reviews.into_iter().map(Into::into)),
         );
         let main_iter: Box<dyn ExactSizeIterator<Item = MainQueueEntry>> =
             match self.context.sort_options.intraday_learn_mix {
@@ -661,12 +651,6 @@ impl QueueSortOptions {
         self.rwkv_review_instant_order_enabled
     }
 
-    /// New cards are gathered and shown before reviews pulled only to reach
-    /// the daily minimum.
-    fn new_cards_ignore_minimum_reviews(&self) -> bool {
-        self.uses_rwkv_review_order() && self.rwkv_review_new_cards_ignore_minimum_reviews
-    }
-
     fn uses_rwkv_retrievability_scores(&self) -> bool {
         self.uses_rwkv_review_order()
             || matches!(
@@ -691,9 +675,8 @@ impl QueueSortOptions {
     }
 }
 
-fn sort_options(deck: &Deck, config_map: &HashMap<DeckConfigId, DeckConfig>) -> QueueSortOptions {
-    deck.config_id()
-        .and_then(|config_id| config_map.get(&config_id))
+fn sort_options(preset: Option<&DeckConfig>) -> QueueSortOptions {
+    preset
         .map(|config| QueueSortOptions {
             new_order: config.inner.new_card_sort_order(),
             new_gather_priority: config.inner.new_card_gather_priority(),
@@ -707,9 +690,6 @@ fn sort_options(deck: &Deck, config_map: &HashMap<DeckConfigId, DeckConfig>) -> 
             rwkv_review_instant_order_enabled: config.inner.rwkv_review_instant_order_enabled,
             rwkv_review_min_intervening_reviews: config.inner.rwkv_review_min_intervening_reviews,
             rwkv_review_min_elapsed_secs: config.inner.rwkv_review_min_elapsed_secs,
-            rwkv_review_new_cards_ignore_minimum_reviews: config
-                .inner
-                .rwkv_review_new_cards_ignore_minimum_reviews,
         })
         .unwrap_or_else(|| {
             // filtered decks do not space siblings
